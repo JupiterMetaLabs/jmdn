@@ -367,7 +367,17 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 				// Trigger vote processing after a delay to collect more votes
 				// Increased from 10s to 30s to handle network delays and ensure votes are collected
 				LocalGRO.Go(GRO.BuddyNodesMessageProtocolThread, func(ctx context.Context) error {
-					time.Sleep(30 * time.Second) // Wait 30 seconds to collect more votes
+					// Wait 30 seconds to collect more votes, but stop at
+					// shutdown: GRO cancels ctx and waits for this goroutine,
+					// and votes must not be processed while the node shuts down.
+					select {
+					case <-ctx.Done():
+						voteProcessingMutex.Lock()
+						voteProcessingTriggered = false
+						voteProcessingMutex.Unlock()
+						return nil
+					case <-time.After(30 * time.Second):
+					}
 					processVotesAndTriggerBFT(logger_ctx, listenerNode, blockHash, blockHeight)
 					voteProcessingMutex.Lock()
 					voteProcessingTriggered = false // Reset flag after processing

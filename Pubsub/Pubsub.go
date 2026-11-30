@@ -100,7 +100,14 @@ func NewGossipPubSub(host host.Host, Protocol protocol.ID) (*StructGossipPubSub,
 	localGROMux.Unlock()
 
 	if err := LocalGRO.Go(GRO.PubsubCacheCleanupThread, func(ctx context.Context) error {
-		cleanupMessageCache(cleanupCtx, gps.GossipPubSub)
+		// Stop on either context: cleanupCtx ends this loop when a newer
+		// GossipPubSub replaces this one; ctx is GRO's, cancelled at
+		// shutdown. Listening to cleanupCtx alone made GRO's safe shutdown
+		// wait its full timeout for this goroutine on every stop.
+		runCtx, stop := context.WithCancel(cleanupCtx)
+		defer stop()
+		defer context.AfterFunc(ctx, stop)()
+		cleanupMessageCache(runCtx, gps.GossipPubSub)
 		return nil
 	}); err != nil {
 		log.Printf("⚠️ Failed to start cache cleanup goroutine: %v", err)
