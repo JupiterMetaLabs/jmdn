@@ -1,6 +1,6 @@
 # Block finality
 
-**Status:** phases 1–2 implemented on `feat/certified-finality`; phase 3 (the locking rule) designed here, not yet implemented.
+**Status:** phases 1–2 merged (#295). Phase 3 (the locking rule): the rule's core is in `internal/locking`, off by default (`consensus.locking_from_height: 0`); the consensus wiring is not done yet.
 **Code:** jmdn `v3base` at `38bd828d`.
 
 ## 1. What a certificate guarantees today
@@ -63,7 +63,8 @@ This is PBFT / Tendermint locking with quorum certificates, adapted to a committ
 
 1. **PREPARE.** The sequencer proposes X at (h, p). Each member of C[p] that accepts it signs `PREPARE(h, p, X)`, subject to rule 4. Q prepares make **PQC(h, p, X)**.
 2. **COMMIT.** The sequencer sends PQC(h, p, X) to C[p]. A member that verifies it **locks on (p, X)**, persists the lock in the roundlock store before signing, and signs `COMMIT(h, p, X)`. Q commits are the **block certificate**, the same object followers verify today but in a new commit domain.
-3. **TIMEOUT.** Any member of C[p] may sign `TIMEOUT(h, p, highPQC)` at any time, where highPQC is the highest-period PQC it holds for h, or none. Q timeouts make **TC(h, p)**, and highPQC(TC) is the highest PQC among them. After timing out at p, a member signs nothing more at p.
+3. **TIMEOUT.** A member of C[p] signs `TIMEOUT(h, p, highPQC)` at period 0 at any time, and at p > 0 **only after it holds a verified TC(h, p−1)**. highPQC is the higher of its own lock and that TC's highPQC, or none. Q timeouts make **TC(h, p)**, and highPQC(TC) is the highest PQC among them. After timing out at p, a member signs nothing more at p.
+   - *Why the TC(p−1) requirement:* without it, a sequencer can skip a period. It asks members of C[p] who never saw period p−1's lock for TIMEOUT at p, gets a TC(p) with no PQC, and then proposes another block at p+1. Committees change per period, so that TC need not meet the committers of p−1. The TLA+ model `JMDNLocking.tla` (shared separately) found this with one Byzantine member: counterexample L0. With the requirement, every TC after a commit carries that commit's PQC forward (HotStuff's highQC rule).
 4. **New period.** A proposal at (h, p' > 1) must carry TC(h, p'−1).
    - If highPQC(TC) = PQC(h, q, X), the proposal must be X.
    - With no PQC in the TC, it may be any block.
@@ -74,7 +75,8 @@ This is PBFT / Tendermint locking with quorum certificates, adapted to a committ
 - Two PQCs at the same (h, p) for different values are impossible: two Q-sets in C[p] share at least f+1 members, at least one of them honest, and an honest member prepares one value per round (R1).
 - Any TC(h, p) is Q members of C[p], so it shares at least f+1 members with the committers, at least one of them honest, whose highPQC is at period p or higher. So highPQC(TC(h, p)) is PQC(h, p, X), the only PQC at p.
 - The proposal at p+1 must therefore be X, and the same holds by induction for every later period.
-- Members of C[p+1] that were never in C[p] are bound because they **verify the TC against C[p]** before preparing. The lock lives in the proposal's justification, not only in memory, which is what makes it work across committee rotation.
+- Members of C[p+1] that were never in C[p] are bound because they **verify the TC against C[p]** before preparing or timing out, and report its highPQC when they time out. The lock lives in the chain of timeout certificates, not only in members' memory, which is what makes it work across committee rotation.
+- **Model check (2026-11-30, `JMDNLocking.tla`):** pool of 5, committees of 4 with different seats per period, 3 periods, a Byzantine sequencer plus one Byzantine member in every committee. Exhaustive for every run with up to 10 honest signatures: no two blocks certified (1,302,023 states). The rule without the TC(p−1) requirement fails within the same bound. An unbounded search reached 61.7 M states without a violation but did not finish. A machine-checked proof is still to do.
 
 **Liveness.** With 2f+1 honest, responsive members per committee after GST, every period either commits or produces a TC. Timeouts carry no "signed nothing" precondition, so the §4.1 deadlock can't occur. The cost is one extra round-trip per block (prepare → commit).
 

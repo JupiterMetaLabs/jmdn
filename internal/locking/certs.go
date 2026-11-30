@@ -1,0 +1,201 @@
+package locking
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Vote is one member's signature in a certificate.
+type Vote struct {
+	Signer string `json:"signer"` // libp2p peer ID
+	Sig    []byte `json:"sig"`
+}
+
+// PQC is a prepare certificate: a quorum of the committee seated for
+// (Height, Period) signed PREPARE for one block.
+type PQC struct {
+	Height        uint64 `json:"height"`
+	Period        uint64 `json:"period"`
+	BlockHash     string `json:"block_hash"`
+	ConsensusHash string `json:"consensus_hash"`
+	Votes         []Vote `json:"votes"`
+}
+
+// BlockID is the certified block's identity.
+func (q *PQC) BlockID() string { return BlockID(q.BlockHash, q.ConsensusHash) }
+
+// Timeout is one member's TIMEOUT for (Height, Period), carrying the highest
+// prepare certificate it holds (nil if none).
+type Timeout struct {
+	Signer  string `json:"signer"`
+	Height  uint64 `json:"height"`
+	Period  uint64 `json:"period"`
+	HighPQC *PQC   `json:"high_pqc,omitempty"`
+	Sig     []byte `json:"sig"`
+}
+
+// TC is a timeout certificate: a quorum of the committee seated for
+// (Height, Period) timed out of it.
+type TC struct {
+	Height   uint64    `json:"height"`
+	Period   uint64    `json:"period"`
+	Timeouts []Timeout `json:"timeouts"`
+}
+
+// Committee is the set seated for one (height, period): peer ID -> BLS public
+// key.
+type Committee struct {
+	Members map[string][]byte
+}
+
+// Quorum is ceil(2n/3), which is 2f+1 for n = 3f+1.
+func (c Committee) Quorum() int {
+	n := len(c.Members)
+	return (2*n + 2) / 3
+}
+
+// CommitteeSource returns the committee seated for (height, period). It must
+// be the same function on every node (seed-anchored committee selection).
+type CommitteeSource func(height, period uint64) (Committee, error)
+
+// SigVerifier checks one BLS signature.
+type SigVerifier func(pub, msg, sig []byte) error
+
+// Verifier checks certificates for one chain.
+type Verifier struct {
+	ChainID   uint64
+	Committee CommitteeSource
+	Verify    SigVerifier
+}
+
+var (
+	ErrNoQuorum      = errors.New("locking: certificate below quorum")
+	ErrBadVote       = errors.New("locking: invalid vote in certificate")
+	ErrWrongRound    = errors.New("locking: certificate for another round")
+	ErrConflictingHQ = errors.New("locking: timeout certificate carries two different prepare certificates at its highest period")
+)
+
+func (v Verifier) committee(height, period uint64) (Committee, error) {
+	if v.Committee == nil || v.Verify == nil {
+		return Committee{}, errors.New("locking: verifier not configured")
+	}
+	c, err := v.Committee(height, period)
+	if err != nil {
+		return Committee{}, fmt.Errorf("locking: committee for h=%d p=%d: %w", height, period, err)
+	}
+	if len(c.Members) == 0 {
+		return Committee{}, fmt.Errorf("locking: empty committee for h=%d p=%d", height, period)
+	}
+	return c, nil
+}
+
+// countVotes checks every vote against msg and the committee and returns the
+// number of distinct members with a valid signature. Fails closed on any vote
+// from a non-member, a repeated member, or a bad signature: an honest
+// aggregator never includes one.
+func (v Verifier) countVotes(c Committee, votes []Vote, msg []byte) (int, error) {
+	seen := make(map[string]bool, len(votes))
+	for _, vt := range votes {
+		pub, ok := c.Members[vt.Signer]
+		if !ok {
+			return 0, fmt.Errorf("%w: %s is not seated", ErrBadVote, vt.Signer)
+		}
+		if seen[vt.Signer] {
+			return 0, fmt.Errorf("%w: %s appears twice", ErrBadVote, vt.Signer)
+		}
+		if err := v.Verify(pub, msg, vt.Sig); err != nil {
+			return 0, fmt.Errorf("%w: %s: %v", ErrBadVote, vt.Signer, err)
+		}
+		seen[vt.Signer] = true
+	}
+	return len(seen), nil
+}
+
+// VerifyPQC checks q: a quorum of the committee seated for (q.Height,
+// q.Period) signed PREPARE for q's block.
+func (v Verifier) VerifyPQC(q *PQC) error {
+	if q == nil {
+		return errors.New("locking: nil prepare certificate")
+	}
+	c, err := v.committee(q.Height, q.Period)
+	if err != nil {
+		return err
+	}
+	n, err := v.countVotes(c, q.Votes, PrepareMessage(v.ChainID, q.Height, q.Period, q.BlockHash, q.ConsensusHash))
+	if err != nil {
+		return fmt.Errorf("prepare certificate h=%d p=%d: %w", q.Height, q.Period, err)
+	}
+	if n < c.Quorum() {
+		return fmt.Errorf("prepare certificate h=%d p=%d: %w (%d of %d, need %d)", q.Height, q.Period, ErrNoQuorum, n, len(c.Members), c.Quorum())
+	}
+	return nil
+}
+
+// VerifyCommit checks a block certificate made of COMMIT votes for block
+// (blockHash, consensusHash) at (height, period).
+func (v Verifier) VerifyCommit(height, period uint64, blockHash, consensusHash string, votes []Vote) error {
+	c, err := v.committee(height, period)
+	if err != nil {
+		return err
+	}
+	n, err := v.countVotes(c, votes, CommitMessage(v.ChainID, height, period, blockHash, consensusHash))
+	if err != nil {
+		return fmt.Errorf("commit certificate h=%d p=%d: %w", height, period, err)
+	}
+	if n < c.Quorum() {
+		return fmt.Errorf("commit certificate h=%d p=%d: %w (%d of %d, need %d)", height, period, ErrNoQuorum, n, len(c.Members), c.Quorum())
+	}
+	return nil
+}
+
+// VerifyTC checks tc and returns its highest prepare certificate (nil if no
+// timeout carries one). Every timeout must be a seated member's valid
+// signature for (tc.Height, tc.Period), each carried prepare certificate must
+// verify, be for this height and be at or below tc.Period, and the distinct
+// signers must reach quorum.
+func (v Verifier) VerifyTC(tc *TC) (*PQC, error) {
+	if tc == nil {
+		return nil, errors.New("locking: nil timeout certificate")
+	}
+	c, err := v.committee(tc.Height, tc.Period)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(tc.Timeouts))
+	var high *PQC
+	for i := range tc.Timeouts {
+		to := &tc.Timeouts[i]
+		if to.Height != tc.Height || to.Period != tc.Period {
+			return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w: timeout from %s is for h=%d p=%d", tc.Height, tc.Period, ErrWrongRound, to.Signer, to.Height, to.Period)
+		}
+		pub, ok := c.Members[to.Signer]
+		if !ok {
+			return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w: %s is not seated", tc.Height, tc.Period, ErrBadVote, to.Signer)
+		}
+		if seen[to.Signer] {
+			return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w: %s appears twice", tc.Height, tc.Period, ErrBadVote, to.Signer)
+		}
+		if err := v.Verify(pub, TimeoutMessage(v.ChainID, to.Height, to.Period, to.HighPQC), to.Sig); err != nil {
+			return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w: %s: %v", tc.Height, tc.Period, ErrBadVote, to.Signer, err)
+		}
+		if hq := to.HighPQC; hq != nil {
+			if hq.Height != tc.Height || hq.Period > tc.Period {
+				return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w: %s carries a prepare certificate for h=%d p=%d", tc.Height, tc.Period, ErrWrongRound, to.Signer, hq.Height, hq.Period)
+			}
+			if err := v.VerifyPQC(hq); err != nil {
+				return nil, fmt.Errorf("timeout certificate h=%d p=%d: from %s: %w", tc.Height, tc.Period, to.Signer, err)
+			}
+			switch {
+			case high == nil || hq.Period > high.Period:
+				high = hq
+			case hq.Period == high.Period && hq.BlockID() != high.BlockID():
+				return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w (period %d)", tc.Height, tc.Period, ErrConflictingHQ, hq.Period)
+			}
+		}
+		seen[to.Signer] = true
+	}
+	if len(seen) < c.Quorum() {
+		return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w (%d of %d, need %d)", tc.Height, tc.Period, ErrNoQuorum, len(seen), len(c.Members), c.Quorum())
+	}
+	return high, nil
+}

@@ -176,6 +176,12 @@ consensus:
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
   # only once committee_anchor_activation_height is set. 0 = off.
   compact_certificate_from_height: 0
+  # Certify blocks under the committee locking rule (PREPARE, COMMIT, and a
+  # timeout certificate before each new period) from this height on, so a
+  # deviating sequencer cannot get two blocks certified at one height
+  # (docs/finality.md §4). Fleet-agreed: same value on every node and the
+  # sequencer, a height not yet reached. 0 = off.
+  locking_from_height: 0
   # From this height on, BlockHash covers the coinbase, zkvm address and
   # timestamp, and ConsensusHash also covers them and fee recipients.
   # Fleet-agreed: same value on every node and in the orchestrator
