@@ -37,6 +37,7 @@ import (
 	"gossipnode/messaging"
 
 	"github.com/JupiterMetaLabs/ion"
+	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
@@ -57,6 +58,7 @@ func init() {
 		if !messaging.LockingActive(height) {
 			return
 		}
+		flushSupersededReports(height)
 		if err := PruneLockingState(height); err != nil {
 			logger().Warn(context.Background(), "Locking: prune-on-commit hook could not drop a committed height's timeout certificates and locked bodies",
 				ion.String("error", err.Error()),
@@ -432,6 +434,11 @@ func (consensus *Consensus) lockingAdvance(ctx context.Context, block *config.ZK
 		return
 	}
 	if !messaging.DefaultProposerPeriods.AdvanceWithTimeoutCertificate(height, tc.Period+1) {
+		if messaging.DefaultProposerPeriods.PeriodFor(height) > tc.Period {
+			// Already past this period (a proposal at the height resumed from
+			// the stored certificate first): nothing is stuck.
+			return
+		}
 		// The height cannot advance past its cap: it can no longer commit and
 		// would stall silently. Match the non-locked rejected-block path and
 		// page an operator rather than only logging. (#3)
@@ -474,6 +481,61 @@ func ResumeLockingPeriod(height uint64) {
 			return
 		}
 		p++
+	}
+}
+
+// lockedBlockMayCommit reports whether block gathered a prepare certificate
+// at a locked height: members may be locked on it and a later period can only
+// certify it again, so a failed round is not the end of its transactions and
+// the orchestrator must not be told they did not land.
+func lockedBlockMayCommit(block *config.ZKBlock) bool {
+	if block == nil || !messaging.LockingActive(block.BlockNumber) {
+		return false
+	}
+	b, err := loadLockedBlock(block.BlockNumber, block.BlockHash.Hex())
+	return err == nil && b != nil
+}
+
+// supersededReports holds, per height, submitted blocks that were replaced by
+// the height's locked block. They are reported to the orchestrator when the
+// round ends (flushSupersededReports), not when the swap happens: the
+// orchestrator writes INCLUDED when the submit call returns, and a report that
+// arrived first would be overwritten by it.
+var (
+	supersededMu      sync.Mutex
+	supersededReports = map[uint64][]supersededSubmission{}
+)
+
+type supersededSubmission struct {
+	block      *config.ZKBlock
+	lockedHash string
+}
+
+// supersededReason is the reason reported for a submitted block replaced by
+// the height's locked block.
+const supersededReason = "superseded: the height is locked on another block, proposed again instead"
+
+// DeferSupersededReport records that the submitted block was replaced by the
+// locked block lockedHash at its height. Reported when the round ends.
+func DeferSupersededReport(submitted *config.ZKBlock, lockedHash string) {
+	if submitted == nil {
+		return
+	}
+	cp := *submitted
+	supersededMu.Lock()
+	supersededReports[cp.BlockNumber] = append(supersededReports[cp.BlockNumber], supersededSubmission{block: &cp, lockedHash: lockedHash})
+	supersededMu.Unlock()
+}
+
+// flushSupersededReports reports every submitted block recorded at height as
+// not landed.
+func flushSupersededReports(height uint64) {
+	supersededMu.Lock()
+	pending := supersededReports[height]
+	delete(supersededReports, height)
+	supersededMu.Unlock()
+	for _, p := range pending {
+		sendRejectionReport(p.block, supersededReason, "locked on "+p.lockedHash)
 	}
 }
 
@@ -607,7 +669,80 @@ func LockedProposal(height uint64, prevHash []byte) (*config.ZKBlock, error) {
 		return nil, err
 	}
 	if b == nil {
-		return nil, fmt.Errorf("%w: height %d is locked on %s, whose body this sequencer does not hold", ErrLockingValue, height, high.BlockHash)
+		// This sequencer did not run the prepare round (the role moved, or its
+		// store was lost). The members who prepared the block hold it: fetch it
+		// from them, check it against the hash, and keep it.
+		b, err = fetchLockedBody(height, high)
+		if err != nil {
+			return nil, fmt.Errorf("%w: height %d is locked on %s, whose body this sequencer does not hold: %v", ErrLockingValue, height, high.BlockHash, err)
+		}
 	}
 	return b, nil
+}
+
+// lockingHost is the libp2p host used to fetch a locked block's body from
+// committee members (SetLockingHost). Nil: no fetch.
+var lockingHost host.Host
+
+// SetLockingHost wires the host LockedProposal uses to fetch a locked block's
+// body it does not hold. Call once at startup.
+func SetLockingHost(h host.Host) { lockingHost = h }
+
+// lockingBodyRequest asks one peer for its copy of blockHash; a seam for tests.
+var lockingBodyRequest = func(ctx context.Context, pid peer.ID, height uint64, blockHash string) (*config.ZKBlock, error) {
+	if lockingHost == nil {
+		return nil, errors.New("no host wired")
+	}
+	c := &Consensus{Host: lockingHost}
+	ans, err := c.requestLockingPhase(ctx, pid, map[string]interface{}{
+		"phase":        "body",
+		"block_hash":   blockHash,
+		"block_number": height,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var b config.ZKBlock
+	if err := json.Unmarshal(ans["block"], &b); err != nil {
+		return nil, fmt.Errorf("decode block: %w", err)
+	}
+	return &b, nil
+}
+
+// lockingBodyCheck is messaging.VerifyLockedBody; a seam for tests.
+var lockingBodyCheck = messaging.VerifyLockedBody
+
+// fetchLockedBody asks the signers of the prepare certificate high, one at a
+// time, for the block it names, and keeps the first copy whose body matches
+// the hash. Every signer prepared the block, so each received it.
+func fetchLockedBody(height uint64, high *locking.PQC) (*config.ZKBlock, error) {
+	var errs []error
+	for _, vt := range high.Votes {
+		pid, err := peer.Decode(vt.Signer)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", vt.Signer, err))
+			continue
+		}
+		b, err := lockingBodyRequest(context.Background(), pid, height, high.BlockHash)
+		if err == nil {
+			err = lockingBodyCheck(b, height, high.BlockHash)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", vt.Signer, err))
+			continue
+		}
+		if err := saveLockedBlock(b); err != nil {
+			return nil, fmt.Errorf("store fetched locked block: %w", err)
+		}
+		logger().Info(context.Background(), "Locking: fetched the locked block's body from a committee member",
+			ion.Uint64("block_number", height),
+			ion.String("block_hash", high.BlockHash),
+			ion.String("peer_id", vt.Signer),
+			ion.String("function", "Sequencer.fetchLockedBody"))
+		return b, nil
+	}
+	if len(errs) == 0 {
+		return nil, errors.New("the prepare certificate has no signers")
+	}
+	return nil, errors.Join(errs...)
 }

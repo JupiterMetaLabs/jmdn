@@ -62,10 +62,10 @@ Letting members that signed also time out, reporting what they signed, doesn't w
 This is PBFT / Tendermint locking with quorum certificates, adapted to a committee that changes per period. C[p] is the committee seated for (h, p), and Q = 2f+1 of |C[p]| = 3f+1.
 
 1. **PREPARE.** The sequencer proposes X at (h, p). Each member of C[p] that accepts it signs `PREPARE(h, p, X)`, subject to rule 4. Q prepares make **PQC(h, p, X)**.
-2. **COMMIT.** The sequencer sends PQC(h, p, X) to C[p]. A member that verifies it **locks on (p, X)**, persists the lock in the roundlock store before signing, and signs `COMMIT(h, p, X)`. Q commits are the **block certificate**, the same object followers verify today but in a new commit domain.
+2. **COMMIT.** The sequencer sends PQC(h, p, X) to C[p]. A member that verifies it **locks on (p, X)**, persists the lock (consensus lock store, `locking:` prefix) before signing, and signs `COMMIT(h, p, X)`. Q commits are the **block certificate**, the same object followers verify today but in a new commit domain.
 3. **TIMEOUT.** A member of C[p] signs `TIMEOUT(h, p, highPQC)` at period 0 at any time, and at p > 0 **only after it holds a verified TC(h, p−1)**. highPQC is the higher of its own lock and that TC's highPQC, or none. Q timeouts make **TC(h, p)**, and highPQC(TC) is the highest PQC among them. After timing out at p, a member signs nothing more at p.
    - *Why the TC(p−1) requirement:* without it, a sequencer can skip a period. It asks members of C[p] who never saw period p−1's lock for TIMEOUT at p, gets a TC(p) with no PQC, and then proposes another block at p+1. Committees change per period, so that TC need not meet the committers of p−1. The TLA+ model `JMDNLocking.tla` (shared separately) found this with one Byzantine member: counterexample L0. With the requirement, every TC after a commit carries that commit's PQC forward (HotStuff's highQC rule).
-4. **New period.** A proposal at (h, p' > 1) must carry TC(h, p'−1).
+4. **New period.** Periods start at 0. A proposal at (h, p' > 0) must carry TC(h, p'−1).
    - If highPQC(TC) = PQC(h, q, X), the proposal must be X.
    - With no PQC in the TC, it may be any block.
    - A member of C[p'] signs PREPARE(h, p', Y) only if the TC verifies against C[p'−1], the value rule holds, and either it holds no lock at h, or its lock is (q, Y), or the TC's highPQC is from a period above its lock.
@@ -86,11 +86,10 @@ This is PBFT / Tendermint locking with quorum certificates, adapted to a committ
 
 | Item | Change |
 |---|---|
-| Vote-result stream (`config/constants.go`) | New protocol ID for PREPARE/COMMIT requests; the old ID stays served for heights below the activation height. |
-| Timeout messages | New protocol ID (sequencer ← members) for `TIMEOUT(h, p, highPQC)`. |
-| Proposal / vote trigger | Carries TC(h, p−1) from period 2 on, and PQC for the commit request. |
+| Vote-result stream (`config.SubmitMessageProtocol`) | Unchanged protocol ID. At a locked height every request carries `phase`: `prepare` (the vote-result flow, with `tc` = TC(h, p−1) for p > 0), `commit` (with `pqc`), `timeout` (with `period` and, for p > 0, `tc`), or `body` (returns the member's copy of a proposal, for a sequencer that must propose a locked block it does not hold). A request without `phase` is refused at a locked height and a phased one below it. |
+| Answers | The usual result envelope plus `phase`; `commit` returns the COMMIT signature in `bls`, `timeout` returns the signed timeout in `timeout`, `body` returns the block in `block`. |
 | BLS signing domains | New `zkprepare:v4` and `zkcommit:v4` messages next to `zkvote:v3`. The certificate verifier selects the domain by height. |
-| Ledger store | Lock record (period, block, PQC) per height in the same durable roundlock store. |
+| Ledger store | Lock record (period, block, PQC) per height in the durable consensus lock store, under its own `locking:` prefix. |
 
 Block and transaction hashing don't change.
 

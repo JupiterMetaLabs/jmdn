@@ -454,6 +454,11 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 
 	block := consensus.ZKBlockData.GetZKBlock()
 
+	// A submitted block this round replaced with the height's locked block is
+	// reported now: the submit call returned long ago, so the orchestrator's
+	// INCLUDED write cannot overwrite the report.
+	flushSupersededReports(block.BlockNumber)
+
 	// Determine extra data for broadcast
 	extraData := map[string]string{}
 	if !consensusReached {
@@ -487,9 +492,21 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 			// The orchestrator marked these transactions included when it
 			// submitted the block; tell it they did not land, as for a
 			// rejected round.
-			reportLocalApplyFailure(block, err)
+			// At a locked height the certified block can only be proposed
+			// again, so its transactions still land.
+			if !lockedBlockMayCommit(block) {
+				reportLocalApplyFailure(block, err)
+			}
 			if later := consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, "local apply failed"); later != nil {
-				afterUnlock = append(afterUnlock, later)
+				// ProcessBlockLocally released the height's claim. Take it back
+				// for the timeout round, so no proposal at the old period starts
+				// while it runs (as on the rejected-round path below).
+				height := block.BlockNumber
+				if proposalguard.Default.Claim(height) {
+					afterUnlock = append(afterUnlock, later, func() { proposalguard.Default.Release(height) })
+				} else {
+					afterUnlock = append(afterUnlock, later)
+				}
 			}
 			return fmt.Errorf("failed to process block locally; withheld from peers: %w", err)
 		}
@@ -577,7 +594,12 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 		// synchronously and delivered on a background sender. Disabled (no-op)
 		// unless orchestrator.url + orchestrator.api_key are configured, and it
 		// can never block or fail this round.
-		RejectionReport.Send(block, reason, detail)
+		// Not at a locked height once the block has a prepare certificate:
+		// members may be locked on it, the next period can only propose it
+		// again, and its transactions then land.
+		if !lockedBlockMayCommit(block) {
+			RejectionReport.Send(block, reason, detail)
+		}
 
 		// R3: the retry at this height is a new round. Advance the period
 		// first, then free the height's proposal claim - the consensus

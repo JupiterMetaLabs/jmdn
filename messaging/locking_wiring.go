@@ -21,6 +21,7 @@ import (
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
 	BLS_Verifier "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Verifier"
 	"gossipnode/DB_OPs"
+	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/internal/locking"
 
@@ -39,6 +40,22 @@ var headerBindingFromHeightFn = func() uint64 {
 	}
 	return settings.Get().Consensus.HeaderBindingFromHeight
 }
+
+// SetLockingFromHeightForTest makes the locking rule active from height from
+// in other packages' tests and returns the previous value (0 = read the
+// config). Not for production use.
+func SetLockingFromHeightForTest(from uint64) uint64 {
+	prev := lockingTestFrom
+	lockingTestFrom = from
+	if from == 0 {
+		lockingFromHeightFn = settings.LockingFromHeight
+	} else {
+		lockingFromHeightFn = func() uint64 { return from }
+	}
+	return prev
+}
+
+var lockingTestFrom uint64
 
 // LockingActive reports whether the locking rule governs height.
 func LockingActive(height uint64) bool {
@@ -184,6 +201,26 @@ func ValidateLockingConfig() error {
 	}
 	if !periodIsAnchored(EpochForHeight(from)) {
 		return fmt.Errorf("consensus.locking_from_height %d is before the first chain-anchored selection period (consensus.committee_anchor_activation_height)", from)
+	}
+	return nil
+}
+
+// VerifyLockedBody checks a block body fetched from a peer before the
+// sequencer proposes it again: it must be at height and its transactions and
+// header must hash to blockHash (the same body check every receiver applies).
+// A peer can only hand over the block the prepare certificate names.
+func VerifyLockedBody(b *config.ZKBlock, height uint64, blockHash string) error {
+	if b == nil {
+		return errors.New("locking: no block")
+	}
+	if b.BlockNumber != height {
+		return fmt.Errorf("locking: fetched block is at height %d, want %d", b.BlockNumber, height)
+	}
+	if !locking.SameBlockHash(b.BlockHash.Hex(), blockHash) {
+		return fmt.Errorf("locking: fetched block is %s, want %s", b.BlockHash.Hex(), blockHash)
+	}
+	if r := checkBodyBinding(b); r != nil {
+		return fmt.Errorf("locking: fetched block body does not match its hash: %s: %w", r.reason, r.err)
 	}
 	return nil
 }

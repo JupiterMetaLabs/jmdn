@@ -4,10 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	blssign "gossipnode/AVC/BLS/bls-sign"
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
+	"gossipnode/Security"
+	"gossipnode/config"
 	"gossipnode/internal/locking"
 )
 
@@ -173,5 +176,27 @@ func TestValidateLockingConfig(t *testing.T) {
 	t.Cleanup(func() { CommitteeV2Enabled = prev })
 	if err := ValidateLockingConfig(); err == nil {
 		t.Fatal("the rule needs committee v2")
+	}
+}
+
+func TestVerifyLockedBody(t *testing.T) {
+	b := &config.ZKBlock{BlockNumber: 500, Transactions: []config.Transaction{}}
+	b.BlockHash = Security.ExpectedBlockHash(b, RecomputeBlockHashFromTxs(b.Transactions))
+	if err := VerifyLockedBody(b, 500, strings.ToUpper(b.BlockHash.Hex())); err != nil {
+		t.Fatalf("a body matching its hash at the right height: %v", err)
+	}
+	if err := VerifyLockedBody(b, 501, b.BlockHash.Hex()); err == nil {
+		t.Fatal("a block at another height must be refused")
+	}
+	if err := VerifyLockedBody(b, 500, "0xabc"); err == nil {
+		t.Fatal("another block must be refused")
+	}
+	forged := *b
+	forged.Transactions = []config.Transaction{{Nonce: 7}}
+	if err := VerifyLockedBody(&forged, 500, b.BlockHash.Hex()); err == nil {
+		t.Fatal("a body whose transactions do not hash to the block hash must be refused")
+	}
+	if err := VerifyLockedBody(nil, 500, b.BlockHash.Hex()); err == nil {
+		t.Fatal("nil must be refused")
 	}
 }

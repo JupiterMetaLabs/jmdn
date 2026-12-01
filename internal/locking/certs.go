@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -102,13 +103,25 @@ func (v Verifier) committee(height, period uint64) (Committee, error) {
 // set, order-independent). Two PQCs with the same key verify identically under
 // the same verifier, so a verified key may be trusted without re-checking its
 // signatures. (#5)
+//
+// Every variable-length field is length-prefixed, so no choice of signer text
+// can make two different vote sets encode alike.
 func pqcMemoKey(chainID uint64, q *PQC) string {
-	sigs := make([]string, len(q.Votes))
+	field := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
+	votes := make([]string, len(q.Votes))
 	for i, vt := range q.Votes {
-		sigs[i] = fmt.Sprintf("%s:%x", vt.Signer, vt.Sig)
+		votes[i] = field(vt.Signer) + field(string(vt.Sig))
 	}
-	sort.Strings(sigs)
-	return fmt.Sprintf("%d|%d|%d|%s|%s|%s", chainID, q.Height, q.Period, q.BlockHash, q.ConsensusHash, strings.Join(sigs, ","))
+	sort.Strings(votes)
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("%d|%d|%d|", chainID, q.Height, q.Period))
+	b.WriteString(field(q.BlockHash))
+	b.WriteString(field(q.ConsensusHash))
+	b.WriteString(strconv.Itoa(len(votes)) + "|")
+	for _, v := range votes {
+		b.WriteString(v)
+	}
+	return b.String()
 }
 
 // countVotes checks every vote against msg and the committee and returns the

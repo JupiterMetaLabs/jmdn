@@ -2,6 +2,7 @@ package Sequencer
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"gossipnode/messaging"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 type lkMemStore struct{ m map[string][]byte }
@@ -246,5 +248,123 @@ func TestPruneLockingState(t *testing.T) {
 	}
 	if err := PruneLockingState(h); err != nil {
 		t.Fatalf("pruning twice is harmless: %v", err)
+	}
+}
+
+// A sequencer that does not hold the locked block's body fetches it from the
+// prepare certificate's signers, keeps the first copy whose body checks out,
+// and stores it.
+func TestLockedProposalFetchesMissingBody(t *testing.T) {
+	setupSequencerLocking(t)
+	const h = 777301
+	t.Cleanup(func() { messaging.DefaultProposerPeriods.ForgetThrough(h) })
+	prevReq, prevCheck := lockingBodyRequest, lockingBodyCheck
+	t.Cleanup(func() { lockingBodyRequest, lockingBodyCheck = prevReq, prevCheck })
+
+	x := lkBlock(h, 0, 0x9)
+	// Real peer IDs: fetchLockedBody decodes each signer.
+	ids := []string{
+		"12D3KooWFci5zowS2aWhTPxY89HxqzAZ6gGtr4BEo9dzrCJfPuD2",
+		"12D3KooWGzGk3hBYHnf2RpaJp6v3sSmEmgsPmTpz7ss1xYtHNpgE",
+		"12D3KooWKnDdG3iXw9eTFijk3EWSunZcFi54Zka4wmtqtt6rPxc8",
+	}
+	committee := locking.Committee{Members: map[string][]byte{}}
+	for _, id := range ids {
+		committee.Members[id] = []byte(id)
+	}
+	base := lockingVerifierFor
+	lockingVerifierFor = func(p []byte) locking.Verifier {
+		v := base(p)
+		v.Committee = func(_, _ uint64) (locking.Committee, error) { return committee, nil }
+		return v
+	}
+	pqc := &locking.PQC{Height: h, Period: 0, BlockHash: x.BlockHash.Hex(), ConsensusHash: x.ConsensusHashHex()}
+	for _, s := range ids {
+		pqc.Votes = append(pqc.Votes, locking.Vote{Signer: s, Sig: lkSign(s, locking.PrepareMessage(lkChain, h, 0, pqc.BlockHash, pqc.ConsensusHash))})
+	}
+	tc := &locking.TC{Height: h, Period: 0}
+	for _, s := range ids {
+		tc.Timeouts = append(tc.Timeouts, locking.Timeout{Signer: s, Height: h, Period: 0, HighPQC: pqc, Sig: lkSign(s, locking.TimeoutMessage(lkChain, h, 0, pqc))})
+	}
+	if err := saveLockingTC(tc); err != nil {
+		t.Fatal(err)
+	}
+
+	// First signer answers with a wrong block, second has none, third is right.
+	asked := 0
+	lockingBodyRequest = func(_ context.Context, pid peer.ID, _ uint64, _ string) (*config.ZKBlock, error) {
+		asked++
+		switch pid.String() {
+		case ids[0]:
+			return lkBlock(h, 0, 0x8), nil
+		case ids[1]:
+			return nil, errors.New("no local copy")
+		}
+		return x, nil
+	}
+	lockingBodyCheck = func(b *config.ZKBlock, height uint64, hash string) error {
+		if b.BlockNumber != height || !locking.SameBlockHash(b.BlockHash.Hex(), hash) {
+			return errors.New("wrong block")
+		}
+		return nil
+	}
+	b, err := LockedProposal(h, nil)
+	if err != nil || b == nil || b.BlockHash != x.BlockHash {
+		t.Fatalf("the locked block must be fetched and proposed: %v %v", b, err)
+	}
+	if asked != 3 {
+		t.Fatalf("signers are asked until one returns the right block, asked %d", asked)
+	}
+	if stored, _ := loadLockedBlock(h, x.BlockHash.Hex()); stored == nil {
+		t.Fatal("the fetched body must be stored")
+	}
+
+	// Nobody has it: refused, with the reason.
+	if err := PruneLockingState(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveLockingTC(tc); err != nil {
+		t.Fatal(err)
+	}
+	lockingBodyRequest = func(context.Context, peer.ID, uint64, string) (*config.ZKBlock, error) {
+		return nil, errors.New("no local copy")
+	}
+	if _, err := LockedProposal(h, nil); !errors.Is(err, ErrLockingValue) {
+		t.Fatalf("without any copy the proposal must be refused, got %v", err)
+	}
+}
+
+// A submitted block replaced by the locked block is reported once, when the
+// round ends, and a block with a prepare certificate is not reported as not
+// landed.
+func TestSupersededAndLockedReports(t *testing.T) {
+	setupSequencerLocking(t)
+	prevFrom := messaging.SetLockingFromHeightForTest(1)
+	t.Cleanup(func() { messaging.SetLockingFromHeightForTest(prevFrom) })
+	var reasons []string
+	prev := sendRejectionReport
+	sendRejectionReport = func(_ *config.ZKBlock, reason, _ string) { reasons = append(reasons, reason) }
+	t.Cleanup(func() { sendRejectionReport = prev })
+
+	const h = 777401
+	DeferSupersededReport(lkBlock(h, 0, 0x1), "0xlocked")
+	if len(reasons) != 0 {
+		t.Fatal("nothing is reported at the swap")
+	}
+	flushSupersededReports(h)
+	flushSupersededReports(h)
+	if len(reasons) != 1 || reasons[0] != supersededReason {
+		t.Fatalf("one superseded report at the end of the round, got %v", reasons)
+	}
+
+	x := lkBlock(h, 0, 0x2)
+	if lockedBlockMayCommit(x) {
+		t.Fatal("a block without a prepare certificate is not pending")
+	}
+	if err := saveLockedBlock(x); err != nil {
+		t.Fatal(err)
+	}
+	if !lockedBlockMayCommit(x) {
+		t.Fatal("a block with a prepare certificate at a locked height may still commit")
 	}
 }

@@ -1673,6 +1673,9 @@ func main() {
 
 	// Set the host instance for broadcast messaging
 	messaging.SetHostInstance(n.Host)
+	// Committee locking rule: lets the sequencer fetch a locked block's body
+	// from the members who prepared it when it does not hold it.
+	Sequencer.SetLockingHost(n.Host)
 	profiler.RegisterHost(n.Host)
 
 	// AVC M4 Decision A — install this node's peer ID so it can produce RANDAO

@@ -44,6 +44,10 @@ const (
 	PhasePrepare = "prepare"
 	PhaseCommit  = "commit"
 	PhaseTimeout = "timeout"
+	// PhaseBody asks for this node's copy of a proposal it received, by
+	// block hash: a sequencer that must propose a locked block again and does
+	// not hold its body fetches it from the members who prepared it.
+	PhaseBody = "body"
 )
 
 // lockingFromHeightFn reads consensus.locking_from_height; a seam for tests.
@@ -273,6 +277,26 @@ func handleLockingCommit(s network.Stream, listenerNode *AVCStruct.BuddyNode, re
 	}
 	resp.SetPeerID(listenerNode.PeerID.String())
 	writeLockingResult(s, listenerNode, map[string]interface{}{"phase": PhaseCommit, "result": 1, "bls": resp})
+}
+
+// handleLockingBody answers a "body" request with this node's own copy of
+// the proposal blockHash at a locked height. The sequencer checks the body
+// against the hash before using it.
+func handleLockingBody(s network.Stream, listenerNode *AVCStruct.BuddyNode, blockHash string) {
+	if err := lockingRequesterOK(s.Conn().RemotePeer()); err != nil {
+		writeLockingRefusal(s, PhaseBody, err)
+		return
+	}
+	local := lockingLocalBlock(blockHash)
+	if local == nil {
+		writeLockingRefusal(s, PhaseBody, fmt.Errorf("no local copy of block %s", blockHash))
+		return
+	}
+	if !lockingActiveAt(local.BlockNumber) {
+		writeLockingRefusal(s, PhaseBody, fmt.Errorf("height %d is not under the locking rule", local.BlockNumber))
+		return
+	}
+	writeLockingResult(s, listenerNode, map[string]interface{}{"phase": PhaseBody, "result": 1, "block": local})
 }
 
 // handleLockingTimeout answers a "timeout" request.

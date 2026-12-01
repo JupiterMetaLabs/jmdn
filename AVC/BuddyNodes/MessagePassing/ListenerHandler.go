@@ -1603,12 +1603,16 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		}
 		// COMMIT and TIMEOUT need no local block and no tally: the prepare or
 		// timeout certificate they carry is the evidence (locking_phases.go).
+		// BODY returns this node's copy of a proposal it received.
 		switch voteResultReq.Phase {
 		case PhaseCommit:
 			handleLockingCommit(s, listenerNode, voteResultReq.lockingRequest)
 			return
 		case PhaseTimeout:
 			handleLockingTimeout(s, listenerNode, voteResultReq.BlockNumber, voteResultReq.lockingRequest)
+			return
+		case PhaseBody:
+			handleLockingBody(s, listenerNode, voteResultReq.BlockHash)
 			return
 		case "", PhasePrepare:
 		default:

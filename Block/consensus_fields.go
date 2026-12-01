@@ -19,7 +19,6 @@ import (
 
 	"gossipnode/Security"
 	"gossipnode/Sequencer"
-	"gossipnode/Sequencer/RejectionReport"
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/messaging"
@@ -118,8 +117,9 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 			submitted := *block
 			lockedHash := locked.BlockHash.Hex()
 			supersededReport = func() {
-				lockedRejectionFn(&submitted, "superseded: the height is locked on another block, proposed again instead",
-					"locked on "+lockedHash)
+				// Reported when the round ends (Sequencer.flushSupersededReports),
+				// after the submit call has returned.
+				lockedRejectionFn(&submitted, lockedHash)
 			}
 			adoptLockedBlock(block, locked)
 		}
@@ -295,8 +295,8 @@ func adoptLockedBlock(block, locked *config.ZKBlock) {
 }
 
 // lockedProposalFn and lockedRejectionFn are Sequencer.LockedProposal and
-// RejectionReport.Send; seams for tests.
+// Sequencer.DeferSupersededReport; seams for tests.
 var (
 	lockedProposalFn  = Sequencer.LockedProposal
-	lockedRejectionFn = RejectionReport.Send
+	lockedRejectionFn = Sequencer.DeferSupersededReport
 )
