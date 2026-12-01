@@ -66,7 +66,7 @@ A disk that fills up makes writes fail part-way through a block (the 2026-11-30 
 3. **Rebuild the node's state.** Treat it like any node whose state diverged:
    - stop the node;
    - wipe its ThebeDB store (`thebe.kv_path`, which also holds the write outbox `outbox.db`, and its Postgres database in `thebe.sql_dsn`), along with its other storage directories;
-   - remove the halt file too (`storage.halt_file`; by default `block-apply-halt` in the directory that holds `thebe.kv_path`, e.g. `/opt/jmdn/block-apply-halt`). It lives outside the store so a full disk cannot lose it, which also means the store wipe does not remove it. Left in place, the rebuilt node boots halted, and catch-up sync, which applies blocks, stays stopped. Move it aside rather than deleting it if you want to keep the reason;
+   - remove the halt file too (`storage.halt_file`; by default `block-apply-halt` in the directory that holds `thebe.kv_path`, so `./storage/block-apply-halt` with the shipped `kv_path: ./storage/thebe-kv`; the boot log line `block-apply halt file ready` gives the exact path). It lives outside the store so a full disk cannot lose it, which also means the store wipe does not remove it. Left in place, the rebuilt node boots halted, and catch-up sync, which applies blocks, stays stopped. Move it aside rather than deleting it if you want to keep the reason;
    - sync it from a healthy node.
 
    The wipe and the halt file's removal together remove the halt record. The same applies to a restore from a snapshot. A sequencer can be rebuilt from a validator: the validators never applied the failed block.

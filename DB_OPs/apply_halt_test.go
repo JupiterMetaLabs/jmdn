@@ -8,6 +8,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"unicode/utf8"
 
 	"gossipnode/DB_OPs/store"
 )
@@ -259,5 +260,54 @@ func TestRecordedApplyHaltFile(t *testing.T) {
 	}
 	if r, err := RecordedApplyHaltFile(); err != nil || r != "" {
 		t.Fatalf("missing file: %q, %v", r, err)
+	}
+}
+
+// A reason that escaping grows past the file, even after one halving, still
+// round-trips as a parseable record (control bytes escape to six bytes each).
+func TestApplyHalt_EscapeHeavyReasonRoundTrips(t *testing.T) {
+	for _, reason := range []string{
+		strings.Repeat("\x01", 1000),
+		strings.Repeat("\x01", 5000),
+		strings.Repeat("é\x02", 3000), // multi-byte characters are not split
+	} {
+		buf, err := encodeHaltFile(reason)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if len(buf) != applyHaltFileSize {
+			t.Fatalf("size %d", len(buf))
+		}
+		path := filepath.Join(t.TempDir(), "block-apply-halt")
+		if err := os.WriteFile(path, buf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readHaltFile(path)
+		if err != nil {
+			t.Fatalf("len %d: record does not parse: %v", len(reason), err)
+		}
+		if got == "" || !strings.HasPrefix(reason, got) || !utf8.ValidString(got) {
+			t.Fatalf("len %d: got %d bytes, not a valid prefix", len(reason), len(got))
+		}
+	}
+}
+
+// A file left all NUL by a crash during creation is no record; a record cut
+// short by NULs still fails closed.
+func TestApplyHalt_NULFileIsNoRecord(t *testing.T) {
+	_, path := setupHalt(t)
+	if err := os.WriteFile(path, make([]byte, applyHaltFileSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := RecordedApplyHalt(); err != nil || got != "" {
+		t.Fatalf("NUL file: %q, %v", got, err)
+	}
+	torn := make([]byte, applyHaltFileSize)
+	copy(torn, `{"reason":"half`)
+	if err := os.WriteFile(path, torn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordedApplyHalt(); err == nil {
+		t.Fatal("torn record must be an error")
 	}
 }

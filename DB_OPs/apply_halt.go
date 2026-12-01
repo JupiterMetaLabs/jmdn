@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"unicode/utf8"
 )
 
 // applyHaltKey records why block apply is halted on this node (see
@@ -91,22 +92,32 @@ func encodeHaltFile(reason string) ([]byte, error) {
 		return buf, nil
 	}
 	// Leave room for the JSON envelope; a reason is a log-length string.
-	const maxReason = applyHaltFileSize - 256
-	if len(reason) > maxReason {
-		reason = reason[:maxReason]
-	}
-	b, err := json.Marshal(haltFileRecord{Reason: reason})
-	if err != nil {
-		return nil, err
-	}
-	if len(b) >= applyHaltFileSize { // escaping grew it past the limit
-		b, err = json.Marshal(haltFileRecord{Reason: reason[:len(reason)/2]})
+	// Escaping can grow a reason up to six times (a control byte becomes
+	// \u00XX), so shorten until the record fits rather than cutting it
+	// once: a record cut at the file's end would not parse.
+	reason = truncateUTF8(reason, applyHaltFileSize-256)
+	for {
+		b, err := json.Marshal(haltFileRecord{Reason: reason})
 		if err != nil {
 			return nil, err
 		}
+		if len(b) < applyHaltFileSize {
+			copy(buf, b)
+			return buf, nil
+		}
+		reason = truncateUTF8(reason, len(reason)/2)
 	}
-	copy(buf, b)
-	return buf, nil
+}
+
+// truncateUTF8 cuts s to at most n bytes without splitting a character.
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // writeHaltFile overwrites the record in place (create: allowed to create the
@@ -157,7 +168,12 @@ func readHaltFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	trimmed := bytes.TrimSpace(raw)
+	// The file only ever holds spaces or a record padded with spaces. NUL
+	// bytes can only come from a crash while boot was creating it (the
+	// blocks were allocated but the spaces never landed): that is no record,
+	// not a corrupt one, or the node would refuse every block until an
+	// operator removed the file. A torn record still fails to parse.
+	trimmed := bytes.Trim(raw, " \t\r\n\x00")
 	if len(trimmed) == 0 {
 		return "", nil
 	}
