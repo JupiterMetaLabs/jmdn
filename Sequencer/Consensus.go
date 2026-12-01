@@ -29,6 +29,7 @@ import (
 	"gossipnode/messaging"
 	"gossipnode/messaging/BlockProcessing"
 	"gossipnode/metrics"
+	"gossipnode/pkg/diskguard"
 	"gossipnode/seednode"
 
 	"github.com/JupiterMetaLabs/goroutine-orchestrator/manager/local"
@@ -38,6 +39,10 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"go.opentelemetry.io/otel/attribute"
 )
+
+// startDiskCheck is the disk guard Start consults before proposing (a seam
+// for tests).
+var startDiskCheck = diskguard.Check
 
 // ConnectedNessCheck checks connectedness of candidates and returns connected peers
 // It stops checking once it has found enough peers (maxPeers), or after checking all candidates
@@ -109,6 +114,15 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) error {
 		return fmt.Errorf("CONSENSUSERROR.HALTED: cannot read the block-apply halt record, not proposing: %w", herr)
 	} else if reason != "" {
 		return fmt.Errorf("CONSENSUSERROR.HALTED: not proposing (%s): %w", reason, BlockProcessing.ErrApplyHalted)
+	}
+	// Disk guard: with a data volume nearly full this node would refuse to
+	// apply the block (BlockProcessing's guard), so a round would only have
+	// the committee certify a block it then withholds, once per period for as
+	// long as the disk stays low. Refuse to propose instead; the guard in the
+	// apply path stays as the backstop. Retryable: the next submission
+	// proposes again once space is freed.
+	if derr := startDiskCheck(); derr != nil {
+		return fmt.Errorf("CONSENSUSERROR.DISKLOW: not proposing: %w", derr)
 	}
 
 	// Committee locking rule: a proposal above period 0 needs the timeout

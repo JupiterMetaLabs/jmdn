@@ -75,6 +75,7 @@ import (
 	"gossipnode/messaging/directMSG"
 	"gossipnode/metrics"
 	"gossipnode/node"
+	"gossipnode/pkg/diskguard"
 	"gossipnode/profiler"
 	"gossipnode/seednode"
 	seedcommittee "gossipnode/seednode/committee"
@@ -1274,6 +1275,32 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, "thebedb: CDC pipeline running")
+		}
+
+		// Disk guard (pkg/diskguard): say what is watched, so an operator whose
+		// Postgres data lives on another volume sees it is not covered.
+		if logger := mainLogger(); logger != nil {
+			logger.Info(context.Background(), "disk guard: "+diskguard.Describe(cfg))
+		}
+		// Block-apply halt file (F2): allocate it now, before any block is
+		// applied, so a halt recorded on a full disk is an in-place overwrite.
+		haltFile := cfg.Storage.HaltFile
+		if haltFile == "" {
+			haltFile = DB_OPs.DefaultApplyHaltFile(cfg.Thebe.KVPath)
+		}
+		DB_OPs.SetApplyHaltFile(haltFile)
+		if err := DB_OPs.PrepareApplyHaltFile(); err != nil {
+			if logger := mainLogger(); logger != nil {
+				logger.Error(context.Background(), "block-apply halt file could not be prepared; a halt recorded on a full disk may not survive a restart", err,
+					ion.String("path", haltFile))
+			}
+		} else if logger := mainLogger(); logger != nil {
+			if reason, rerr := DB_OPs.RecordedApplyHaltFile(); rerr == nil && reason != "" {
+				logger.Warn(context.Background(), "block-apply halt file holds a recorded halt; block apply stays stopped until it is cleared (after a rebuild, remove this file with the store)",
+					ion.String("path", haltFile), ion.String("reason", reason))
+			} else {
+				logger.Info(context.Background(), "block-apply halt file ready", ion.String("path", haltFile))
+			}
 		}
 
 		// Report the CDC slot when it is inactive, lagging or invalidated, any

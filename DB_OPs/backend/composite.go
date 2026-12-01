@@ -213,6 +213,11 @@ func (h *compositeHandle) GetTransactionsByAddressInRange(ctx context.Context, a
 	return h.txs.GetTransactionsByAddressInRange(ctx, address, fromBlock, toBlock)
 }
 
+// GetSentTxNonceHighWater delegates to the cache-decorated TxStore.
+func (h *compositeHandle) GetSentTxNonceHighWater(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+	return h.txs.GetSentTxNonceHighWater(ctx, address, atOrBelow)
+}
+
 // SetTransactionStatus delegates to the cache-decorated TxStore.
 func (h *compositeHandle) SetTransactionStatus(ctx context.Context, txHash string, status int) error {
 	return h.txs.SetTransactionStatus(ctx, txHash, status)

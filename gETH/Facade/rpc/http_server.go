@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -60,7 +61,10 @@ func (s *HTTPServer) ServeWithContext(ctx context.Context, addr string) error {
 	router := gin.New()
 
 	// Add middleware
-	router.Use(gin.Logger())
+	// gin's per-request line duplicated the JSON-RPC access line for "/" (one
+	// per call, logged by Handlers.Handle with the method); keep it for the
+	// other routes (sync, consensus admin).
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/"}}))
 	router.Use(gin.Recovery())
 	router.Use(withCORS())
 
@@ -215,7 +219,7 @@ func (s *HTTPServer) handleJSONRPC(c *gin.Context) {
 		// inherit it, and a slot is taken only while that context is alive —
 		// nothing new starts once the answer can no longer be delivered.
 		batchCtx, cancelBatch := context.WithTimeout(
-			withAuthHeader(c.Request.Context(), c.GetHeader("Authorization")),
+			s.requestContext(c),
 			batchDeadline,
 		)
 		defer cancelBatch()
@@ -271,8 +275,27 @@ func (s *HTTPServer) handleSafe(c *gin.Context, req Request) (resp Response) {
 	defer saferun.RecoverInto("rpc.single", func(any) {
 		resp = RespErr(req.ID, -32603, "Internal error")
 	})
-	resp, _ = s.h.Handle(withAuthHeader(c.Request.Context(), c.GetHeader("Authorization")), req)
+	resp, _ = s.h.Handle(s.requestContext(c), req)
 	return resp
+}
+
+// requestContext carries the request's Authorization header (admin-only
+// methods check it) and the caller's IP (the access line logs it).
+func (s *HTTPServer) requestContext(c *gin.Context) context.Context {
+	ctx := withAuthHeader(c.Request.Context(), c.GetHeader("Authorization"))
+	return withClientIP(ctx, s.clientIP(c.Request))
+}
+
+// clientIP resolves the caller's IP the same way the gatekeeper does, falling
+// back to the socket address when no gatekeeper is configured.
+func (s *HTTPServer) clientIP(r *http.Request) string {
+	if s.gate != nil {
+		return s.gate.ClientIP(r)
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func write(c *gin.Context, resp Response) {

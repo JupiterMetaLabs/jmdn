@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,6 +131,18 @@ const (
         WHERE (from_addr = $1 OR to_addr = $1)
           AND block_number >= $2 AND block_number <= $3
         ORDER BY block_number ASC, tx_index ASC`
+
+	// sqlGetSentTxNonceHighWater: over the sender's outgoing txs at or below a
+	// height, the newest block and the HIGHEST nonce. Highest, not the newest
+	// row's: the chain has committed a sender's lower (even repeated) nonces
+	// after higher ones (mainnet blocks 2195-2202), and the applied TxNonce is
+	// monotonic (merge_account), so it tracks max(nonce)+1. Index-only scan
+	// on idx_txn_from_block_nonce. nonce is NUMERIC(78,0): read as text and
+	// parsed, so a value above BIGINT cannot fail a cast. No rows → NULLs.
+	sqlGetSentTxNonceHighWater = `
+        SELECT max(block_number), max(nonce)::text
+        FROM transactions
+        WHERE from_addr = $1 AND block_number <= $2`
 
 	sqlGetBlocksByRewardAddr = `
         SELECT block_number, block_hash, parent_hash, timestamp, txs_root, state_root,
@@ -528,6 +541,31 @@ func (r *thebeReader) GetTransactionsByAddressInRange(ctx context.Context, addre
 		return nil, fmt.Errorf("GetTransactionsByAddressInRange: rows: %w", err)
 	}
 	return results, nil
+}
+
+// GetSentTxNonceHighWater returns, over address's outgoing transactions with
+// block_number <= atOrBelow, the newest block number and the highest nonce.
+// found is false (and err nil) when address sent nothing up to that height.
+func (r *thebeReader) GetSentTxNonceHighWater(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+	var (
+		block    sql.NullInt64
+		nonceTxt sql.NullString
+	)
+	err := r.db.QueryRowContext(ctx, sqlGetSentTxNonceHighWater, address, atOrBelow).Scan(&block, &nonceTxt)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("GetSentTxNonceHighWater: query: %w", err)
+	}
+	if !block.Valid || !nonceTxt.Valid {
+		return 0, 0, false, nil
+	}
+	if block.Int64 < 0 {
+		return 0, 0, false, fmt.Errorf("GetSentTxNonceHighWater: negative block %d", block.Int64)
+	}
+	nonce, err := strconv.ParseUint(nonceTxt.String, 10, 64)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("GetSentTxNonceHighWater: nonce %q: %w", nonceTxt.String, err)
+	}
+	return uint64(block.Int64), nonce, true, nil
 }
 
 // GetL1FinalityForBlock returns the most recent L1 finality record covering
