@@ -223,6 +223,11 @@ type StorageSettings struct {
 	// the Postgres data directory when it is on another volume (jmdn cannot
 	// discover it from its database role).
 	WatchPaths []string `mapstructure:"watch_paths" yaml:"watch_paths"`
+	// HaltFile: a small pre-allocated file that records a block-apply halt
+	// next to the KV record, so the halt survives a restart even when the disk
+	// was full when it was recorded. "" (default) puts it next to
+	// thebe.kv_path (block-apply-halt in the KV directory's parent).
+	HaltFile string `mapstructure:"halt_file" yaml:"halt_file"`
 }
 
 // Storage profiles.

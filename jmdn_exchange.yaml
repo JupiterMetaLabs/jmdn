@@ -119,6 +119,9 @@ storage:
   # Add the Postgres data directory if it is on another volume:
   # watch_paths: ["/var/lib/postgresql"]
   watch_paths: []
+  # Pre-allocated block-apply halt record, so a halt survives a restart even
+  # when the disk was full. "" = block-apply-halt next to thebe.kv_path.
+  halt_file: ""
 
 # ── 6. Logging ───────────────────────────────────────────────────────────────
 logging:

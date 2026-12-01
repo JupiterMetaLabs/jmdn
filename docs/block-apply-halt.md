@@ -16,7 +16,7 @@ Not a halt on a validator: when storing the block, or computing its fingerprint,
 
 On the sequencer the same failure is completed or halted at once. The sequencer withholds a block it could not store, so the block never arrives again: it applies the same certified block up to three more times, which skips the marked transactions and stores it. If that still fails, it halts with a reason that starts `producer: block N (...) is applied with its contract state but could not be stored`, and no new round starts on top of it.
 
-The halt is recorded in the node's store (sync KV key `block_apply_halt`), so a restart does not lift it. If that write fails, the node retries it on every block; the status endpoint below shows whether it has succeeded.
+The halt is recorded in the node's store (sync KV key `block_apply_halt`) and in a small halt file, so a restart does not lift it. The halt file (`storage.halt_file`; default `block-apply-halt` next to `thebe.kv_path`) is allocated at boot at a fixed size and overwritten in place, so the record lands even when the disk is full (Likely on ext4 and xfs; not guaranteed on copy-on-write filesystems). Either record is enough. If both writes fail, the node retries on every block; the status endpoint below shows whether it has succeeded. Recovery clears both.
 
 ## How to see it
 
@@ -66,9 +66,10 @@ A disk that fills up makes writes fail part-way through a block (the 2026-11-30 
 3. **Rebuild the node's state.** Treat it like any node whose state diverged:
    - stop the node;
    - wipe its ThebeDB store (`thebe.kv_path`, which also holds the write outbox `outbox.db`, and its Postgres database in `thebe.sql_dsn`), along with its other storage directories;
+   - remove the halt file too (`storage.halt_file`; by default `block-apply-halt` in the directory that holds `thebe.kv_path`, e.g. `/opt/jmdn/block-apply-halt`). It lives outside the store so a full disk cannot lose it, which also means the store wipe does not remove it. Left in place, the rebuilt node boots halted, and catch-up sync, which applies blocks, stays stopped. Move it aside rather than deleting it if you want to keep the reason;
    - sync it from a healthy node.
 
-   The wipe also removes the halt record. A sequencer can be rebuilt from a validator: the validators never applied the failed block.
+   The wipe and the halt file's removal together remove the halt record. The same applies to a restore from a snapshot. A sequencer can be rebuilt from a validator: the validators never applied the failed block.
 4. **Cause 3 on a validator: a restart may be enough.** If the reason ends with `the rollback could not run (discard apply: ...)`, the pending-apply record could not be dropped: restart the node once its store is healthy. Boot recovery completes an interrupted apply whose record is still there, and logs `thebedb: completed tx apply interrupted by previous shutdown` with the transaction hash. If that hash is the one in the halt reason, the validator's state is consistent again: the failed block is certified, and when it arrives again the node applies the transactions after that one. Clear the halt (next step). If the line does not appear, or this is the sequencer (it will not see the withheld block again), rebuild as in step 3.
 5. **If the state was repaired another way**, first check that it matches a healthy node. With contracts enabled, the state fingerprint of the next certified block refuses a state that differs. Then lift the halt:
 
