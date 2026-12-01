@@ -15,6 +15,7 @@ package locking
 
 import (
 	"strconv"
+	"strings"
 )
 
 // Signing domains. Distinct from the v3 vote domain ("zkvote:v3"), so a
@@ -40,33 +41,39 @@ func BlockID(blockHash, consensusHash string) string {
 	return blockHash + "/" + consensusHash
 }
 
-func head(domain string, chainID, height, period uint64) string {
+// norm canonicalizes a hash string the way the v3 vote domain does
+// (BLS_Signer.normalizeBindings), so signer and verifier agree regardless of
+// case or whitespace.
+func norm(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+func head(domain string, chainID, height uint64) string {
 	return domain + ":chain=" + strconv.FormatUint(chainID, 10) +
-		":h=" + strconv.FormatUint(height, 10) +
-		":p=" + strconv.FormatUint(period, 10)
+		":h=" + strconv.FormatUint(height, 10)
 }
 
-// PrepareMessage is what a member signs to PREPARE block (blockHash,
-// consensusHash) at (height, period).
-func PrepareMessage(chainID, height, period uint64, blockHash, consensusHash string) []byte {
-	return []byte(head(PrepareDomain, chainID, height, period) + ":" + blockHash + ":ch=" + consensusHash)
+// PrepareMessage is what a member signs to PREPARE the block (blockHash,
+// consensusHash) at height. The period is not repeated: ConsensusHash binds it
+// (checkConsensusBinding rejects a block whose Period is not in its hash).
+func PrepareMessage(chainID, height uint64, blockHash, consensusHash string) []byte {
+	return []byte(head(PrepareDomain, chainID, height) + ":" + norm(blockHash) + ":ch=" + norm(consensusHash))
 }
 
-// CommitMessage is what a member signs to COMMIT block (blockHash,
-// consensusHash) at (height, period). A quorum of these is the block
-// certificate.
-func CommitMessage(chainID, height, period uint64, blockHash, consensusHash string) []byte {
-	return []byte(head(CommitDomain, chainID, height, period) + ":" + blockHash + ":ch=" + consensusHash)
+// CommitMessage is what a member signs to COMMIT the block (blockHash,
+// consensusHash) at height. A quorum of these is the block certificate. Like
+// the v3 vote message it is derivable from the block alone (chain id, height,
+// BlockHash, ConsensusHash), so every certificate verifier can rebuild it.
+func CommitMessage(chainID, height uint64, blockHash, consensusHash string) []byte {
+	return []byte(head(CommitDomain, chainID, height) + ":" + norm(blockHash) + ":ch=" + norm(consensusHash))
 }
 
 // TimeoutMessage is what a member signs to time out of (height, period). It
 // binds the member's highest prepare certificate by period and block identity
-// (highBlock "" and highPeriod 0 when it holds none), so a certificate cannot
-// be attached to someone else's timeout.
+// ("none" when it holds none), so a certificate cannot be attached to someone
+// else's timeout.
 func TimeoutMessage(chainID, height, period uint64, high *PQC) []byte {
 	hp, hb := "none", ""
 	if high != nil {
-		hp, hb = strconv.FormatUint(high.Period, 10), high.BlockID()
+		hp, hb = strconv.FormatUint(high.Period, 10), norm(high.BlockHash)+"/"+norm(high.ConsensusHash)
 	}
-	return []byte(head(TimeoutDomain, chainID, height, period) + ":hq=" + hp + ":" + hb)
+	return []byte(head(TimeoutDomain, chainID, height) + ":p=" + strconv.FormatUint(period, 10) + ":hq=" + hp + ":" + hb)
 }

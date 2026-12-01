@@ -97,6 +97,10 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// R3: the proposer's own retry counter; it moves up after each failed
 	// round at this height (Sequencer.BroadcastAndProcessBlock). Verifiers
 	// read Period from the block, never from this counter.
+	if messaging.LockingActive(block.BlockNumber) {
+		// After a restart, continue past every timeout certificate stored.
+		Sequencer.ResumeLockingPeriod(block.BlockNumber)
+	}
 	block.Period = messaging.DefaultProposerPeriods.PeriodFor(block.BlockNumber)
 	// F-6 / messaging.checkConsensusBinding: that check rejects a block whose
 	// Period is nonzero with a still-zero ConsensusHash - the invariant this

@@ -758,8 +758,12 @@ func (b blsVerifier) VerifyVote(v committee.Vote, chainID, height uint64, _ []by
 	if v.Approve {
 		vote = 1
 	}
-	if BLS_Verifier.VerifyForBlock(resp, chainID, height, b.bindings, b.consensusHash, vote) == nil {
+	if VerifyCertResponse(resp, chainID, height, b.bindings, b.consensusHash, vote) == nil {
 		return true
+	}
+	if LockingActive(height) {
+		// No legacy form exists for a COMMIT signature.
+		return false
 	}
 	if !RejectLegacyVotes {
 		if BLS_Verifier.Verify(resp, vote) == nil {
@@ -808,6 +812,9 @@ func VerifyCertificateForRound(
 	height uint64,
 	rc RoundContext,
 ) (CertificateResult, error) {
+	if LockingActive(height) && (!CommitteeV2Enabled || !periodIsAnchored(EpochForHeight(height))) {
+		return CertificateResult{}, ErrLockingNeedsCommitteeV2
+	}
 	if !CommitteeV2Enabled {
 		// Byte-identical to today: the legacy verifier over the alphabetically
 		// capped eligible set. rc is ignored on this path by design - the legacy
@@ -865,6 +872,15 @@ func VerifySyncedBlockCertificate(block *config.ZKBlock, responses []BLS_Signer.
 // the TrustSequencerCertificate override.
 func verifySyncedBlockCertificateStrict(block *config.ZKBlock, responses []BLS_Signer.BLSresponse) (CertificateResult, error) {
 	blockHashHex, consensusHashHex, height := block.BlockHash.Hex(), block.ConsensusHashHex(), block.BlockNumber
+	if LockingActive(height) {
+		// The locking rule is defined over the seated committee of the block's
+		// own round. No legacy, current-pool or pool-wide fallback.
+		if !CommitteeV2Enabled || !periodIsAnchored(EpochForHeight(height)) {
+			return CertificateResult{}, ErrLockingNeedsCommitteeV2
+		}
+		adoptSyncedBoundaryProof(block)
+		return VerifyCertificateForRound(responses, blockHashHex, consensusHashHex, height, RoundContextForBlock(block))
+	}
 	if CommitteeV2Enabled && periodIsAnchored(EpochForHeight(height)) {
 		// Stage 2: this block's committee is seeded by ENTROPY(EpochForSlot(slot)).
 		// On a boundary block that entropy arrives in the block's own VdfProof, so

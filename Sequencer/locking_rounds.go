@@ -1,0 +1,389 @@
+package Sequencer
+
+// Committee locking rule (internal/locking, docs/finality.md §4) on the
+// sequencer. From consensus.locking_from_height on, a round at (h, p) is:
+//
+//  1. PREPARE: the usual vote-result request, with phase "prepare" and, for
+//     p > 0, the timeout certificate TC(h, p-1) that justifies the proposal.
+//  2. COMMIT: the approvals form a prepare certificate (PQC); every committee
+//     member is asked to commit on it. The COMMIT signatures are the block
+//     certificate, verified and stored exactly like the old vote results.
+//  3. On failure, TIMEOUT: every member of the round's committee is asked to
+//     time out of p (carrying TC(h, p-1)). A quorum is TC(h, p); it is stored,
+//     and only then does the height move to period p+1.
+//
+// A proposal at p > 0 must carry TC(h, p-1), and if that certificate carries a
+// prepare certificate, the proposal must be that block (same BlockHash):
+// members refuse anything else, so Start refuses it first.
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
+	"gossipnode/DB_OPs"
+	"gossipnode/config"
+	PubSubMessages "gossipnode/config/PubSubMessages"
+	"gossipnode/internal/locking"
+	"gossipnode/messaging"
+
+	"github.com/JupiterMetaLabs/ion"
+	"github.com/libp2p/go-libp2p/core/peer"
+)
+
+// lockingTCStore persists the sequencer's timeout certificates, so a restart
+// can continue the height from the last one. A variable so tests can replace
+// it.
+var lockingTCStore locking.Store = DB_OPs.ConsensusLockStore{}
+
+func lockingTCKey(height, period uint64) string {
+	return "locktc:" + strconv.FormatUint(height, 10) + ":" + strconv.FormatUint(period, 10)
+}
+
+func saveLockingTC(tc *locking.TC) error {
+	raw, err := json.Marshal(tc)
+	if err != nil {
+		return err
+	}
+	return lockingTCStore.Put(lockingTCKey(tc.Height, tc.Period), raw)
+}
+
+func loadLockingTC(height, period uint64) (*locking.TC, error) {
+	raw, err := lockingTCStore.Get(lockingTCKey(height, period))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var tc locking.TC
+	if err := json.Unmarshal(raw, &tc); err != nil {
+		return nil, fmt.Errorf("decode timeout certificate h=%d p=%d: %w", height, period, err)
+	}
+	return &tc, nil
+}
+
+// lockingVerifierFor is messaging.LockingVerifier; a seam for tests.
+var lockingVerifierFor = messaging.LockingVerifier
+
+// ErrLockingNoJustification: a proposal at period > 0 without the timeout
+// certificate of the period before.
+var ErrLockingNoJustification = errors.New("locking: no timeout certificate for the previous period")
+
+// ErrLockingValue: the proposal is not the block the timeout certificate's
+// prepare certificate names.
+var ErrLockingValue = errors.New("locking: the height is locked on another block")
+
+// lockingJustification returns TC(h, p-1) for a proposal at (h, p) and
+// checks the proposal against it: nil at period 0.
+func lockingJustification(block *config.ZKBlock) (*locking.TC, error) {
+	if block.Period == 0 {
+		return nil, nil
+	}
+	tc, err := loadLockingTC(block.BlockNumber, block.Period-1)
+	if err != nil {
+		return nil, err
+	}
+	if tc == nil {
+		return nil, fmt.Errorf("%w (h=%d p=%d)", ErrLockingNoJustification, block.BlockNumber, block.Period-1)
+	}
+	high, err := lockingVerifierFor(block.PrevHash.Bytes()).VerifyTC(tc)
+	if err != nil {
+		return nil, fmt.Errorf("stored timeout certificate h=%d p=%d: %w", block.BlockNumber, block.Period-1, err)
+	}
+	if high != nil && !strings.EqualFold(high.BlockHash, block.BlockHash.Hex()) {
+		return nil, fmt.Errorf("%w: must re-propose %s at height %d, got %s", ErrLockingValue, high.BlockHash, block.BlockNumber, block.BlockHash.Hex())
+	}
+	return tc, nil
+}
+
+// lockingRequestTimeout bounds one locking request. COMMIT and TIMEOUT answers
+// need no tally, so they come back quickly.
+const lockingRequestTimeout = 20 * time.Second
+
+// requestLockingPhase sends one phased request to peerID and returns the
+// decoded result payload. An answer without the usual envelope is a refusal.
+func (consensus *Consensus) requestLockingPhase(ctx context.Context, peerID peer.ID, payload map[string]interface{}) (map[string]json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, lockingRequestTimeout)
+	defer cancel()
+	stream, err := consensus.Host.NewStream(ctx, peerID, config.SubmitMessageProtocol)
+	if err != nil {
+		return nil, fmt.Errorf("open stream: %w", err)
+	}
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(lockingRequestTimeout))
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	msg := PubSubMessages.NewMessageBuilder(nil).
+		SetSender(consensus.Host.ID()).
+		SetMessage(string(body)).
+		SetTimestamp(time.Now().UTC().Unix()).
+		SetACK(PubSubMessages.NewACKBuilder().True_ACK_Message(consensus.Host.ID(), config.Type_VoteResult))
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := stream.Write(append(raw, config.Delimiter)); err != nil {
+		return nil, fmt.Errorf("write request: %w", err)
+	}
+	resp := consensus.readVoteResultResponse(stream, peerID)
+	if resp == "" {
+		return nil, errors.New("no answer")
+	}
+	env := PubSubMessages.NewMessageBuilder(nil).DeferenceMessage(resp)
+	if env == nil || env.Message == "" {
+		return nil, fmt.Errorf("refused: %s", truncate(resp, 300))
+	}
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(env.Message), &out); err != nil {
+		return nil, fmt.Errorf("decode answer: %w", err)
+	}
+	return out, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// lockingFanOut sends payload to every peer at once and returns the answers
+// that came back, keyed by the peer asked.
+func (consensus *Consensus) lockingFanOut(ctx context.Context, peers []peer.ID, payload map[string]interface{}) map[peer.ID]map[string]json.RawMessage {
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		out = make(map[peer.ID]map[string]json.RawMessage, len(peers))
+	)
+	for _, pid := range peers {
+		wg.Add(1)
+		go func(pid peer.ID) {
+			defer wg.Done()
+			ans, err := consensus.requestLockingPhase(ctx, pid, payload)
+			if err != nil {
+				logger().Warn(ctx, "Locking request not answered",
+					ion.String("peer_id", pid.String()),
+					ion.String("phase", fmt.Sprint(payload["phase"])),
+					ion.String("error", err.Error()),
+					ion.String("function", "Consensus.lockingFanOut"))
+				return
+			}
+			mu.Lock()
+			out[pid] = ans
+			mu.Unlock()
+		}(pid)
+	}
+	wg.Wait()
+	return out
+}
+
+// buildPQC assembles a prepare certificate for block from the PREPARE
+// approvals collected in the prepare round: one vote per peer that answered
+// with a signature.
+func buildPQC(block *config.ZKBlock, prepares []BLS_Signer.BLSresponse) *locking.PQC {
+	q := &locking.PQC{
+		Height:        block.BlockNumber,
+		Period:        block.Period,
+		BlockHash:     block.BlockHash.Hex(),
+		ConsensusHash: block.ConsensusHashHex(),
+	}
+	seen := make(map[string]bool, len(prepares))
+	for _, r := range prepares {
+		pid := strings.TrimSpace(r.PeerID)
+		if !r.Agree || r.Signature == "" || pid == "" || seen[pid] {
+			continue
+		}
+		sig, err := hex.DecodeString(strings.TrimPrefix(r.Signature, "0x"))
+		if err != nil || len(sig) == 0 {
+			continue
+		}
+		seen[pid] = true
+		q.Votes = append(q.Votes, locking.Vote{Signer: pid, Sig: sig})
+	}
+	return q
+}
+
+// keepVerifiable drops votes that do not verify, so one bad answer cannot
+// spoil a certificate the others make. VerifyPQC/VerifyTC fail closed on any
+// bad entry by design.
+func keepVerifiablePrepares(v locking.Verifier, q *locking.PQC) {
+	c, err := v.Committee(q.Height, q.Period)
+	if err != nil {
+		return
+	}
+	msg := locking.PrepareMessage(v.ChainID, q.Height, q.BlockHash, q.ConsensusHash)
+	kept := q.Votes[:0]
+	for _, vt := range q.Votes {
+		if pub, ok := c.Members[vt.Signer]; ok && v.Verify(pub, msg, vt.Sig) == nil {
+			kept = append(kept, vt)
+		}
+	}
+	q.Votes = kept
+}
+
+// lockingRoundPeers is the committee of the current round, without this node.
+func (consensus *Consensus) lockingRoundPeers() []peer.ID {
+	listenerNode := PubSubMessages.NewGlobalVariables().Get_ForListner()
+	return committeePeerIDsForRound(consensus.ZKBlockData, listenerNode, consensus.Host.ID())
+}
+
+// lockingCommitRound turns the prepare round's approvals into a prepare
+// certificate and collects COMMITs on it. Returns the COMMIT responses (the
+// block certificate when they reach quorum), or nil when no prepare
+// certificate formed.
+func (consensus *Consensus) lockingCommitRound(ctx context.Context, prepares []BLS_Signer.BLSresponse) []BLS_Signer.BLSresponse {
+	block := consensus.ZKBlockData.GetZKBlock()
+	v := lockingVerifierFor(block.PrevHash.Bytes())
+	pqc := buildPQC(block, prepares)
+	keepVerifiablePrepares(v, pqc)
+	if err := v.VerifyPQC(pqc); err != nil {
+		consensus.setRejectSummary("no prepare certificate", err.Error())
+		logger().Warn(ctx, "Locking: no prepare certificate for this round",
+			ion.Uint64("block_number", block.BlockNumber),
+			ion.Uint64("period", block.Period),
+			ion.Int("prepares", len(pqc.Votes)),
+			ion.String("error", err.Error()),
+			ion.String("function", "Consensus.lockingCommitRound"))
+		return nil
+	}
+	answers := consensus.lockingFanOut(ctx, consensus.lockingRoundPeers(), map[string]interface{}{
+		"phase":          "commit",
+		"block_hash":     block.BlockHash.Hex(),
+		"block_number":   block.BlockNumber,
+		"consensus_hash": block.ConsensusHashHex(),
+		"pqc":            pqc,
+	})
+	var commits []BLS_Signer.BLSresponse
+	for pid, ans := range answers {
+		var r BLS_Signer.BLSresponse
+		if err := json.Unmarshal(ans["bls"], &r); err != nil || !r.Agree || r.Signature == "" {
+			continue
+		}
+		// The response's PeerID becomes the certificate entry and the reward
+		// recipient: keep only answers that name the peer asked.
+		if r.PeerID != pid.String() {
+			continue
+		}
+		commits = append(commits, r)
+	}
+	logger().Info(ctx, "Locking: commit round finished",
+		ion.Uint64("block_number", block.BlockNumber),
+		ion.Uint64("period", block.Period),
+		ion.Int("prepares", len(pqc.Votes)),
+		ion.Int("commits", len(commits)),
+		ion.String("function", "Consensus.lockingCommitRound"))
+	return commits
+}
+
+// lockingTimeoutRound asks the round's committee to time out of the current
+// (h, p) and, on a quorum, stores TC(h, p).
+func (consensus *Consensus) lockingTimeoutRound(ctx context.Context) (*locking.TC, error) {
+	block := consensus.ZKBlockData.GetZKBlock()
+	h, p := block.BlockNumber, block.Period
+	payload := map[string]interface{}{
+		"phase":        "timeout",
+		"block_number": h,
+		"period":       p,
+	}
+	if p > 0 {
+		prev, err := loadLockingTC(h, p-1)
+		if err != nil {
+			return nil, err
+		}
+		if prev == nil {
+			return nil, fmt.Errorf("%w (h=%d p=%d)", ErrLockingNoJustification, h, p-1)
+		}
+		payload["tc"] = prev
+	}
+	answers := consensus.lockingFanOut(ctx, consensus.lockingRoundPeers(), payload)
+	tc := &locking.TC{Height: h, Period: p}
+	for pid, ans := range answers {
+		var to locking.Timeout
+		if err := json.Unmarshal(ans["timeout"], &to); err != nil {
+			continue
+		}
+		if to.Signer != pid.String() || to.Height != h || to.Period != p {
+			continue
+		}
+		tc.Timeouts = append(tc.Timeouts, to)
+	}
+	v := lockingVerifierFor(block.PrevHash.Bytes())
+	keepVerifiableTimeouts(v, tc)
+	if _, err := v.VerifyTC(tc); err != nil {
+		return nil, err
+	}
+	if err := saveLockingTC(tc); err != nil {
+		return nil, fmt.Errorf("store timeout certificate: %w", err)
+	}
+	return tc, nil
+}
+
+// keepVerifiableTimeouts drops timeouts that do not verify on their own.
+func keepVerifiableTimeouts(v locking.Verifier, tc *locking.TC) {
+	kept := tc.Timeouts[:0]
+	for _, to := range tc.Timeouts {
+		single := &locking.TC{Height: tc.Height, Period: tc.Period, Timeouts: []locking.Timeout{to}}
+		// A one-entry TC fails only on quorum when the entry itself is valid.
+		if _, err := v.VerifyTC(single); err == nil || errors.Is(err, locking.ErrNoQuorum) {
+			kept = append(kept, to)
+		}
+	}
+	tc.Timeouts = kept
+}
+
+// lockingAdvance runs the timeout round after a failed round at a locked
+// height and moves the height to the next period only with its timeout
+// certificate. Without one the period stays: the next attempt at it fails at
+// the members who timed out, and the timeout round runs again.
+func (consensus *Consensus) lockingAdvance(ctx context.Context, height uint64, reason string) {
+	tc, err := consensus.lockingTimeoutRound(ctx)
+	if err != nil {
+		logger().Error(ctx, "Locking: no timeout certificate; the height stays at its period",
+			err,
+			ion.Uint64("block_number", height),
+			ion.String("reason", reason),
+			ion.String("function", "Consensus.lockingAdvance"))
+		return
+	}
+	if !messaging.DefaultProposerPeriods.AdvanceWithTimeoutCertificate(height, tc.Period+1) {
+		logger().Warn(ctx, "Locking: timeout certificate formed but the period did not move (cap or already ahead)",
+			ion.Uint64("block_number", height),
+			ion.Uint64("tc_period", tc.Period),
+			ion.String("function", "Consensus.lockingAdvance"))
+		return
+	}
+	logger().Info(ctx, "Locking: timeout certificate formed; next proposal at the next period",
+		ion.Uint64("block_number", height),
+		ion.Uint64("next_period", tc.Period+1),
+		ion.Int("timeouts", len(tc.Timeouts)),
+		ion.String("reason", reason),
+		ion.String("function", "Consensus.lockingAdvance"))
+}
+
+// ResumeLockingPeriod moves a locked height's period past every timeout
+// certificate this sequencer stored, after a restart. Bounded by the period
+// cap.
+func ResumeLockingPeriod(height uint64) {
+	p := messaging.DefaultProposerPeriods.PeriodFor(height)
+	for p < config.MaxPeriodAt(height) {
+		tc, err := loadLockingTC(height, p)
+		if err != nil || tc == nil {
+			return
+		}
+		if !messaging.DefaultProposerPeriods.AdvanceWithTimeoutCertificate(height, p+1) {
+			return
+		}
+		p++
+	}
+}

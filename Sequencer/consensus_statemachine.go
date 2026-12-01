@@ -567,6 +567,11 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 // (parseVoteResultResponse) lift the period above rounds this process does
 // not remember, e.g. after a restart.
 func (consensus *Consensus) advancePeriodAfterFailedRound(ctx context.Context, height uint64, reason string) {
+	if messaging.LockingActive(height) {
+		// The next period needs this period's timeout certificate.
+		consensus.lockingAdvance(ctx, height, reason)
+		return
+	}
 	next, capped := messaging.DefaultProposerPeriods.AdvanceAfterFailure(height, config.MaxMainPeers)
 	if capped {
 		logger().Error(ctx, "Height reached the period cap; it cannot commit without operator attention",

@@ -111,6 +111,15 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) error {
 		return fmt.Errorf("CONSENSUSERROR.HALTED: not proposing (%s): %w", reason, BlockProcessing.ErrApplyHalted)
 	}
 
+	// Committee locking rule: a proposal above period 0 needs the timeout
+	// certificate of the period before, and must be the block it names, if
+	// it names one. Members refuse anything else; refuse it here first.
+	if messaging.LockingActive(zkblock.BlockNumber) {
+		if _, err := lockingJustification(zkblock); err != nil {
+			return fmt.Errorf("CONSENSUSERROR.LOCKING: not proposing: %w", err)
+		}
+	}
+
 	// Create root context for the entire consensus process
 	rootCtx := context.Background()
 	tracer := logger().Tracer("Consensus")
@@ -1616,6 +1625,12 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		collectCtx, collectSpan := tracer.Start(processCtx, "Consensus.ProcessVoteCollection.collectVoteResults")
 		collectStartTime := time.Now().UTC()
 		blsResults := consensus.CollectVoteResultsFromBuddies(listenerNode)
+		// Committee locking rule: those were PREPAREs. Form the prepare
+		// certificate and collect COMMITs on it; the COMMITs are the block
+		// certificate from here on.
+		if messaging.LockingActive(consensus.ZKBlockData.GetZKBlock().BlockNumber) {
+			blsResults = consensus.lockingCommitRound(collectCtx, blsResults)
+		}
 		collectDuration := time.Since(collectStartTime).Seconds()
 		collectSpan.SetAttributes(
 			attribute.Int("bls_results_count", len(blsResults)),
@@ -1968,6 +1983,16 @@ func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) *BLS_Sign
 		// too. Empty (pre-consensus-binding block) => the buddy signs v3. Verifiers
 		// try v4 then fall back to v3, so an older buddy that ignores it is fine.
 		"consensus_hash": consensus.ZKBlockData.GetZKBlock().ConsensusHashHex(),
+	}
+	// Committee locking rule: the vote result is a PREPARE, justified above
+	// period 0 by the stored timeout certificate of the period before.
+	if blk := consensus.ZKBlockData.GetZKBlock(); messaging.LockingActive(blk.BlockNumber) {
+		requestPayload["phase"] = MessagePassing.PhasePrepare
+		if blk.Period > 0 {
+			if tc, terr := loadLockingTC(blk.BlockNumber, blk.Period-1); terr == nil && tc != nil {
+				requestPayload["tc"] = tc
+			}
+		}
 	}
 	requestPayloadBytes, err := json.Marshal(requestPayload)
 	if err != nil {
@@ -2393,9 +2418,11 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 
 		// Prefer block-bound verification. A legacy (unbound) "vote:<v>"
 		// signature is detected separately so we can alert on it.
-		blockBoundOK := blockHashHex != "" && BLS_Verifier.VerifyForBlock(r, BLS_Signer.DomainChainID(), blockHeight, blockHashHex, consensusHashHex, vote) == nil
+		// At a locked height (consensus.locking_from_height) the responses are
+		// COMMIT signatures; messaging.VerifyCertResponse picks the domain.
+		blockBoundOK := blockHashHex != "" && messaging.VerifyCertResponse(r, BLS_Signer.DomainChainID(), blockHeight, blockHashHex, consensusHashHex, vote) == nil
 		legacyOK := false
-		if !blockBoundOK {
+		if !blockBoundOK && !messaging.LockingActive(blockHeight) {
 			legacyOK = BLS_Verifier.Verify(r, vote) == nil
 		}
 

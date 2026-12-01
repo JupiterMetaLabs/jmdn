@@ -1,0 +1,153 @@
+package messaging
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"testing"
+
+	blssign "gossipnode/AVC/BLS/bls-sign"
+	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
+	"gossipnode/internal/locking"
+)
+
+func withLockingFrom(t *testing.T, from uint64) {
+	t.Helper()
+	prev := lockingFromHeightFn
+	lockingFromHeightFn = func() uint64 { return from }
+	t.Cleanup(func() { lockingFromHeightFn = prev })
+}
+
+func lockingBLSKey(t *testing.T) (priv, pub []byte) {
+	t.Helper()
+	// Not every 32-byte string is a valid scalar; draw until one is.
+	for i := 0; i < 64; i++ {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		if priv, pub, err := blssign.GenerateBLSKeyPairFromRawPrivKey(raw); err == nil {
+			return priv, pub
+		}
+	}
+	t.Fatal("could not draw a BLS key")
+	return nil, nil
+}
+
+func signedResponse(t *testing.T, priv, pub, msg []byte, peerID string) BLS_Signer.BLSresponse {
+	t.Helper()
+	sig, err := blssign.BLSSign(priv, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return BLS_Signer.BLSresponse{Signature: hex.EncodeToString(sig), Agree: true, PubKey: hex.EncodeToString(pub), PeerID: peerID}
+}
+
+const (
+	lkBlockHash = "0x1111111111111111111111111111111111111111111111111111111111111111"
+	lkConsensus = "0x2222222222222222222222222222222222222222222222222222222222222222"
+)
+
+func TestVerifyCertResponse_DomainByHeight(t *testing.T) {
+	withLockingFrom(t, 100)
+	chain := BLS_Signer.DomainChainID()
+	priv, pub := lockingBLSKey(t)
+
+	commitAt100 := signedResponse(t, priv, pub, locking.CommitMessage(chain, 100, lkBlockHash, lkConsensus), "p1")
+	if err := VerifyCertResponse(commitAt100, chain, 100, lkBlockHash, lkConsensus, 1); err != nil {
+		t.Fatalf("a COMMIT must verify at a locked height: %v", err)
+	}
+	if err := VerifyCertResponse(commitAt100, chain, 100, lkBlockHash, lkConsensus, -1); err == nil {
+		t.Fatal("only approvals count at a locked height")
+	}
+
+	v3, err := BLS_Signer.CanonicalVoteMessageV3(chain, 100, lkBlockHash, lkConsensus, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voteAt100 := signedResponse(t, priv, pub, v3, "p1")
+	if err := VerifyCertResponse(voteAt100, chain, 100, lkBlockHash, lkConsensus, 1); err == nil {
+		t.Fatal("a v3 vote must not count toward a certificate at a locked height")
+	}
+
+	v3at99, _ := BLS_Signer.CanonicalVoteMessageV3(chain, 99, lkBlockHash, lkConsensus, 1)
+	if err := VerifyCertResponse(signedResponse(t, priv, pub, v3at99, "p1"), chain, 99, lkBlockHash, lkConsensus, 1); err != nil {
+		t.Fatalf("a v3 vote must verify below the locking height: %v", err)
+	}
+	commitAt99 := signedResponse(t, priv, pub, locking.CommitMessage(chain, 99, lkBlockHash, lkConsensus), "p1")
+	if err := VerifyCertResponse(commitAt99, chain, 99, lkBlockHash, lkConsensus, 1); err == nil {
+		t.Fatal("a COMMIT must not count below the locking height")
+	}
+	// A PREPARE is not a COMMIT.
+	prep := signedResponse(t, priv, pub, locking.PrepareMessage(chain, 100, lkBlockHash, lkConsensus), "p1")
+	if err := VerifyCertResponse(prep, chain, 100, lkBlockHash, lkConsensus, 1); err == nil {
+		t.Fatal("a PREPARE must not count as a COMMIT")
+	}
+}
+
+func TestCertAggregateMessage_ByHeight(t *testing.T) {
+	withLockingFrom(t, 100)
+	chain := BLS_Signer.DomainChainID()
+	locked, _ := certAggregateMessage(chain, 100, lkBlockHash, lkConsensus)
+	if string(locked) != string(locking.CommitMessage(chain, 100, lkBlockHash, lkConsensus)) {
+		t.Fatalf("locked height must aggregate over the COMMIT message, got %s", locked)
+	}
+	before, _ := certAggregateMessage(chain, 99, lkBlockHash, lkConsensus)
+	v3, _ := BLS_Signer.CanonicalVoteMessageV3(chain, 99, lkBlockHash, lkConsensus, 1)
+	if string(before) != string(v3) {
+		t.Fatalf("below the locking height the v3 approval is aggregated, got %s", before)
+	}
+}
+
+func TestLockedHeight_NoFallbacks(t *testing.T) {
+	withLockingFrom(t, 100)
+	prevTrust := TrustSequencerCertificate
+	TrustSequencerCertificate = true
+	t.Cleanup(func() { TrustSequencerCertificate = prevTrust })
+
+	short := CertificateResult{CommitteeSize: 7, Threshold: 5, YesVotes: 2}
+	res, err := relaxForTrustedSequencer("test", short, nil, nil, lkBlockHash, lkConsensus, 100)
+	if err != nil || res.Reached {
+		t.Fatalf("sequencer trust must not relax a locked height: %+v %v", res, err)
+	}
+	if _, err := VerifyCertificate(nil, lkBlockHash, lkConsensus, 100); !errors.Is(err, ErrLockingNeedsCommitteeV2) {
+		t.Fatalf("the round-less verifier must refuse a locked height, got %v", err)
+	}
+}
+
+func TestLockingCommitteeSource_FailsClosedWithoutV2(t *testing.T) {
+	prev := CommitteeV2Enabled
+	CommitteeV2Enabled = false
+	t.Cleanup(func() { CommitteeV2Enabled = prev })
+	if _, err := LockingCommitteeSource(nil)(100, 0); !errors.Is(err, ErrLockingNeedsCommitteeV2) {
+		t.Fatalf("without committee v2 there is no committee for the rule, got %v", err)
+	}
+}
+
+func TestAdvanceWithTimeoutCertificate(t *testing.T) {
+	pp := NewProposerPeriods()
+	if !pp.AdvanceWithTimeoutCertificate(50, 1) || pp.PeriodFor(50) != 1 {
+		t.Fatalf("0 -> 1 with TC(0): got %d", pp.PeriodFor(50))
+	}
+	if pp.AdvanceWithTimeoutCertificate(50, 1) {
+		t.Fatal("must not move to a period it is already at")
+	}
+	pp.NoteRefusal(50, "b1", 900)
+	if !pp.AdvanceWithTimeoutCertificate(50, 2) || pp.PeriodFor(50) != 2 {
+		t.Fatalf("hints play no part: got %d", pp.PeriodFor(50))
+	}
+}
+
+func TestValidateLockingConfig(t *testing.T) {
+	withLockingFrom(t, 0)
+	if err := ValidateLockingConfig(); err != nil {
+		t.Fatalf("off must always pass: %v", err)
+	}
+	prev := CommitteeV2Enabled
+	CommitteeV2Enabled = false
+	t.Cleanup(func() { CommitteeV2Enabled = prev })
+	withLockingFrom(t, 1000)
+	if err := ValidateLockingConfig(); err == nil {
+		t.Fatal("the rule needs committee v2")
+	}
+}

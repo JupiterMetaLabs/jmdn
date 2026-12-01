@@ -303,7 +303,7 @@ func BuildCertifiedBlockReport(height uint64) (*CertifiedBlockReport, error) {
 	if cb.VerifyErr != nil {
 		rep.VerifyError = cb.VerifyErr.Error()
 	}
-	if msg, merr := BLS_Signer.CanonicalVoteMessageV3(rep.ChainID, b.BlockNumber, rep.BlockHash, rep.ConsensusHash, 1); merr == nil {
+	if msg, merr := certAggregateMessage(rep.ChainID, b.BlockNumber, rep.BlockHash, rep.ConsensusHash); merr == nil {
 		rep.VoteMessage = "0x" + hex.EncodeToString(msg)
 	}
 	switch {

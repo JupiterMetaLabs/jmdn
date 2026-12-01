@@ -7,8 +7,8 @@ import (
 )
 
 func TestMessagesAreDomainSeparated(t *testing.T) {
-	p := PrepareMessage(1, 10, 2, "0xabc", "0xch")
-	c := CommitMessage(1, 10, 2, "0xabc", "0xch")
+	p := PrepareMessage(1, 10, "0xabc", "0xch")
+	c := CommitMessage(1, 10, "0xabc", "0xch")
 	if bytes.Equal(p, c) {
 		t.Fatal("prepare and commit messages must differ")
 	}
@@ -17,7 +17,7 @@ func TestMessagesAreDomainSeparated(t *testing.T) {
 			t.Fatalf("must not share the v3 vote domain: %s", m)
 		}
 	}
-	if bytes.Equal(PrepareMessage(1, 10, 2, "0xabc", "0xch"), PrepareMessage(2, 10, 2, "0xabc", "0xch")) {
+	if bytes.Equal(PrepareMessage(1, 10, "0xabc", "0xch"), PrepareMessage(2, 10, "0xabc", "0xch")) {
 		t.Fatal("chain id must be bound")
 	}
 	q := makePQC(10, 1, "A", "m1")
@@ -67,7 +67,7 @@ func TestVerifyPQC(t *testing.T) {
 	}
 	// A commit signature does not count as a prepare signature.
 	q := makePQC(9, 1, "A", "m1", "m2")
-	q.Votes = append(q.Votes, Vote{Signer: "m3", Sig: fakeSign("m3", CommitMessage(testChain, 9, 1, "A", q.ConsensusHash))})
+	q.Votes = append(q.Votes, Vote{Signer: "m3", Sig: fakeSign("m3", CommitMessage(testChain, 9, "A", q.ConsensusHash))})
 	if err := v.VerifyPQC(q); !errors.Is(err, ErrBadVote) {
 		t.Fatalf("a commit signature must not verify as a prepare, got %v", err)
 	}
@@ -84,7 +84,7 @@ func TestVerifyCommit(t *testing.T) {
 	ch := consensusHash("A", 2)
 	var votes []Vote
 	for _, s := range []string{"m2", "m3", "m4"} {
-		votes = append(votes, Vote{Signer: s, Sig: fakeSign(s, CommitMessage(testChain, 9, 2, "A", ch))})
+		votes = append(votes, Vote{Signer: s, Sig: fakeSign(s, CommitMessage(testChain, 9, "A", ch))})
 	}
 	if err := v.VerifyCommit(9, 2, "A", ch, votes); err != nil {
 		t.Fatalf("3 of 4 commits must verify: %v", err)

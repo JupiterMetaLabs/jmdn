@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gossipnode/internal/locking"
 	"gossipnode/internal/roundlock"
 	"gossipnode/internal/saferun"
 
@@ -941,6 +942,11 @@ func main() {
 	if w := messaging.PeriodCapWarning(); w != "" {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w) //nolint:forbidigo // CLI output: boot warning printed before the logger is up, like the posture refusal above.
 	}
+	// Committee locking rule preconditions (messaging/locking_wiring.go).
+	if err := messaging.ValidateLockingConfig(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err)
+		os.Exit(1)
+	}
 	// W1: chain-anchored committee pool preconditions (committee_anchor.go).
 	if err := messaging.ValidateCommitteeAnchorConfig(); err != nil {
 		fmt.Printf("Refusing to start: %v\n", err)
@@ -1399,6 +1405,10 @@ func main() {
 		// The time each height was first proposed, so the period bound does
 		// not restart at a restart (roundlock.Pace).
 		roundlock.DefaultPace.SetStore(DB_OPs.ConsensusLockStore{}, "pacelock:")
+		// Committee locking rule (internal/locking): this member's prepares,
+		// commits, timeouts and lock, durable for the same reason.
+		locking.Default.SetStore(DB_OPs.ConsensusLockStore{}, "locking:")
+		MessagePassing.SetLockingVerifier(messaging.LockingVerifierAt)
 		fmt.Fprintln(os.Stderr, "thebedb: gateway + handle factory enabled")
 
 		// Finish any tx apply that was interrupted by the previous shutdown

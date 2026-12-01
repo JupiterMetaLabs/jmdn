@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"gossipnode/config"
+	"gossipnode/internal/locking"
 	"gossipnode/internal/roundlock"
 )
 
@@ -96,6 +97,22 @@ func (p *ProposerPeriods) AdvanceAfterFailure(height uint64, committeeSize int) 
 	return next, capped
 }
 
+// AdvanceWithTimeoutCertificate moves height to exactly next under the
+// committee locking rule (internal/locking): a proposal at period next needs
+// the timeout certificate of next-1, so the period moves one step at a time,
+// only once that certificate exists, and refusal hints play no part. It does
+// nothing when next is not above the current period or exceeds the cap.
+func (p *ProposerPeriods) AdvanceWithTimeoutCertificate(height, next uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if next <= p.period[height] || next > config.MaxPeriodAt(height) {
+		return false
+	}
+	p.period[height] = next
+	delete(p.hints, height)
+	return true
+}
+
 // hintFloor returns the (f+1)-th largest reported period, f = (n-1)/3. ok is
 // false when fewer than f+1 buddies reported, i.e. nothing is vouched for by
 // at least one honest buddy.
@@ -147,5 +164,6 @@ func NoteHeightCommitted(height uint64) {
 	roundlock.Default.ForgetThrough(height)
 	roundlock.Votes.ForgetThrough(height)
 	roundlock.DefaultPace.ForgetThrough(height)
+	locking.Default.ForgetThrough(height)
 	DefaultProposerPeriods.ForgetThrough(height)
 }

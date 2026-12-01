@@ -185,3 +185,26 @@ func SignMessageForBlock(vote int8, chainID, height uint64, bindings, consensusH
 }
 
 // failed to create BLS signer from seed: while unmarshaling scalar: UnmarshalBinary: value out of range
+
+// SignLockingMessage signs msg - one of the committee locking rule's messages
+// (internal/locking: PrepareMessage, CommitMessage, TimeoutMessage) - with
+// this node's committee BLS key. The response carries Agree=true: a PREPARE
+// or COMMIT signature is always an approval.
+func SignLockingMessage(msg []byte) (BLSresponse, error) {
+	if len(msg) == 0 {
+		return *NewBLSresponseBuilder(nil), fmt.Errorf("empty locking message")
+	}
+	priv, pub, err := getBLSKeypair()
+	if err != nil {
+		return *NewBLSresponseBuilder(nil), err
+	}
+	sig, err := blssign.BLSSign(priv, msg)
+	if err != nil {
+		return *NewBLSresponseBuilder(nil), err
+	}
+	return *NewBLSresponseBuilder(nil).
+		SetSignature(hex.EncodeToString(sig)).
+		SetAgree(true).
+		SetPubKey(hex.EncodeToString(pub)).
+		Build(), nil
+}

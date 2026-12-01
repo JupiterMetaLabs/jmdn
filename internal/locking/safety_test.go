@@ -374,7 +374,7 @@ func (s *schedState) checkCertified(t *testing.T, seed int64, p uint64, block st
 	var votes []Vote
 	ch := consensusHash(block, p)
 	for _, m := range signers {
-		votes = append(votes, Vote{Signer: m, Sig: fakeSign(m, CommitMessage(testChain, s.h, p, block, ch))})
+		votes = append(votes, Vote{Signer: m, Sig: fakeSign(m, CommitMessage(testChain, s.h, block, ch))})
 	}
 	if s.v.VerifyCommit(s.h, p, block, ch, votes) != nil {
 		return

@@ -1,0 +1,168 @@
+package messaging
+
+// Committee locking rule (internal/locking, docs/finality.md §4) wiring for the
+// messaging package: which heights it governs, the committee a prepare or
+// timeout certificate is checked against, and the signature domain a block
+// certificate uses.
+//
+// From consensus.locking_from_height on, a block certificate is a quorum of
+// COMMIT signatures (locking.CommitMessage), not v3 vote signatures. Every
+// certificate check goes through verifyCertResponse, so a v3 signature never
+// counts toward a certificate at a locked height, and a COMMIT signature never
+// counts below it. At a locked height there is no sequencer-trust relaxation
+// and no pool-wide or legacy fallback: the seated committee of the block's own
+// (height, period) decides.
+
+import (
+	"errors"
+	"fmt"
+
+	blssign "gossipnode/AVC/BLS/bls-sign"
+	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
+	BLS_Verifier "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Verifier"
+	"gossipnode/DB_OPs"
+	"gossipnode/config/settings"
+	"gossipnode/internal/locking"
+
+	"github.com/JupiterMetaLabs/avc/committee"
+)
+
+// lockingFromHeightFn reads consensus.locking_from_height; a seam for tests.
+var lockingFromHeightFn = func() uint64 {
+	if !settings.IsLoaded() {
+		return 0
+	}
+	return settings.Get().Consensus.LockingFromHeight
+}
+
+// LockingActive reports whether the locking rule governs height.
+func LockingActive(height uint64) bool {
+	return locking.Active(height, lockingFromHeightFn())
+}
+
+// ErrLockingNeedsCommitteeV2 is returned when a locked height would be checked
+// without the seated, anchored committee the rule is defined over.
+var ErrLockingNeedsCommitteeV2 = errors.New("locking: a locked height needs committee v2 with chain-anchored committees")
+
+// VerifyCertResponse checks one certificate response for the block (height,
+// blockHashHex, consensusHashHex) in the domain the height uses: a v3 vote
+// below the locking height, a COMMIT at or above it (where only approvals
+// count).
+func VerifyCertResponse(r BLS_Signer.BLSresponse, chainID, height uint64, blockHashHex, consensusHashHex string, vote int8) error {
+	if !LockingActive(height) {
+		return BLS_Verifier.VerifyForBlock(r, chainID, height, blockHashHex, consensusHashHex, vote)
+	}
+	if vote != 1 {
+		return errors.New("locking: only COMMIT signatures count toward a certificate at a locked height")
+	}
+	pub, sig := blsKeyBytes(r.PubKey), blsKeyBytes(r.Signature)
+	if len(pub) == 0 || len(sig) == 0 {
+		return errors.New("locking: empty key or signature")
+	}
+	return blssign.BLSVerify(pub, locking.CommitMessage(chainID, height, blockHashHex, consensusHashHex), sig)
+}
+
+// certAggregateMessage is the message every signer of a block's certificate
+// signed: the v3 approval below the locking height, the COMMIT message at or
+// above it. Used by the compact (aggregate) certificate.
+func certAggregateMessage(chainID, height uint64, blockHashHex, consensusHashHex string) ([]byte, error) {
+	if LockingActive(height) {
+		return locking.CommitMessage(chainID, height, blockHashHex, consensusHashHex), nil
+	}
+	return BLS_Signer.CanonicalVoteMessageV3(chainID, height, blockHashHex, consensusHashHex, 1)
+}
+
+// lockingSelectCommittee is SelectCommittee; a seam for tests.
+var lockingSelectCommittee = SelectCommittee
+
+// LockingRoundContext is the RoundContext of (height, period) for a block
+// whose parent hash is prevHash: what RoundContextForBlock returns for any
+// block at that height and period, since its slot is its height
+// (LiveSlotFor) and its period is stamped into it.
+func LockingRoundContext(height, period uint64, prevHash []byte) RoundContext {
+	return RoundContext{
+		SelectionPeriod: SelectionPeriod(EpochForHeight(height)),
+		EntropyEpoch:    committee.EntropyEpoch(EpochForSlot(LiveSlotFor(height))),
+		PrevHash:        prevHash,
+		Height:          height,
+		Period:          period,
+	}
+}
+
+// LockingCommitteeSource returns the committees seated at the height whose
+// parent hash is prevHash, as the locking package needs them: peer ID -> bound
+// BLS key. Fails closed without committee v2 and an anchored period, or for
+// a seat without a bound key.
+func LockingCommitteeSource(prevHash []byte) locking.CommitteeSource {
+	return func(height, period uint64) (locking.Committee, error) {
+		if !CommitteeV2Enabled || !periodIsAnchored(EpochForHeight(height)) {
+			return locking.Committee{}, ErrLockingNeedsCommitteeV2
+		}
+		seated, err := lockingSelectCommittee(LockingRoundContext(height, period, prevHash))
+		if err != nil {
+			return locking.Committee{}, err
+		}
+		out := locking.Committee{Members: make(map[string][]byte, len(seated))}
+		for _, m := range seated {
+			if len(m.BLSPub) == 0 {
+				return locking.Committee{}, fmt.Errorf("locking: seat %s has no bound BLS key", m.PeerID)
+			}
+			out.Members[m.PeerID] = m.BLSPub
+		}
+		return out, nil
+	}
+}
+
+// LockingVerifier checks prepare, commit and timeout certificates at the
+// height whose parent hash is prevHash.
+func LockingVerifier(prevHash []byte) locking.Verifier {
+	return locking.Verifier{
+		ChainID:   BLS_Signer.DomainChainID(),
+		Committee: LockingCommitteeSource(prevHash),
+		Verify:    blssign.BLSVerify,
+	}
+}
+
+// lockingParentFn reads the stored block below height; a seam for tests.
+var lockingParentFn = func(height uint64) ([]byte, error) {
+	if height == 0 {
+		return nil, errors.New("locking: height 0 has no parent")
+	}
+	parent, err := DB_OPs.GetZKBlockByNumber(nil, height-1)
+	if err != nil {
+		return nil, fmt.Errorf("locking: read parent of %d: %w", height, err)
+	}
+	if parent == nil {
+		return nil, fmt.Errorf("locking: parent of %d not stored", height)
+	}
+	return parent.BlockHash.Bytes(), nil
+}
+
+// LockingVerifierAt is LockingVerifier for the next height on this node's own
+// chain: the parent is the stored block at height-1. A node that has not
+// stored it cannot check the height's certificates and must not sign.
+func LockingVerifierAt(height uint64) (locking.Verifier, error) {
+	prev, err := lockingParentFn(height)
+	if err != nil {
+		return locking.Verifier{}, err
+	}
+	return LockingVerifier(prev), nil
+}
+
+// ValidateLockingConfig refuses a locking_from_height the rule cannot run at:
+// it is defined over the seated committee of each round, so it needs
+// committee v2 and a chain-anchored pool from that height on. 0 (off) always
+// passes.
+func ValidateLockingConfig() error {
+	from := lockingFromHeightFn()
+	if from == 0 {
+		return nil
+	}
+	if !CommitteeV2Enabled {
+		return fmt.Errorf("consensus.locking_from_height %d needs committee v2 (JMDN_COMMITTEE_V2)", from)
+	}
+	if !periodIsAnchored(EpochForHeight(from)) {
+		return fmt.Errorf("consensus.locking_from_height %d is before the first chain-anchored selection period (consensus.committee_anchor_activation_height)", from)
+	}
+	return nil
+}

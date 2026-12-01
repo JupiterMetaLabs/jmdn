@@ -1,6 +1,6 @@
 # Block finality
 
-**Status:** phases 1–2 merged (#295). Phase 3 (the locking rule): the rule's core is in `internal/locking`, off by default (`consensus.locking_from_height: 0`); the consensus wiring is not done yet.
+**Status:** phases 1–2 merged (#295). Phase 3 (the locking rule) is implemented and wired (sequencer, buddy vote-result handler, certificate verifiers), off by default (`consensus.locking_from_height: 0`). Devnet tests (§4.4) and the activation height are still to do.
 **Code:** jmdn `v3base` at `38bd828d`.
 
 ## 1. What a certificate guarantees today
