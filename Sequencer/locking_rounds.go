@@ -435,7 +435,84 @@ func saveLockedBlock(b *config.ZKBlock) error {
 	if err != nil {
 		return err
 	}
+	if err := indexLockedBlock(b.BlockNumber, b.BlockHash.Hex()); err != nil {
+		return err
+	}
 	return lockingTCStore.Put(lockedBlockKey(b.BlockNumber, b.BlockHash.Hex()), raw)
+}
+
+func lockedBlockIndexKey(height uint64) string {
+	return "lockblkidx:" + strconv.FormatUint(height, 10)
+}
+
+// indexLockedBlock records blockHash among the locked bodies kept at height,
+// so PruneLockingState can find them. Written before the body, so a body on
+// disk is always indexed.
+func indexLockedBlock(height uint64, blockHash string) error {
+	hashes, err := lockedBlockIndex(height)
+	if err != nil {
+		return err
+	}
+	key := strings.ToLower(strings.TrimSpace(blockHash))
+	for _, h := range hashes {
+		if h == key {
+			return nil
+		}
+	}
+	raw, err := json.Marshal(append(hashes, key))
+	if err != nil {
+		return err
+	}
+	return lockingTCStore.Put(lockedBlockIndexKey(height), raw)
+}
+
+func lockedBlockIndex(height uint64) ([]string, error) {
+	raw, err := lockingTCStore.Get(lockedBlockIndexKey(height))
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var hashes []string
+	if err := json.Unmarshal(raw, &hashes); err != nil {
+		return nil, fmt.Errorf("decode locked block index at %d: %w", height, err)
+	}
+	return hashes, nil
+}
+
+// PruneLockingState drops the timeout certificates and locked block bodies
+// kept for height, once a block at that height is committed: nothing at a
+// committed height is proposed again. The store has no delete, so each entry
+// is overwritten with an empty value, which reads back as absent.
+func PruneLockingState(height uint64) error {
+	var errs []error
+	for p := uint64(0); p <= config.MaxPeriodAt(height); p++ {
+		raw, err := lockingTCStore.Get(lockingTCKey(height, p))
+		if err != nil {
+			errs = append(errs, err)
+			break
+		}
+		if len(raw) == 0 {
+			// TCs are formed in period order, so the first gap ends them.
+			break
+		}
+		if err := lockingTCStore.Put(lockingTCKey(height, p), nil); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	hashes, err := lockedBlockIndex(height)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, h := range hashes {
+		if err := lockingTCStore.Put(lockedBlockKey(height, h), nil); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(hashes) > 0 && len(errs) == 0 {
+		if err := lockingTCStore.Put(lockedBlockIndexKey(height), nil); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func loadLockedBlock(height uint64, blockHash string) (*config.ZKBlock, error) {

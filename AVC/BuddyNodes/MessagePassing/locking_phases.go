@@ -98,6 +98,16 @@ var lockingAuthorizeSender = sequencerid.AuthorizeSender
 var lockingLocalBlock = func(blockHash string) *config.ZKBlock {
 	cm := AVCStruct.LookupConsensusMessageByBlockHash(blockHash)
 	if cm == nil {
+		// The cache is keyed by the block's own hex; a certificate may carry
+		// the same hash in another case.
+		if lower := strings.ToLower(strings.TrimSpace(blockHash)); lower != blockHash {
+			cm = AVCStruct.LookupConsensusMessageByBlockHash(lower)
+		}
+	}
+	if cm == nil || cm.ZKBlock == nil {
+		return nil
+	}
+	if !locking.SameBlockHash(cm.ZKBlock.BlockHash.Hex(), blockHash) {
 		return nil
 	}
 	return cm.ZKBlock

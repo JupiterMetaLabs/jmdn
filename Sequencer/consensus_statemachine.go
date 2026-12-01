@@ -480,6 +480,15 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 			return fmt.Errorf("failed to process block locally; withheld from peers: %w", err)
 		}
 
+		if messaging.LockingActive(block.BlockNumber) {
+			if err := PruneLockingState(block.BlockNumber); err != nil {
+				logger().Warn(ctx, "Locking: could not drop the timeout certificates and locked bodies of a committed height",
+					ion.String("error", err.Error()),
+					ion.Uint64("block_number", block.BlockNumber),
+					ion.String("function", "Consensus.BroadcastAndProcessBlock"))
+			}
+		}
+
 		// Local apply succeeded → propagate to peers. A broadcast failure here is
 		// NOT fatal: the block is already committed and finalized on the producer,
 		// and peers reconcile via gossip / sync catch-up. This is the safe

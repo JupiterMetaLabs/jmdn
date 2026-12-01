@@ -23,6 +23,8 @@ import (
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/messaging"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // attachAVCConsensusFields sets the two fields that already have a real, live
@@ -108,9 +110,7 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 			submitted := *block
 			lockedRejectionFn(&submitted, "superseded: the height is locked on another block, proposed again instead",
 				"locked on "+locked.BlockHash.Hex())
-			*block = *locked
-			block.CommitteeCertificate = ""
-			block.StateFingerprint = ""
+			adoptLockedBlock(block, locked)
 		}
 	}
 	block.Slot = messaging.LiveSlotFor(block.BlockNumber)
@@ -252,6 +252,29 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// recomputes it from the received block (messaging.checkConsensusBinding).
 	block.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(block)
 	return nil
+}
+
+// adoptLockedBlock makes block the locked block: its content and identity,
+// with every field this function or the round that follows sets cleared, so
+// nothing from the earlier round (its period, certificate, anchor, fee split,
+// VDF proof) is carried into this one.
+func adoptLockedBlock(block, locked *config.ZKBlock) {
+	next := *locked
+	next.Slot = 0
+	next.Period = 0
+	next.RandaoReveals = nil
+	next.PrevAggCert = nil
+	next.FeeRecipients = nil
+	next.CommitteeSnapshotHash = nil
+	next.CommitteeSnapshotAnchor = ""
+	next.VdfProof = nil
+	next.SeedEpoch = 0
+	next.VdfParamsDigest = ""
+	next.VotingSnapshotEpoch = 0
+	next.ConsensusHash = common.Hash{}
+	next.CommitteeCertificate = ""
+	next.StateFingerprint = ""
+	*block = next
 }
 
 // lockedProposalFn and lockedRejectionFn are Sequencer.LockedProposal and

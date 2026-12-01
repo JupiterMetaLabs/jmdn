@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
@@ -198,5 +200,51 @@ func TestLockedProposal(t *testing.T) {
 	b, err := LockedProposal(h, nil)
 	if err != nil || b == nil || b.BlockHash != x.BlockHash {
 		t.Fatalf("the locked block must be proposed again: %v %v", b, err)
+	}
+}
+
+func TestPruneLockingState(t *testing.T) {
+	setupSequencerLocking(t)
+	st := lockingTCStore.(*lkMemStore)
+	const h = 777201
+	for p := uint64(0); p < 2; p++ {
+		if err := saveLockingTC(lkTC(h, p, nil, "m1", "m2", "m3")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := lkBlock(h, 0, 0x6), lkBlock(h, 1, 0x7)
+	for _, blk := range []*config.ZKBlock{a, b, a} { // a twice: indexed once
+		if err := saveLockedBlock(blk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if idx, _ := lockedBlockIndex(h); len(idx) != 2 {
+		t.Fatalf("two distinct bodies must be indexed, got %v", idx)
+	}
+	// Another height is left alone.
+	other := lkBlock(h+1, 0, 0x8)
+	if err := saveLockedBlock(other); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := PruneLockingState(h); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range st.m {
+		if len(v) != 0 && !strings.Contains(k, strconv.FormatUint(h+1, 10)) {
+			t.Errorf("%s must be cleared after the height is committed", k)
+		}
+	}
+	if tc, _ := loadLockingTC(h, 0); tc != nil {
+		t.Error("timeout certificates of a committed height must be gone")
+	}
+	if blk, _ := loadLockedBlock(h, a.BlockHash.Hex()); blk != nil {
+		t.Error("locked bodies of a committed height must be gone")
+	}
+	if blk, _ := loadLockedBlock(h+1, other.BlockHash.Hex()); blk == nil {
+		t.Error("another height's locked body must be kept")
+	}
+	if err := PruneLockingState(h); err != nil {
+		t.Fatalf("pruning twice is harmless: %v", err)
 	}
 }
