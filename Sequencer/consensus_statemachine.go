@@ -69,6 +69,20 @@ func (c *Consensus) setRejectSummary(summary, detail string) {
 	c.rejectMu.Unlock()
 }
 
+// setRejectSummaryIfUnset records a reason only when none is already set for
+// this round, so a specific earlier reason (e.g. lockingCommitRound's "no
+// prepare certificate") survives a later, more generic one. takeRejectSummary
+// clears the summary at the end of every failed round, so this is empty at the
+// start of each round. (#2)
+func (c *Consensus) setRejectSummaryIfUnset(summary, detail string) {
+	c.rejectMu.Lock()
+	if c.lastRejectSummary == "" {
+		c.lastRejectSummary = summary
+		c.lastRejectDetail = detail
+	}
+	c.rejectMu.Unlock()
+}
+
 // takeRejectSummary returns and clears the last recorded reason + detail.
 func (c *Consensus) takeRejectSummary() (summary, detail string) {
 	c.rejectMu.Lock()
@@ -415,6 +429,16 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 	// This prevents subscription accumulation over long-running consensus operations
 	defer consensus.CleanupSubscriptions(ctx)
 
+	// Work that must run after consensus.mu is released (the locking rule's
+	// timeout round makes network calls). Deferred before the lock, so it
+	// runs after the unlock below.
+	var afterUnlock []func()
+	defer func() {
+		for _, f := range afterUnlock {
+			f()
+		}
+	}()
+
 	consensus.mu.Lock()
 	defer consensus.mu.Unlock()
 
@@ -429,6 +453,11 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 	}
 
 	block := consensus.ZKBlockData.GetZKBlock()
+
+	// A submitted block this round replaced with the height's locked block is
+	// reported now: the submit call returned long ago, so the orchestrator's
+	// INCLUDED write cannot overwrite the report.
+	flushSupersededReports(block.BlockNumber)
 
 	// Determine extra data for broadcast
 	extraData := map[string]string{}
@@ -463,10 +492,36 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 			// The orchestrator marked these transactions included when it
 			// submitted the block; tell it they did not land, as for a
 			// rejected round.
-			reportLocalApplyFailure(block, err)
-			consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, "local apply failed")
+			// At a locked height the certified block will be proposed again;
+			// its report waits until the height commits (see above).
+			if lockedBlockMayCommit(block) {
+				detail := ""
+				if err != nil {
+					detail = err.Error()
+				}
+				deferLockedReport(block, localApplyFailureReason, detail)
+			} else {
+				reportLocalApplyFailure(block, err)
+			}
+			if later := consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, "local apply failed"); later != nil {
+				// ProcessBlockLocally released the height's claim. Take it back
+				// for the timeout round, so no proposal at the old period starts
+				// while it runs (as on the rejected-round path below).
+				height := block.BlockNumber
+				if proposalguard.Default.Claim(height) {
+					afterUnlock = append(afterUnlock, later, func() { proposalguard.Default.Release(height) })
+				} else {
+					afterUnlock = append(afterUnlock, later)
+				}
+			}
 			return fmt.Errorf("failed to process block locally; withheld from peers: %w", err)
 		}
+
+		// Locking state for this committed height is pruned by the
+		// RegisterHeightCommittedHook in locking_rounds.go, which fires from
+		// messaging.NoteHeightCommitted inside ProcessBlockLocally above — so the
+		// sync and failover commit paths are cleaned up too, not only this one.
+		// (#6)
 
 		// Local apply succeeded → propagate to peers. A broadcast failure here is
 		// NOT fatal: the block is already committed and finalized on the producer,
@@ -545,15 +600,28 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 		// synchronously and delivered on a background sender. Disabled (no-op)
 		// unless orchestrator.url + orchestrator.api_key are configured, and it
 		// can never block or fail this round.
-		RejectionReport.Send(block, reason, detail)
+		// At a locked height a block with a prepare certificate may still be
+		// certified at a later period: its report waits until the height
+		// commits, and is sent only if another block committed there.
+		if lockedBlockMayCommit(block) {
+			deferLockedReport(block, reason, detail)
+		} else {
+			RejectionReport.Send(block, reason, detail)
+		}
 
 		// R3: the retry at this height is a new round. Advance the period
 		// first, then free the height's proposal claim - the consensus
 		// terminal that normally releases it (ProcessBlockLocally) never runs
 		// on this path, so without this a resubmission would be refused as
 		// height_in_flight until the claim's TTL expires.
-		consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, reason)
-		proposalguard.Default.Release(block.BlockNumber)
+		if later := consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, reason); later != nil {
+			// Free the height only after the timeout round has moved its
+			// period, so a resubmission is stamped with the new one.
+			height := block.BlockNumber
+			afterUnlock = append(afterUnlock, later, func() { proposalguard.Default.Release(height) })
+		} else {
+			proposalguard.Default.Release(block.BlockNumber)
+		}
 	}
 
 	return nil
@@ -566,7 +634,14 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 // different committee. Buddy refusals collected during the round
 // (parseVoteResultResponse) lift the period above rounds this process does
 // not remember, e.g. after a restart.
-func (consensus *Consensus) advancePeriodAfterFailedRound(ctx context.Context, height uint64, reason string) {
+//
+// At a locked height it returns the timeout round, to run once consensus.mu is
+// released; otherwise nil.
+func (consensus *Consensus) advancePeriodAfterFailedRound(ctx context.Context, height uint64, reason string) func() {
+	if messaging.LockingActive(height) {
+		// The next period needs this period's timeout certificate.
+		return consensus.lockingAdvanceLater(ctx, height, reason)
+	}
 	next, capped := messaging.DefaultProposerPeriods.AdvanceAfterFailure(height, config.MaxMainPeers)
 	if capped {
 		logger().Error(ctx, "Height reached the period cap; it cannot commit without operator attention",
@@ -583,13 +658,14 @@ func (consensus *Consensus) advancePeriodAfterFailedRound(ctx context.Context, h
 			Label("block_number", fmt.Sprintf("%d", height)).
 			Label("reason", reason).
 			Send()
-		return
+		return nil
 	}
 	logger().Info(ctx, "Round failed; next proposal at this height uses a new period",
 		ion.Uint64("block_number", height),
 		ion.Uint64("next_period", next),
 		ion.String("reason", reason),
 		ion.String("function", "Consensus.advancePeriodAfterFailedRound"))
+	return nil
 }
 
 // CleanupSubscriptions unsubscribes from consensus-related topics to prevent resource leaks

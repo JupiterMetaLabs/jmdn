@@ -10,6 +10,7 @@ import (
 
 	blssign "gossipnode/AVC/BLS/bls-sign"
 	settings "gossipnode/config/settings"
+	"gossipnode/internal/locking"
 )
 
 // EmitBlockBoundVotes controls whether buddies sign block-bound votes
@@ -162,7 +163,7 @@ func DomainChainID() uint64 {
 // unlike the unbound constant "vote:1" used by SignMessage. consensusHash must
 // be non-empty — see CanonicalVoteMessageV3's doc comment for why.
 func SignMessageForBlock(vote int8, chainID, height uint64, bindings, consensusHash string) (BLSresponse, bool, error) {
-	msg, err := CanonicalVoteMessageV3(chainID, height, bindings, consensusHash, vote)
+	msg, err := BlockVoteMessage(chainID, height, bindings, consensusHash, vote)
 	if err != nil {
 		return *NewBLSresponseBuilder(nil), false, err
 	}
@@ -185,3 +186,56 @@ func SignMessageForBlock(vote int8, chainID, height uint64, bindings, consensusH
 }
 
 // failed to create BLS signer from seed: while unmarshaling scalar: UnmarshalBinary: value out of range
+
+// SignLockingMessage signs msg - one of the committee locking rule's messages
+// (internal/locking: PrepareMessage, CommitMessage, TimeoutMessage) - with
+// this node's committee BLS key. The response carries Agree=true: a PREPARE
+// or COMMIT signature is always an approval.
+func SignLockingMessage(msg []byte) (BLSresponse, error) {
+	if len(msg) == 0 {
+		return *NewBLSresponseBuilder(nil), fmt.Errorf("empty locking message")
+	}
+	priv, pub, err := getBLSKeypair()
+	if err != nil {
+		return *NewBLSresponseBuilder(nil), err
+	}
+	sig, err := blssign.BLSSign(priv, msg)
+	if err != nil {
+		return *NewBLSresponseBuilder(nil), err
+	}
+	return *NewBLSresponseBuilder(nil).
+		SetSignature(hex.EncodeToString(sig)).
+		SetAgree(true).
+		SetPubKey(hex.EncodeToString(pub)).
+		Build(), nil
+}
+
+// TallyVotePrefix is the domain of a validator's block vote from
+// consensus.locking_from_height on. Under the committee locking rule the block
+// certificate is a quorum of COMMIT signatures, and a per-validator vote only
+// feeds the tally that decides whether to PREPARE. Signing it in its own
+// domain keeps a set of such votes from ever reading as a v3 certificate, on a
+// node that does not know the locking height.
+const TallyVotePrefix = "zktally:v4"
+
+// lockingFromHeightFn reads consensus.locking_from_height; a seam for tests.
+// Delegates to settings.LockingFromHeight so the read is defined once. (#7)
+var lockingFromHeightFn = settings.LockingFromHeight
+
+// BlockVoteMessage is the message a validator signs to vote on a block, and
+// the one every vote verifier rebuilds: the v3 vote below the locking height,
+// the tally-only vote at or above it.
+func BlockVoteMessage(chainID, height uint64, bindings, consensusHash string, vote int8) ([]byte, error) {
+	if !locking.Active(height, lockingFromHeightFn()) {
+		return CanonicalVoteMessageV3(chainID, height, bindings, consensusHash, vote)
+	}
+	if vote != -1 && vote != 1 {
+		return nil, fmt.Errorf("invalid vote: %d", vote)
+	}
+	bindings, ch := normalizeBindings(bindings), normalizeBindings(consensusHash)
+	if bindings == "" || ch == "" {
+		return nil, fmt.Errorf("empty block bindings or consensus hash")
+	}
+	return []byte(TallyVotePrefix + ":chain=" + strconv.FormatUint(chainID, 10) + ":h=" +
+		strconv.FormatUint(height, 10) + ":" + bindings + ":ch=" + ch + ":" + strconv.Itoa(int(vote))), nil
+}

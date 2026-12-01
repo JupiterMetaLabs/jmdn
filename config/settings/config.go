@@ -570,6 +570,15 @@ type ConsensusSettings struct {
 	// because the reward split is read from the stored certificate. 0 = off.
 	CompactCertificateFromHeight uint64 `mapstructure:"compact_certificate_from_height" yaml:"compact_certificate_from_height"`
 
+	// LockingFromHeight: from this block height on, a block is certified under
+	// the committee locking rule (internal/locking, docs/finality.md §4):
+	// PREPARE then COMMIT, with a timeout certificate before each new period,
+	// so a deviating sequencer cannot get two blocks certified at one height.
+	// A FLEET-AGREED parameter: every node and the sequencer must carry the
+	// same value, set in one coordinated upgrade to a height the chain has not
+	// reached yet (old nodes would keep signing under the old rule). 0 = off.
+	LockingFromHeight uint64 `mapstructure:"locking_from_height" yaml:"locking_from_height"`
+
 	// HeaderBindingFromHeight: from this block height on, BlockHash covers the
 	// coinbase, zkvm address and timestamp as well as the transactions, and
 	// ConsensusHash also covers them and FeeRecipients (Security/header_binding.go).
