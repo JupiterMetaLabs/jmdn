@@ -83,6 +83,7 @@ type TxStore interface {
 	GetTransactionsByBlock(ctx context.Context, blockNumber uint64) ([]*thebegateway.TransactionRecord, error)
 	GetTransactionsByAddress(ctx context.Context, address string, limit int) ([]*thebegateway.TransactionRecord, error)
 	GetTransactionsByAddressInRange(ctx context.Context, address string, fromBlock, toBlock uint64) ([]*thebegateway.TransactionRecord, error)
+	GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (blockNumber, nonce uint64, found bool, err error)
 	GetTransactionsPaginated(ctx context.Context, limit, offset int) ([]*thebegateway.TransactionRecord, error)
 	CountTransactions(ctx context.Context) (uint64, error)
 	CountTransactionsByAddress(ctx context.Context, address string) (uint64, error)

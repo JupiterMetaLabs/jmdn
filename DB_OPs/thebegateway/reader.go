@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,6 +131,17 @@ const (
         WHERE (from_addr = $1 OR to_addr = $1)
           AND block_number >= $2 AND block_number <= $3
         ORDER BY block_number ASC, tx_index ASC`
+
+	// sqlGetLastSentTxNonce: the sender's most recent outgoing tx at or below a
+	// height. One index probe on idx_txn_from_block_desc
+	// (from_addr, block_number DESC, tx_index DESC). nonce is NUMERIC(78,0):
+	// read as text and parsed, so a value above BIGINT cannot fail the cast.
+	sqlGetLastSentTxNonce = `
+        SELECT block_number, nonce::text
+        FROM transactions
+        WHERE from_addr = $1 AND block_number <= $2
+        ORDER BY block_number DESC, tx_index DESC
+        LIMIT 1`
 
 	sqlGetBlocksByRewardAddr = `
         SELECT block_number, block_hash, parent_hash, timestamp, txs_root, state_root,
@@ -528,6 +540,28 @@ func (r *thebeReader) GetTransactionsByAddressInRange(ctx context.Context, addre
 		return nil, fmt.Errorf("GetTransactionsByAddressInRange: rows: %w", err)
 	}
 	return results, nil
+}
+
+// GetLastSentTxNonce returns the block number and nonce of address's most
+// recent outgoing transaction with block_number <= atOrBelow. found is false
+// (and err nil) when address sent nothing up to that height.
+func (r *thebeReader) GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+	var (
+		block    uint64
+		nonceTxt string
+	)
+	err := r.db.QueryRowContext(ctx, sqlGetLastSentTxNonce, address, atOrBelow).Scan(&block, &nonceTxt)
+	if err == sql.ErrNoRows {
+		return 0, 0, false, nil
+	}
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("GetLastSentTxNonce: query: %w", err)
+	}
+	nonce, err := strconv.ParseUint(nonceTxt, 10, 64)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("GetLastSentTxNonce: nonce %q at block %d: %w", nonceTxt, block, err)
+	}
+	return block, nonce, true, nil
 }
 
 // GetL1FinalityForBlock returns the most recent L1 finality record covering

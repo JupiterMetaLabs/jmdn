@@ -155,37 +155,92 @@ func (s *ServiceImpl) BlockNumber(ctx context.Context) (*big.Int, error) {
 	return big.NewInt(int64(BlockNumber)), nil
 }
 
+// Seams for GetTransactionCount's current and historical reads.
+var (
+	currentTxNonceFn = func(addr common.Address) (uint64, error) {
+		// TxNonce on the Account record is the authoritative Ethereum nonce,
+		// maintained by block processing as account.TxNonce = tx.Nonce + 1.
+		// CountTransactionsByAccount is NOT used: it counts both FROM and TO
+		// transactions, which would inflate the nonce for recipient addresses.
+		account, err := DB_OPs.GetAccount(nil, addr)
+		if err != nil {
+			if DB_OPs.IsNotFound(err) {
+				// No transactions yet: nonce 0. IsNotFound also matches the
+				// SQL-backed "no rows in result set" shape.
+				return 0, nil
+			}
+			return 0, err
+		}
+		return account.TxNonce, nil
+	}
+	txNonceAtBlockFn = DB_OPs.GetTxNonceAtBlock
+)
+
+// GetTransactionCount implements eth_getTransactionCount. block is the raw
+// block parameter: "latest", "pending" or empty answer the current nonce;
+// "earliest" or a hex number answers the nonce as of that block, the same
+// contract as eth_getBalance: a block above the tip is an error, the tip is
+// the current nonce, and a past block is read from history
+// (DB_OPs.GetTxNonceAtBlock). The handler refuses "safe"/"finalized".
+//
+// It used to ignore block and return the current nonce for every height, so
+// a caller asking about a past block got a wrong answer that looked right
+// (2026-11-30 incident review: the same nonce for "latest" and block 23783).
+//
+// "pending" still answers the committed nonce; the mempool is not consulted.
 func (s *ServiceImpl) GetTransactionCount(ctx context.Context, addr string, block string) (*big.Int, error) {
-	// Create a new context with timeout for this operation
 	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	// Normalize the address (handles mixed-case / checksum addresses)
 	convertedAddr := Utils.ConvertAddressCaseInsensitive(addr)
 
-	// TxNonce on the Account record is the authoritative Ethereum nonce.
-	// It is maintained by block processing as: account.TxNonce = tx.Nonce + 1
-	// CountTransactionsByAccount is NOT used here because it counts both FROM and TO
-	// transactions, which would inflate the nonce for recipient addresses.
-	account, err := DB_OPs.GetAccount(nil, convertedAddr)
-	if err != nil {
-		if DB_OPs.IsNotFound(err) {
-			// Address has no transactions yet — nonce is 0. IsNotFound also matches
-			// the SQL-backed "no rows in result set" shape a never-seen address now
-			// returns (the old "not found"/"does not exist" check missed it).
-			return big.NewInt(0), nil
+	var (
+		nonce uint64
+		err   error
+	)
+	switch tag := strings.ToLower(strings.TrimSpace(block)); tag {
+	case "", "latest", "pending":
+		nonce, err = currentTxNonceFn(convertedAddr)
+	default:
+		var requested uint64
+		if tag != "earliest" {
+			// Same acceptance as the handler's parseBlockTag: 0x-prefixed hex,
+			// leading zeros allowed, a uint64, never negative.
+			n, ok := new(big.Int), false
+			if strings.HasPrefix(tag, "0x") {
+				n, ok = n.SetString(tag[2:], 16)
+			}
+			if !ok || n.Sign() < 0 || !n.IsUint64() {
+				return nil, fmt.Errorf("invalid block number %q", block)
+			}
+			requested = n.Uint64()
 		}
+		tip, tipErr := latestBlockNumberFn(opCtx)
+		if tipErr != nil {
+			return nil, fmt.Errorf("transaction count at block %d: read tip: %w", requested, tipErr)
+		}
+		switch {
+		case requested > tip:
+			return nil, fmt.Errorf("block %d not found (tip %d)", requested, tip)
+		case requested == tip:
+			nonce, err = currentTxNonceFn(convertedAddr)
+		default:
+			nonce, err = txNonceAtBlockFn(convertedAddr, requested)
+		}
+	}
+	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetTransactionCount failed: %v", err), "GetTransactionCount", -1); logErr != nil {
 			fmt.Printf("Failed to log GetTransactionCount error: %v\n", logErr)
 		}
 		return nil, err
 	}
 
-	if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetTransactionCount returned nonce %d for %s", account.TxNonce, addr), "GetTransactionCount", 1); logErr != nil {
+	if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetTransactionCount returned nonce %d for %s at %q", nonce, addr, block), "GetTransactionCount", 1); logErr != nil {
 		fmt.Printf("Failed to log GetTransactionCount: %v\n", logErr)
 	}
 
-	return new(big.Int).SetUint64(account.TxNonce), nil
+	return new(big.Int).SetUint64(nonce), nil
 }
 
 func (s *ServiceImpl) BlockByNumber(ctx context.Context, num *big.Int, fullTx bool) (*Types.Block, error) {

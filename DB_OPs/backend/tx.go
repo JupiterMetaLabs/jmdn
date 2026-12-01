@@ -69,6 +69,16 @@ func (b *thebeBackend) GetTransactionsByAddressInRange(ctx context.Context, addr
 	return recs, nil
 }
 
+// GetLastSentTxNonce returns address's most recent outgoing tx (block, nonce)
+// at or below atOrBelow; found is false when it sent none by then.
+func (b *thebeBackend) GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+	block, nonce, found, err := b.r.GetLastSentTxNonce(ctx, address, atOrBelow)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("backend.GetLastSentTxNonce(%s, %d): %w", address, atOrBelow, err)
+	}
+	return block, nonce, found, nil
+}
+
 // SetTransactionStatus writes a minimal ContractReceiptRecord with the given status.
 // Time: O(1) — single gateway write.
 func (b *thebeBackend) SetTransactionStatus(ctx context.Context, txHash string, status int) error {

@@ -123,6 +123,11 @@ func (s *cachedTxStore) GetTransactionsByAddressInRange(ctx context.Context, add
 	return s.inner.GetTransactionsByAddressInRange(ctx, address, fromBlock, toBlock)
 }
 
+// GetLastSentTxNonce delegates directly — height-bounded reads are not cached.
+func (s *cachedTxStore) GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+	return s.inner.GetLastSentTxNonce(ctx, address, atOrBelow)
+}
+
 // SetTransactionStatus delegates to inner, then invalidates the tx hash cache key on success.
 // Time: O(1) inner write; cache invalidation is best-effort.
 func (s *cachedTxStore) SetTransactionStatus(ctx context.Context, txHash string, status int) error {
