@@ -21,6 +21,20 @@ func authHeaderFrom(ctx context.Context) string {
 	return h
 }
 
+type clientIPCtxKey struct{}
+
+// withClientIP records the caller's IP (as the gatekeeper resolves it) for the
+// access line.
+func withClientIP(ctx context.Context, ip string) context.Context {
+	return context.WithValue(ctx, clientIPCtxKey{}, ip)
+}
+
+// clientIPFrom returns the recorded caller IP, or "" when none was recorded.
+func clientIPFrom(ctx context.Context) string {
+	ip, _ := ctx.Value(clientIPCtxKey{}).(string)
+	return ip
+}
+
 // errMethodNotAvailable is the JSON-RPC code for a disabled or unauthorized
 // admin-only method.
 const errMethodNotAvailable = -32001

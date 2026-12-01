@@ -47,7 +47,7 @@ var Logger = &ServiceLogger{}
 // ctx: context for the operation
 // message: log message
 // functionName: name of the function being logged
-// status: 1 for success, -1 for error, 0 for info
+// status: 1 for success (DEBUG), -1 for error (ERROR), 0 for info (INFO)
 func (l *ServiceLogger) LogData(ctx context.Context, message string, functionName string, status int) error {
 	// Lazy initialization on first use
 	l.once.Do(func() {
@@ -86,11 +86,13 @@ func (l *ServiceLogger) LogData(ctx context.Context, message string, functionNam
 			ion.String("topic", TOPIC),
 		)
 	} else if status == 1 {
-		// Success case
-		span.SetAttributes(attribute.String("log_level", "info"), attribute.String("status", "success"))
+		// Success case. DEBUG: these are per-RPC-call "returned to the client"
+		// lines; the RPC layer writes one INFO access line per call instead
+		// (2026-11-30 incident review, D8).
+		span.SetAttributes(attribute.String("log_level", "debug"), attribute.String("status", "success"))
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration))
-		l.ionLogger.Info(spanCtx, message,
+		l.ionLogger.Debug(spanCtx, message,
 			ion.String("function", functionName),
 			ion.Float64("duration", duration),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),

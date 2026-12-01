@@ -124,7 +124,11 @@ curl -s -X POST http://localhost:8545 \
 
 ---
 
-## 7. Add the Network to MetaMask
+## 7. Forking this chain (anvil, `forge --fork-url`, Hardhat)
+
+Not supported against a JMDT node today. A fork pins one block number and reads contract code and storage at that number for the whole session (`eth_getCode`, `eth_getStorageAt`). A node keeps the latest state only, so once one more block lands it refuses those reads ("state at block N is not available: this node serves the latest block only") instead of answering with state from a different block. Use the node directly, as in sections 3–6, until historical state is served.
+
+## 8. Add the Network to MetaMask
 
 1. Open MetaMask → Settings → Networks → Add a network manually.
 2. Use the values from `docs/metamask-network.json`:

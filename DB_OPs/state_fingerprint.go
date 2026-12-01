@@ -1,15 +1,21 @@
 // MODULE: DB_OPs/state_fingerprint
-// PURPOSE: Deterministic digest of the full account state so operators can
-//          compare nodes directly: two nodes at the same block height with
-//          the same fingerprint hold identical balances/nonces; a differing
-//          fingerprint pinpoints state disagreement even when block-hash
-//          Merkle roots (which cover chain data, not balances) match.
+// PURPOSE: Deterministic digests of node state, streamed over accounts in
+//          ascending key order (the pagination order of
+//          ListAccountsPaginatedFrom, identical on every node). Two of them:
 //
-// The digest streams accounts in ascending key order (the pagination order of
-// ListAccountsPaginatedFrom, identical on every node) and hashes the fields
-// consensus must agree on: address, balance, tx nonce, sent-tx count. Volatile
-// local metadata (UpdatedAt, CreatedAt, DID linkage, custom metadata) is
-// deliberately excluded — it may legitimately differ across nodes.
+//   ComputeAccountStateFingerprintV1 — the CONSENSUS fingerprint (audit P2.5):
+//     keccak, domain-tagged (consensushash.StateFingerprintV1). Folds every
+//     account (address, balance, tx nonce, sent-tx count) and, when EVM
+//     contract execution is enabled, every contract (address, nonce, codeHash,
+//     storageRoot) via the P4 hook (SetContractFoldHook, main.go). A mismatch
+//     against the block-carried value halts the node.
+//
+//   ComputeAccountStateFingerprint — the operator diff tool: SHA-256 over the
+//     same account fields, accounts only, no contracts. For comparing two
+//     nodes by hand; not a consensus value.
+//
+// Volatile local metadata (UpdatedAt, CreatedAt, DID linkage, custom metadata)
+// is excluded from both — it may legitimately differ across nodes.
 
 package DB_OPs
 
@@ -31,10 +37,13 @@ import (
 // digest. A mismatch between a node's recompute and the block-carried value means
 // the ledgers diverged.
 //
-// v1 covers PLAIN ACCOUNTS only (the reproduced live-vs-synced divergence is an
-// account-balance divergence); contract state is committed separately by the
-// state root in P4. O(N) over all accounts per call — gate its use (it runs only
-// when contract execution is enabled) and make it incremental if N grows large.
+// Coverage: every account, then — when the P4 contract-fold hook is installed
+// (EVM contract execution enabled; main.go) — every contract's (address, nonce,
+// codeHash, storageRoot). With the hook unset it is accounts-only. Block apply
+// calls it only when contract execution is enabled (Processing.go,
+// execbridge.Enabled()), which is also when main.go installs the hook — so in
+// production it always includes contracts. O(N) over all accounts and
+// contracts per call; make it incremental if N grows large.
 func ComputeAccountStateFingerprintV1(ctx context.Context) (string, error) {
 	const pageSize = 1000
 	f := consensushash.NewStateFingerprinterV1()
