@@ -69,6 +69,11 @@ func (m *GinMiddleware) Middleware(serviceName string) gin.HandlerFunc {
 	}
 }
 
+// ClientIP returns the client IP for r using the configured proxy trust rules.
+func (m *GinMiddleware) ClientIP(r *http.Request) string {
+	return m.ipExtractor.GetClientIPFromRequest(r)
+}
+
 // AllowAdditional charges n more requests from this request's client against
 // serviceName's limits. The middleware already charged one per HTTP request;
 // handlers that fan one HTTP request out into several (JSON-RPC batches) call

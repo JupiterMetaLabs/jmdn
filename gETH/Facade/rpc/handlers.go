@@ -32,19 +32,71 @@ type Handlers struct{ service Service.Service }
 
 func NewHandlers(service Service.Service) *Handlers { return &Handlers{service: service} }
 
-// logRPCResponse marshals resp so its *json.RawMessage Result field prints
-// its actual contents. fmt.Sprintf("%+v", resp) printed Result's pointer
-// address instead (D-8) — the request side already avoided this with
-// json.Marshal above; this does the same for the response.
-func logRPCResponse(ctx context.Context, method string, resp Response) {
-	respJSON, _ := json.Marshal(resp)
-	logger().Info(ctx, "RPC Response", ion.String("method", method), ion.String("response", string(respJSON)))
+// RPC LOGGING (2026-11-30 incident review, D8). Every call used to log its
+// full request and response JSON at INFO, plus a "returned to the client"
+// line from the service layer: about 70% of the sequencer's log lines and
+// ~7.4 GB/day of journal, whole blocks included. Now:
+//   - INFO: one compact access line per call (logRPCAccess);
+//   - DEBUG: the full request and response, marshalled only when debug is on.
+
+// debugEnabled reports whether the RPC logger is at debug level, so the full
+// request/response JSON is not marshalled for nothing.
+func debugEnabled() bool {
+	l := logger()
+	return l != nil && l.GetLevel() == "debug"
 }
 
+// logRPCResponse logs the full response at DEBUG. It marshals resp so its
+// *json.RawMessage Result field prints its contents; fmt.Sprintf("%+v", resp)
+// printed Result's pointer address instead (D-8).
+func logRPCResponse(ctx context.Context, method string, resp Response) {
+	if !debugEnabled() {
+		return
+	}
+	respJSON, _ := json.Marshal(resp)
+	logger().Debug(ctx, "RPC Response", ion.String("method", method), ion.String("response", string(respJSON)))
+}
+
+// maxLoggedMethodLen bounds the client-supplied method name in the access line.
+const maxLoggedMethodLen = 64
+
+// logRPCAccess writes the one INFO line per call: method, caller, duration,
+// and the JSON-RPC error code (0 = success).
+func logRPCAccess(ctx context.Context, method string, resp Response, took time.Duration) {
+	l := logger()
+	if l == nil {
+		return
+	}
+	if len(method) > maxLoggedMethodLen {
+		method = method[:maxLoggedMethodLen]
+	}
+	code := 0
+	if resp.Error != nil {
+		code = resp.Error.Code
+	}
+	l.Info(ctx, "rpc",
+		ion.String("method", method),
+		ion.String("client", clientIPFrom(ctx)),
+		ion.Int64("dur_ms", took.Milliseconds()),
+		ion.Int("code", code))
+}
+
+// accessLog is the access-line writer; a seam for tests.
+var accessLog = logRPCAccess
+
+// Handle serves one JSON-RPC request and writes its access line.
 func (handler *Handlers) Handle(ctx context.Context, req Request) (Response, error) {
-	// Log incoming request
-	reqJSON, _ := json.Marshal(req)
-	logger().Info(ctx, "RPC Request", ion.String("request", string(reqJSON)))
+	start := time.Now()
+	resp, err := handler.handle(ctx, req)
+	accessLog(ctx, req.Method, resp, time.Since(start))
+	return resp, err
+}
+
+func (handler *Handlers) handle(ctx context.Context, req Request) (Response, error) {
+	if debugEnabled() {
+		reqJSON, _ := json.Marshal(req)
+		logger().Debug(ctx, "RPC Request", ion.String("request", string(reqJSON)))
+	}
 
 	switch req.Method {
 	case "web3_clientVersion":
@@ -173,7 +225,7 @@ func (handler *Handlers) Handle(ctx context.Context, req Request) (Response, err
 			}
 			if b == nil {
 				resp, _ := finish(req, nil, nil) // no committed block found
-				logger().Info(ctx, "RPC Response", ion.String("method", req.Method), ion.String("response", "null (no L1-committed block found)"))
+				logger().Debug(ctx, "RPC Response", ion.String("method", req.Method), ion.String("response", "null (no L1-committed block found)"))
 				return resp, nil
 			}
 		} else {
@@ -218,7 +270,7 @@ func (handler *Handlers) Handle(ctx context.Context, req Request) (Response, err
 			// Returning an error here makes MetaMask abort tx finalization and leave
 			// the tx perpetually "pending".
 			resp, _ := finish(req, nil, nil)
-			logger().Info(ctx, "RPC Response", ion.String("method", req.Method), ion.String("response", "null (block not found)"))
+			logger().Debug(ctx, "RPC Response", ion.String("method", req.Method), ion.String("response", "null (block not found)"))
 			return resp, nil
 		}
 		resp, _ := finish(req, marshalBlock(b, full, handler.service.GetChainIDValue()), nil)
