@@ -203,18 +203,9 @@ func (s *ServiceImpl) GetTransactionCount(ctx context.Context, addr string, bloc
 	case "", "latest", "pending":
 		nonce, err = currentTxNonceFn(convertedAddr)
 	default:
-		var requested uint64
-		if tag != "earliest" {
-			// Same acceptance as the handler's parseBlockTag: 0x-prefixed hex,
-			// leading zeros allowed, a uint64, never negative.
-			n, ok := new(big.Int), false
-			if strings.HasPrefix(tag, "0x") {
-				n, ok = n.SetString(tag[2:], 16)
-			}
-			if !ok || n.Sign() < 0 || !n.IsUint64() {
-				return nil, fmt.Errorf("invalid block number %q", block)
-			}
-			requested = n.Uint64()
+		requested, perr := blockNumberParam(tag)
+		if perr != nil {
+			return nil, perr
 		}
 		tip, tipErr := latestBlockNumberFn(opCtx)
 		if tipErr != nil {
@@ -1112,7 +1103,16 @@ func (s *ServiceImpl) FeeHistory(ctx context.Context, blockCount uint64, newest 
 	return result, nil
 }
 
+// GetStorageAt implements eth_getStorageAt. Storage is kept at the head only,
+// so only the head can be answered: "latest", "pending", omitted, or the tip's
+// number. A past block is an error, never head storage presented as history
+// (it used to ignore blockNum; 2026-11-30 incident review, D9). A block above
+// the tip is an error, as in eth_getBalance. The handler refuses
+// "safe"/"finalized".
 func (s *ServiceImpl) GetStorageAt(ctx context.Context, address string, slot string, blockNum string) (string, error) {
+	if err := requireHeadBlock(ctx, blockNum); err != nil {
+		return "", err
+	}
 	if s.scClient == nil {
 		return "0x0000000000000000000000000000000000000000000000000000000000000000", nil
 	}
@@ -1121,6 +1121,51 @@ func (s *ServiceImpl) GetStorageAt(ctx context.Context, address string, slot str
 		return "0x0000000000000000000000000000000000000000000000000000000000000000", nil
 	}
 	return resp.Value, nil
+}
+
+// blockNumberParam parses a lower-cased, trimmed block parameter that is
+// "earliest" (block 0) or a number, with the handler's parseBlockTag
+// acceptance: 0x-prefixed hex, leading zeros allowed, a uint64, never negative.
+func blockNumberParam(tag string) (uint64, error) {
+	if tag == "earliest" {
+		return 0, nil
+	}
+	n, ok := new(big.Int), false
+	if strings.HasPrefix(tag, "0x") {
+		n, ok = n.SetString(tag[2:], 16)
+	}
+	if !ok || n.Sign() < 0 || !n.IsUint64() {
+		return 0, fmt.Errorf("invalid block number %q", tag)
+	}
+	return n.Uint64(), nil
+}
+
+// requireHeadBlock accepts a block parameter that names the head ("latest",
+// "pending", empty, or the tip's number) and returns an error for any other
+// height, for methods that can only answer from head state.
+func requireHeadBlock(ctx context.Context, block string) error {
+	tag := strings.ToLower(strings.TrimSpace(block))
+	switch tag {
+	case "", "latest", "pending":
+		return nil
+	}
+	requested, err := blockNumberParam(tag)
+	if err != nil {
+		return err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tip, tipErr := latestBlockNumberFn(opCtx)
+	if tipErr != nil {
+		return fmt.Errorf("block %d: read tip: %w", requested, tipErr)
+	}
+	switch {
+	case requested > tip:
+		return fmt.Errorf("block %d not found (tip %d)", requested, tip)
+	case requested < tip:
+		return fmt.Errorf("state at block %d is not available: this node serves the latest block only (tip %d)", requested, tip)
+	}
+	return nil
 }
 
 func (s *ServiceImpl) GetGasPrice(ctx context.Context) (string, error) {
