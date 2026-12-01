@@ -101,7 +101,7 @@ func TestHeadOnlyMethods_BlockParameter(t *testing.T) {
 	code := func(b any) call { return call{"eth_getCode", []any{bpAddr, b}} }
 
 	for _, mk := range []func(any) call{storage, code} {
-		for _, b := range []any{"latest", "pending", "", "0xa", "0x0a"} {
+		for _, b := range []any{"latest", "pending", "", "0xa", "0x0a", nil, map[string]any{"blockNumber": "0xa"}} {
 			c := mk(b)
 			svc := &blockParamService{finalityService: finalityService{head: 10}}
 			resp, _ := NewHandlers(svc).Handle(context.Background(), Request{Method: c.method, Params: c.params, ID: 1})
@@ -119,6 +119,12 @@ func TestHeadOnlyMethods_BlockParameter(t *testing.T) {
 			{"0xb", -32000, "not found"},
 			{"0x-1", -32602, "invalid block number"},
 			{"9", -32602, "invalid block number"},
+			// EIP-1898 and non-string shapes go through the same check
+			// (pushproof PP-e6eb5e: they used to be served head state).
+			{map[string]any{"blockNumber": "0x9"}, -32000, "not available"},
+			{map[string]any{"blockHash": "0x" + strings.Repeat("ab", 32)}, -32602, "blockHash"},
+			{float64(9), -32602, "block parameter must be"},
+			{true, -32602, "block parameter must be"},
 		} {
 			c := mk(tc.block)
 			svc := &blockParamService{finalityService: finalityService{head: 10}}
@@ -140,5 +146,33 @@ func TestHeadOnlyMethods_BlockParameter(t *testing.T) {
 	var got string
 	if resp.Result == nil || json.Unmarshal(*resp.Result, &got) != nil || got != "0x00" {
 		t.Fatalf("storage result: %+v", resp)
+	}
+}
+
+// eth_getBalance reads the same parameter shapes: {blockNumber} is that
+// block (answered from history), {blockHash} and non-strings are -32602;
+// they used to become "latest".
+func TestGetBalance_BlockParamShapes(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		param any
+		want  int64
+	}{
+		{"eip1898 number", map[string]any{"blockNumber": "0x5"}, 5},
+		{"hex", "0x5", 5},
+		{"null", nil, 10},
+	} {
+		svc := &balanceService{finalityService: finalityService{head: 10, finalized: 8}}
+		resp, _ := NewHandlers(svc).Handle(context.Background(), Request{Method: "eth_getBalance", Params: []any{bpAddr, c.param}, ID: 1})
+		if resp.Error != nil || svc.balanceBlock == nil || svc.balanceBlock.Int64() != c.want {
+			t.Errorf("%s: asked %v (err %+v), want %d", c.name, svc.balanceBlock, resp.Error, c.want)
+		}
+	}
+	for _, p := range []any{map[string]any{"blockHash": "0x" + strings.Repeat("ab", 32)}, float64(5)} {
+		svc := &balanceService{finalityService: finalityService{head: 10, finalized: 8}}
+		resp, _ := NewHandlers(svc).Handle(context.Background(), Request{Method: "eth_getBalance", Params: []any{bpAddr, p}, ID: 1})
+		if resp.Error == nil || resp.Error.Code != -32602 || svc.balanceBlock != nil {
+			t.Errorf("%v: want -32602 without a backend call, got %+v", p, resp)
+		}
 	}
 }

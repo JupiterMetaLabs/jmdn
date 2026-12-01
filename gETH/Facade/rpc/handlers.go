@@ -295,7 +295,14 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 			return resp, nil
 		}
 		addr, _ := req.Params[0].(string)
-		num, err := parseBlockTag(ctx, handler.service, mustString(req.Params[1]))
+		// An EIP-1898 {"blockNumber"} object is the block it names; it used to
+		// become "" and answer with the latest balance.
+		blockTag, perr := blockParamString(req.Params[1])
+		if perr != nil {
+			resp, _ := invalidParams(req, perr.Error())
+			return resp, nil
+		}
+		num, err := parseBlockTag(ctx, handler.service, blockTag)
 		if err != nil {
 			resp, _ := finish(req, nil, err)
 			logRPCResponse(ctx, req.Method, resp)
@@ -635,7 +642,15 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 		// no second param. parseBlockTag maps "" to "latest" (ported from main #132).
 		blockTag := ""
 		if len(req.Params) >= 2 {
-			blockTag = mustString(req.Params[1])
+			// Same parameter shapes as eth_getTransactionCount: a non-string
+			// value used to become "" (latest) and skip the head-only check
+			// below (pushproof PP-e6eb5e).
+			b, perr := blockParamString(req.Params[1])
+			if perr != nil {
+				resp, _ := invalidParams(req, perr.Error())
+				return resp, nil
+			}
+			blockTag = b
 		}
 		if ferr := refuseFinalityTag(req.Method, blockTag); ferr != nil {
 			resp, _ := invalidParams(req, ferr.Error())
@@ -674,7 +689,14 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 		slot, _ := req.Params[1].(string)
 		blockNum := "latest"
 		if len(req.Params) > 2 {
-			if b, ok := req.Params[2].(string); ok {
+			// A non-string value used to fall back to "latest" and skip the
+			// head-only check below (pushproof PP-e6eb5e).
+			b, perr := blockParamString(req.Params[2])
+			if perr != nil {
+				resp, _ := invalidParams(req, perr.Error())
+				return resp, nil
+			}
+			if b != "" {
 				blockNum = b
 			}
 		}
