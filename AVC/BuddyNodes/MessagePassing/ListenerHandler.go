@@ -1856,15 +1856,25 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		if result == 1 {
 			blsResp, err = lockingPrepare(targetBlockNumber, targetPeriod, targetBlockHash, targetConsensusHash, voteResultReq.TC)
 			if err != nil {
+				// The ledger refused (locked elsewhere, timed out, no
+				// justification). Answer as a dissent in the usual envelope,
+				// unsigned, so the sequencer sees this member's answer and
+				// its reason rather than no answer at all.
 				logger().Warn(voteResultSpanCtx, "Refusing to PREPARE",
 					ion.Uint64("block_number", targetBlockNumber),
 					ion.Uint64("period", targetPeriod),
 					ion.String("error", err.Error()),
 					ion.String("function", "MessagePassing.handleVoteResultRequest"))
-				writeLockingRefusal(s, PhasePrepare, err)
-				return
+				result = -1
+				blsResp = BLS_Signer.BLSresponse{}
+				if rejectionReasons == nil {
+					rejectionReasons = map[string]string{}
+				}
+				rejectionReasons[listenerNode.PeerID.String()] = "locking: " + err.Error()
+				err = nil
+			} else {
+				status = true
 			}
-			status = true
 		}
 	} else if targetBlockHash != "" {
 		fresh, err := lockBlockResultRound(targetBlockNumber, targetPeriod, targetBlockHash, targetConsensusHash)

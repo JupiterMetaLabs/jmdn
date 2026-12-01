@@ -222,3 +222,21 @@ func TestForgetThrough(t *testing.T) {
 		t.Fatalf("the tip must not move down, got %v", r)
 	}
 }
+
+// Records written before a restart are found and dropped once the committed
+// tip passes them.
+func TestForgetThrough_DropsRecordsFromBeforeRestart(t *testing.T) {
+	st := newMemStore()
+	l := durable(st)
+	for h := uint64(100); h <= 110; h++ {
+		if r := l.Prepare(h, 0, "A", consensusHash("A", 0), nil, nil); r != None {
+			t.Fatalf("prepare at %d: %v", h, r)
+		}
+	}
+	restarted := durable(st)
+	restarted.ForgetThrough(105) // the recovered tip at start
+	restarted.ForgetThrough(200)
+	if len(st.m) != 0 {
+		t.Fatalf("records from before the restart must be dropped, left %d", len(st.m))
+	}
+}

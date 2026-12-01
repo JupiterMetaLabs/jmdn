@@ -186,3 +186,20 @@ func TestHashCaseIsNormalized(t *testing.T) {
 		t.Fatalf("the value rule must compare hashes case-insensitively, got %v", r)
 	}
 }
+
+func TestVerifyTimeout(t *testing.T) {
+	v := verifierFor(map[uint64]Committee{0: seats("m1", "m2", "m3", "m4"), 1: seats("m1", "m2", "m3", "m4")})
+	good := makePQC(9, 0, "A", "m1", "m2", "m3")
+	if err := v.VerifyTimeout(9, 1, makeTimeout("m1", 9, 1, good)); err != nil {
+		t.Fatalf("valid timeout: %v", err)
+	}
+	if err := v.VerifyTimeout(9, 1, makeTimeout("m1", 9, 1, makePQC(9, 0, "A", "m1"))); !errors.Is(err, ErrBadVote) {
+		t.Fatalf("a carried certificate below quorum must make the timeout invalid, got %v", err)
+	}
+	if err := v.VerifyTimeout(9, 1, makeTimeout("m9", 9, 1, nil)); !errors.Is(err, ErrBadVote) {
+		t.Fatalf("a non-member must be refused, got %v", err)
+	}
+	if err := v.VerifyTimeout(9, 1, makeTimeout("m1", 9, 0, nil)); !errors.Is(err, ErrWrongRound) {
+		t.Fatalf("a timeout for another period must be refused, got %v", err)
+	}
+}

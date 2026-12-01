@@ -22,8 +22,6 @@ import (
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/messaging"
-
-	"github.com/ethereum/go-ethereum/common"
 )
 
 // attachAVCConsensusFields sets the two fields that already have a real, live
@@ -277,20 +275,7 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 // VDF proof) is carried into this one.
 func adoptLockedBlock(block, locked *config.ZKBlock) {
 	next := *locked
-	next.Slot = 0
-	next.Period = 0
-	next.RandaoReveals = nil
-	next.PrevAggCert = nil
-	next.FeeRecipients = nil
-	next.CommitteeSnapshotHash = nil
-	next.CommitteeSnapshotAnchor = ""
-	next.VdfProof = nil
-	next.SeedEpoch = 0
-	next.VdfParamsDigest = ""
-	next.VotingSnapshotEpoch = 0
-	next.ConsensusHash = common.Hash{}
-	next.CommitteeCertificate = ""
-	next.StateFingerprint = ""
+	Sequencer.ClearRoundFields(&next)
 	*block = next
 }
 

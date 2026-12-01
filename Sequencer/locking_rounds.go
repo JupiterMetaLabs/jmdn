@@ -18,6 +18,7 @@ package Sequencer
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ import (
 	"gossipnode/messaging"
 
 	"github.com/JupiterMetaLabs/ion"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -58,7 +60,8 @@ func init() {
 		if !messaging.LockingActive(height) {
 			return
 		}
-		flushSupersededReports(height)
+		flushSupersededThrough(height)
+		settleLockedReportsThrough(height)
 		if err := PruneLockingState(height); err != nil {
 			logger().Warn(context.Background(), "Locking: prune-on-commit hook could not drop a committed height's timeout certificates and locked bodies",
 				ion.String("error", err.Error()),
@@ -379,13 +382,13 @@ func (consensus *Consensus) lockingTimeoutRound(ctx context.Context, block *conf
 	return tc, nil
 }
 
-// keepVerifiableTimeouts drops timeouts that do not verify on their own.
+// keepVerifiableTimeouts drops timeouts that do not verify on their own,
+// including one carrying a prepare certificate that does not verify, so one
+// faulty member cannot stop the others' certificate from forming.
 func keepVerifiableTimeouts(v locking.Verifier, tc *locking.TC) {
 	kept := tc.Timeouts[:0]
 	for _, to := range tc.Timeouts {
-		single := &locking.TC{Height: tc.Height, Period: tc.Period, Timeouts: []locking.Timeout{to}}
-		// A one-entry TC fails only on quorum when the entry itself is valid.
-		if _, err := v.VerifyTC(single); err == nil || errors.Is(err, locking.ErrNoQuorum) {
+		if v.VerifyTimeout(tc.Height, tc.Period, to) == nil {
 			kept = append(kept, to)
 		}
 	}
@@ -485,9 +488,10 @@ func ResumeLockingPeriod(height uint64) {
 }
 
 // lockedBlockMayCommit reports whether block gathered a prepare certificate
-// at a locked height: members may be locked on it and a later period can only
-// certify it again, so a failed round is not the end of its transactions and
-// the orchestrator must not be told they did not land.
+// at a locked height: members may have locked on it, and then a later period
+// can only certify it again. Whether they did is known only when the height
+// commits, so a failed round's report for such a block is held until then
+// (deferLockedReport) instead of being sent or dropped.
 func lockedBlockMayCommit(block *config.ZKBlock) bool {
 	if block == nil || !messaging.LockingActive(block.BlockNumber) {
 		return false
@@ -496,24 +500,50 @@ func lockedBlockMayCommit(block *config.ZKBlock) bool {
 	return err == nil && b != nil
 }
 
-// supersededReports holds, per height, submitted blocks that were replaced by
-// the height's locked block. They are reported to the orchestrator when the
-// round ends (flushSupersededReports), not when the swap happens: the
-// orchestrator writes INCLUDED when the submit call returns, and a report that
-// arrived first would be overwritten by it.
-var (
-	supersededMu      sync.Mutex
-	supersededReports = map[uint64][]supersededSubmission{}
-)
-
-type supersededSubmission struct {
-	block      *config.ZKBlock
-	lockedHash string
+// pendingReport is a not-landed report held until its height commits.
+type pendingReport struct {
+	block          *config.ZKBlock
+	reason, detail string
 }
+
+var (
+	reportsMu sync.Mutex
+	// supersededReports: submitted blocks replaced by the height's locked
+	// block, reported when the round ends (flushSupersededReports). The
+	// orchestrator writes INCLUDED when the submit call returns; a report that
+	// arrived first would be overwritten by it.
+	supersededReports = map[uint64][]pendingReport{}
+	// lockedReports: failed-round reports for blocks with a prepare
+	// certificate, settled when the height commits (settleLockedReportsThrough).
+	lockedReports = map[uint64][]pendingReport{}
+)
 
 // supersededReason is the reason reported for a submitted block replaced by
 // the height's locked block.
 const supersededReason = "superseded: the height is locked on another block, proposed again instead"
+
+// addPending records r under its height, once per block hash.
+func addPending(m map[uint64][]pendingReport, r pendingReport) {
+	h := r.block.BlockNumber
+	for _, p := range m[h] {
+		if p.block.BlockHash == r.block.BlockHash {
+			return
+		}
+	}
+	m[h] = append(m[h], r)
+}
+
+// takePendingThrough removes and returns every entry at or below height.
+func takePendingThrough(m map[uint64][]pendingReport, height uint64) []pendingReport {
+	var out []pendingReport
+	for h, rs := range m {
+		if h <= height {
+			out = append(out, rs...)
+			delete(m, h)
+		}
+	}
+	return out
+}
 
 // DeferSupersededReport records that the submitted block was replaced by the
 // locked block lockedHash at its height. Reported when the round ends.
@@ -522,20 +552,79 @@ func DeferSupersededReport(submitted *config.ZKBlock, lockedHash string) {
 		return
 	}
 	cp := *submitted
-	supersededMu.Lock()
-	supersededReports[cp.BlockNumber] = append(supersededReports[cp.BlockNumber], supersededSubmission{block: &cp, lockedHash: lockedHash})
-	supersededMu.Unlock()
+	reportsMu.Lock()
+	addPending(supersededReports, pendingReport{block: &cp, reason: supersededReason, detail: "locked on " + lockedHash})
+	reportsMu.Unlock()
 }
 
 // flushSupersededReports reports every submitted block recorded at height as
 // not landed.
 func flushSupersededReports(height uint64) {
-	supersededMu.Lock()
+	reportsMu.Lock()
 	pending := supersededReports[height]
 	delete(supersededReports, height)
-	supersededMu.Unlock()
+	reportsMu.Unlock()
 	for _, p := range pending {
-		sendRejectionReport(p.block, supersededReason, "locked on "+p.lockedHash)
+		sendRejectionReport(p.block, p.reason, p.detail)
+	}
+}
+
+// flushSupersededThrough reports every submitted block recorded at or below
+// height (a commit can skip heights this node recorded).
+func flushSupersededThrough(height uint64) {
+	reportsMu.Lock()
+	pending := takePendingThrough(supersededReports, height)
+	reportsMu.Unlock()
+	for _, p := range pending {
+		sendRejectionReport(p.block, p.reason, p.detail)
+	}
+}
+
+// deferLockedReport holds a failed round's report for a block with a prepare
+// certificate until its height commits.
+func deferLockedReport(block *config.ZKBlock, reason, detail string) {
+	if block == nil {
+		return
+	}
+	cp := *block
+	reportsMu.Lock()
+	addPending(lockedReports, pendingReport{block: &cp, reason: reason, detail: detail})
+	reportsMu.Unlock()
+}
+
+// committedBlockHash reads the block committed at height; a seam for tests.
+var committedBlockHash = func(height uint64) (common.Hash, error) {
+	b, err := DB_OPs.GetZKBlockByNumber(nil, height)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	if b == nil {
+		return common.Hash{}, fmt.Errorf("block %d not stored", height)
+	}
+	return b.BlockHash, nil
+}
+
+// settleLockedReportsThrough settles held reports at or below height: a block
+// that is not the one committed at its height did not land, so it is reported
+// now; the committed one is dropped. If the committed block cannot be read the
+// report is sent with the read error, so a block that did not land is never
+// left marked included.
+func settleLockedReportsThrough(height uint64) {
+	reportsMu.Lock()
+	pending := takePendingThrough(lockedReports, height)
+	reportsMu.Unlock()
+	for _, p := range pending {
+		got, err := committedBlockHash(p.block.BlockNumber)
+		if err == nil && got == p.block.BlockHash {
+			continue
+		}
+		detail := p.detail
+		if err == nil {
+			detail = strings.TrimSpace(detail + " (height committed " + got.Hex() + ")")
+		} else {
+			detail = strings.TrimSpace(detail + " (committed block unreadable: " + err.Error() + ")")
+		}
+		sendRejectionReport(p.block, p.reason, detail)
 	}
 }
 
@@ -671,8 +760,8 @@ func LockedProposal(height uint64, prevHash []byte) (*config.ZKBlock, error) {
 	if b == nil {
 		// This sequencer did not run the prepare round (the role moved, or its
 		// store was lost). The members who prepared the block hold it: fetch it
-		// from them, check it against the hash, and keep it.
-		b, err = fetchLockedBody(height, high)
+		// from them, check it against the certificate, and keep it.
+		b, err = fetchLockedBody(height, prevHash, high)
 		if err != nil {
 			return nil, fmt.Errorf("%w: height %d is locked on %s, whose body this sequencer does not hold: %v", ErrLockingValue, height, high.BlockHash, err)
 		}
@@ -712,10 +801,70 @@ var lockingBodyRequest = func(ctx context.Context, pid peer.ID, height uint64, b
 // lockingBodyCheck is messaging.VerifyLockedBody; a seam for tests.
 var lockingBodyCheck = messaging.VerifyLockedBody
 
-// fetchLockedBody asks the signers of the prepare certificate high, one at a
-// time, for the block it names, and keeps the first copy whose body matches
-// the hash. Every signer prepared the block, so each received it.
-func fetchLockedBody(height uint64, high *locking.PQC) (*config.ZKBlock, error) {
+// lockingBodyFetchTimeout bounds the whole fetch, all signers together: it
+// runs on the block submission path.
+var lockingBodyFetchTimeout = 10 * time.Second
+
+// ClearRoundFields clears every field a proposal round sets (period, slot,
+// reveals, parent certificate, fee split, committee anchor, VDF proof,
+// consensus hash, certificate, state fingerprint), leaving the block's own
+// content: transactions, header and body. Two copies of one proposal agree on
+// what is left whatever happened to them after the round.
+func ClearRoundFields(b *config.ZKBlock) {
+	b.Slot = 0
+	b.Period = 0
+	b.RandaoReveals = nil
+	b.PrevAggCert = nil
+	b.FeeRecipients = nil
+	b.CommitteeSnapshotHash = nil
+	b.CommitteeSnapshotAnchor = ""
+	b.VdfProof = nil
+	b.SeedEpoch = 0
+	b.VdfParamsDigest = ""
+	b.VotingSnapshotEpoch = 0
+	b.ConsensusHash = common.Hash{}
+	b.CommitteeCertificate = ""
+	b.StateFingerprint = ""
+}
+
+// contentKey identifies a body by what a re-proposal keeps of it.
+func contentKey(b *config.ZKBlock) (string, error) {
+	cp := *b
+	ClearRoundFields(&cp)
+	raw, err := json.Marshal(&cp)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// fetchLockedBody asks every signer of the prepare certificate high, at once
+// and under one deadline, for the block it names, and keeps a body only when
+// f+1 of them returned the same verified copy: the certificate binds the
+// transactions, header and consensus fields, and f+1 identical copies include
+// one from an honest member for the fields it does not bind (state root,
+// proof, gas). f is that of the committee seated for the certificate's
+// period.
+func fetchLockedBody(height uint64, prevHash []byte, high *locking.PQC) (*config.ZKBlock, error) {
+	c, err := lockingVerifierFor(prevHash).Committee(height, high.Period)
+	if err != nil {
+		return nil, fmt.Errorf("committee for h=%d p=%d: %w", height, high.Period, err)
+	}
+	need := (len(c.Members)-1)/3 + 1
+	ctx, cancel := context.WithTimeout(context.Background(), lockingBodyFetchTimeout)
+	defer cancel()
+
+	type answer struct {
+		signer string
+		b      *config.ZKBlock
+		err    error
+	}
+	answers := make(chan answer, len(high.Votes))
+	// Requests still running when a body is chosen end with ctx; they use
+	// these copies, not the package seams.
+	request, check := lockingBodyRequest, lockingBodyCheck
+	asked := 0
 	var errs []error
 	for _, vt := range high.Votes {
 		pid, err := peer.Decode(vt.Signer)
@@ -723,26 +872,55 @@ func fetchLockedBody(height uint64, high *locking.PQC) (*config.ZKBlock, error) 
 			errs = append(errs, fmt.Errorf("%s: %w", vt.Signer, err))
 			continue
 		}
-		b, err := lockingBodyRequest(context.Background(), pid, height, high.BlockHash)
-		if err == nil {
-			err = lockingBodyCheck(b, height, high.BlockHash)
+		asked++
+		go func(signer string, pid peer.ID) {
+			defer func() {
+				if r := recover(); r != nil {
+					answers <- answer{signer: signer, err: fmt.Errorf("panic: %v", r)}
+				}
+			}()
+			b, err := request(ctx, pid, height, high.BlockHash)
+			if err == nil {
+				err = check(b, prevHash, high)
+			}
+			answers <- answer{signer: signer, b: b, err: err}
+		}(vt.Signer, pid)
+	}
+	agree := map[string][]string{}
+	bodies := map[string]*config.ZKBlock{}
+	for i := 0; i < asked; i++ {
+		var a answer
+		select {
+		case a = <-answers:
+		case <-ctx.Done():
+			errs = append(errs, fmt.Errorf("deadline after %d of %d answers", i, asked))
+			return nil, errors.Join(errs...)
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", vt.Signer, err))
+		if a.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a.signer, a.err))
 			continue
 		}
-		if err := saveLockedBlock(b); err != nil {
+		key, err := contentKey(a.b)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a.signer, err))
+			continue
+		}
+		agree[key] = append(agree[key], a.signer)
+		bodies[key] = a.b
+		if len(agree[key]) < need {
+			continue
+		}
+		if err := saveLockedBlock(a.b); err != nil {
 			return nil, fmt.Errorf("store fetched locked block: %w", err)
 		}
-		logger().Info(context.Background(), "Locking: fetched the locked block's body from a committee member",
+		logger().Info(context.Background(), "Locking: fetched the locked block's body from committee members",
 			ion.Uint64("block_number", height),
 			ion.String("block_hash", high.BlockHash),
-			ion.String("peer_id", vt.Signer),
+			ion.Int("agreeing", len(agree[key])),
+			ion.Int("needed", need),
 			ion.String("function", "Sequencer.fetchLockedBody"))
-		return b, nil
+		return bodies[key], nil
 	}
-	if len(errs) == 0 {
-		return nil, errors.New("the prepare certificate has no signers")
-	}
+	errs = append(errs, fmt.Errorf("fewer than %d signers returned the same verified body", need))
 	return nil, errors.Join(errs...)
 }

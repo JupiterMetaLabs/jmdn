@@ -12,6 +12,8 @@ import (
 	"gossipnode/Security"
 	"gossipnode/config"
 	"gossipnode/internal/locking"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 func withHeaderBindingFrom(t *testing.T, from uint64) {
@@ -169,6 +171,18 @@ func TestValidateLockingConfig(t *testing.T) {
 		t.Fatal("locking_from_height below header_binding_from_height must be refused")
 	}
 
+	// Header binding satisfied, committee v2 on, but ThebeDB off: refused.
+	withHeaderBindingFrom(t, 1000)
+	prevThebe := thebeEnabledFn
+	thebeEnabledFn = func() bool { return false }
+	t.Cleanup(func() { thebeEnabledFn = prevThebe })
+	prevV2 := CommitteeV2Enabled
+	CommitteeV2Enabled = true
+	if err := ValidateLockingConfig(); err == nil {
+		t.Fatal("locking must refuse a node without ThebeDB")
+	}
+	CommitteeV2Enabled = prevV2
+
 	// Header binding satisfied (from >= hb), but no committee v2: still refused.
 	withHeaderBindingFrom(t, 1000)
 	prev := CommitteeV2Enabled
@@ -180,23 +194,38 @@ func TestValidateLockingConfig(t *testing.T) {
 }
 
 func TestVerifyLockedBody(t *testing.T) {
-	b := &config.ZKBlock{BlockNumber: 500, Transactions: []config.Transaction{}}
+	parent := common.HexToHash("0x77")
+	b := &config.ZKBlock{BlockNumber: 500, Period: 1, Slot: 500, PrevHash: parent, Transactions: []config.Transaction{}}
 	b.BlockHash = Security.ExpectedBlockHash(b, RecomputeBlockHashFromTxs(b.Transactions))
-	if err := VerifyLockedBody(b, 500, strings.ToUpper(b.BlockHash.Hex())); err != nil {
-		t.Fatalf("a body matching its hash at the right height: %v", err)
+	b.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(b)
+	pqc := &locking.PQC{Height: 500, Period: 1, BlockHash: strings.ToUpper(b.BlockHash.Hex()), ConsensusHash: b.ConsensusHashHex()}
+	if err := VerifyLockedBody(b, parent.Bytes(), pqc); err != nil {
+		t.Fatalf("the certified body: %v", err)
 	}
-	if err := VerifyLockedBody(b, 501, b.BlockHash.Hex()); err == nil {
-		t.Fatal("a block at another height must be refused")
+	bad := func(name string, mutate func(*config.ZKBlock), prev []byte) {
+		t.Helper()
+		cp := *b
+		mutate(&cp)
+		if err := VerifyLockedBody(&cp, prev, pqc); err == nil {
+			t.Fatalf("%s must be refused", name)
+		}
 	}
-	if err := VerifyLockedBody(b, 500, "0xabc"); err == nil {
-		t.Fatal("another block must be refused")
-	}
-	forged := *b
-	forged.Transactions = []config.Transaction{{Nonce: 7}}
-	if err := VerifyLockedBody(&forged, 500, b.BlockHash.Hex()); err == nil {
-		t.Fatal("a body whose transactions do not hash to the block hash must be refused")
-	}
-	if err := VerifyLockedBody(nil, 500, b.BlockHash.Hex()); err == nil {
+	bad("another height", func(c *config.ZKBlock) { c.BlockNumber = 501 }, parent.Bytes())
+	bad("another period", func(c *config.ZKBlock) { c.Period = 0 }, parent.Bytes())
+	bad("another parent", func(c *config.ZKBlock) {
+		c.PrevHash = common.HexToHash("0x78")
+	}, parent.Bytes())
+	// A different parent with a consensus hash recomputed to match is still
+	// refused: the certificate's consensus hash binds the parent.
+	bad("another parent, consensus hash recomputed", func(c *config.ZKBlock) {
+		c.PrevHash = common.HexToHash("0x78")
+		c.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(c)
+	}, nil)
+	bad("transactions that do not hash to the block hash", func(c *config.ZKBlock) {
+		c.Transactions = []config.Transaction{{Nonce: 7}}
+	}, parent.Bytes())
+	bad("tampered consensus fields", func(c *config.ZKBlock) { c.SeedEpoch = 9 }, parent.Bytes())
+	if err := VerifyLockedBody(nil, parent.Bytes(), pqc); err == nil {
 		t.Fatal("nil must be refused")
 	}
 }

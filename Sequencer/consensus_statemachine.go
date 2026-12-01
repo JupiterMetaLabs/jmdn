@@ -492,9 +492,15 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 			// The orchestrator marked these transactions included when it
 			// submitted the block; tell it they did not land, as for a
 			// rejected round.
-			// At a locked height the certified block can only be proposed
-			// again, so its transactions still land.
-			if !lockedBlockMayCommit(block) {
+			// At a locked height the certified block will be proposed again;
+			// its report waits until the height commits (see above).
+			if lockedBlockMayCommit(block) {
+				detail := ""
+				if err != nil {
+					detail = err.Error()
+				}
+				deferLockedReport(block, localApplyFailureReason, detail)
+			} else {
 				reportLocalApplyFailure(block, err)
 			}
 			if later := consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, "local apply failed"); later != nil {
@@ -594,10 +600,12 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 		// synchronously and delivered on a background sender. Disabled (no-op)
 		// unless orchestrator.url + orchestrator.api_key are configured, and it
 		// can never block or fail this round.
-		// Not at a locked height once the block has a prepare certificate:
-		// members may be locked on it, the next period can only propose it
-		// again, and its transactions then land.
-		if !lockedBlockMayCommit(block) {
+		// At a locked height a block with a prepare certificate may still be
+		// certified at a later period: its report waits until the height
+		// commits, and is sent only if another block committed there.
+		if lockedBlockMayCommit(block) {
+			deferLockedReport(block, reason, detail)
+		} else {
 			RejectionReport.Send(block, reason, detail)
 		}
 

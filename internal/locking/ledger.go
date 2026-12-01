@@ -173,6 +173,7 @@ type Ledger struct {
 	onDisk        map[uint64]bool
 	committed     uint64
 	haveCommitted bool
+	swept         bool
 	store         Store
 	prefix        string
 
@@ -392,6 +393,25 @@ func (l *Ledger) ForgetThrough(height uint64) {
 		return
 	}
 	l.committed, l.haveCommitted = height, true
+	if l.store != nil && !l.swept {
+		// First tip since start: records written before a restart are not in
+		// onDisk. They sit near the old tip, which the first tip reported after
+		// start (the recovered local tip) is at or just above, so find the ones
+		// around it and let the loop below drop them as the floor passes.
+		l.swept = true
+		lo := uint64(0)
+		if height > 2*commitMargin {
+			lo = height - 2*commitMargin
+		}
+		for h := lo; h <= height+commitMargin; h++ {
+			if l.onDisk[h] {
+				continue
+			}
+			if raw, err := l.store.Get(l.key(h)); err == nil && len(raw) > 0 {
+				l.onDisk[h] = true
+			}
+		}
+	}
 	if height < commitMargin {
 		return
 	}

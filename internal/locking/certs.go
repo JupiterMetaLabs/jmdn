@@ -183,6 +183,36 @@ func (v Verifier) VerifyCommit(height, period uint64, blockHash, consensusHash s
 	return nil
 }
 
+// VerifyTimeout checks one timeout on its own: from a member seated for
+// (height, period), signed by it, for that round, and carrying either no
+// prepare certificate or one that verifies, for this height, at or below
+// period. It is what a timeout must satisfy to count toward a TC.
+func (v Verifier) VerifyTimeout(height, period uint64, to Timeout) error {
+	if to.Height != height || to.Period != period {
+		return fmt.Errorf("%w: timeout from %s is for h=%d p=%d, want h=%d p=%d", ErrWrongRound, to.Signer, to.Height, to.Period, height, period)
+	}
+	c, err := v.committee(height, period)
+	if err != nil {
+		return err
+	}
+	pub, ok := c.Members[to.Signer]
+	if !ok {
+		return fmt.Errorf("%w: %s is not seated", ErrBadVote, to.Signer)
+	}
+	if err := v.Verify(pub, TimeoutMessage(v.ChainID, to.Height, to.Period, to.HighPQC), to.Sig); err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrBadVote, to.Signer, err)
+	}
+	if hq := to.HighPQC; hq != nil {
+		if hq.Height != height || hq.Period > period {
+			return fmt.Errorf("%w: %s carries a prepare certificate for h=%d p=%d", ErrWrongRound, to.Signer, hq.Height, hq.Period)
+		}
+		if err := v.VerifyPQC(hq); err != nil {
+			return fmt.Errorf("%w: %s carries a prepare certificate that does not verify: %v", ErrBadVote, to.Signer, err)
+		}
+	}
+	return nil
+}
+
 // VerifyTC checks tc and returns its highest prepare certificate (nil if no
 // timeout carries one). Every timeout must be a seated member's valid
 // signature for (tc.Height, tc.Period), each carried prepare certificate must

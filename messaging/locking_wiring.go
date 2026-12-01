@@ -14,6 +14,7 @@ package messaging
 // (height, period) decides.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -56,6 +57,11 @@ func SetLockingFromHeightForTest(from uint64) uint64 {
 }
 
 var lockingTestFrom uint64
+
+// thebeEnabledFn reads thebe.enabled; a seam for tests.
+var thebeEnabledFn = func() bool {
+	return settings.IsLoaded() && settings.Get().Thebe.Enabled
+}
 
 // LockingActive reports whether the locking rule governs height.
 func LockingActive(height uint64) bool {
@@ -199,28 +205,49 @@ func ValidateLockingConfig() error {
 	if !CommitteeV2Enabled {
 		return fmt.Errorf("consensus.locking_from_height %d needs committee v2 (JMDN_COMMITTEE_V2)", from)
 	}
+	if !thebeEnabledFn() {
+		// The member ledger and the certificate verifier are wired only with
+		// ThebeDB; without them every locked-height request would be refused.
+		return fmt.Errorf("consensus.locking_from_height %d needs thebe.enabled (the locking ledger is stored there)", from)
+	}
 	if !periodIsAnchored(EpochForHeight(from)) {
 		return fmt.Errorf("consensus.locking_from_height %d is before the first chain-anchored selection period (consensus.committee_anchor_activation_height)", from)
 	}
 	return nil
 }
 
-// VerifyLockedBody checks a block body fetched from a peer before the
-// sequencer proposes it again: it must be at height and its transactions and
-// header must hash to blockHash (the same body check every receiver applies).
-// A peer can only hand over the block the prepare certificate names.
-func VerifyLockedBody(b *config.ZKBlock, height uint64, blockHash string) error {
-	if b == nil {
-		return errors.New("locking: no block")
+// VerifyLockedBody checks a block body fetched from a peer against the
+// prepare certificate pqc it must be the body of, before the sequencer
+// proposes it again. BlockHash covers only the transactions and the header
+// addresses and timestamp, so the body must also match the certificate's
+// ConsensusHash, which binds the parent, the period and the consensus fields:
+// at height, on parent prevHash (when given), at pqc's period, transactions
+// and header hashing to the block hash, and consensus fields hashing to
+// pqc.ConsensusHash.
+func VerifyLockedBody(b *config.ZKBlock, prevHash []byte, pqc *locking.PQC) error {
+	if b == nil || pqc == nil {
+		return errors.New("locking: no block or no prepare certificate")
 	}
-	if b.BlockNumber != height {
-		return fmt.Errorf("locking: fetched block is at height %d, want %d", b.BlockNumber, height)
+	if b.BlockNumber != pqc.Height {
+		return fmt.Errorf("locking: fetched block is at height %d, want %d", b.BlockNumber, pqc.Height)
 	}
-	if !locking.SameBlockHash(b.BlockHash.Hex(), blockHash) {
-		return fmt.Errorf("locking: fetched block is %s, want %s", b.BlockHash.Hex(), blockHash)
+	if b.Period != pqc.Period {
+		return fmt.Errorf("locking: fetched block is at period %d, the certificate at %d", b.Period, pqc.Period)
+	}
+	if !locking.SameBlockHash(b.BlockHash.Hex(), pqc.BlockHash) {
+		return fmt.Errorf("locking: fetched block is %s, want %s", b.BlockHash.Hex(), pqc.BlockHash)
+	}
+	if len(prevHash) > 0 && !bytes.Equal(b.PrevHash.Bytes(), prevHash) {
+		return fmt.Errorf("locking: fetched block's parent is %s, want %x", b.PrevHash.Hex(), prevHash)
 	}
 	if r := checkBodyBinding(b); r != nil {
 		return fmt.Errorf("locking: fetched block body does not match its hash: %s: %w", r.reason, r.err)
+	}
+	if !locking.SameBlockHash(b.ConsensusHashHex(), pqc.ConsensusHash) {
+		return fmt.Errorf("locking: fetched block's consensus hash is %s, the certificate's %s", b.ConsensusHashHex(), pqc.ConsensusHash)
+	}
+	if r := checkConsensusBinding(b); r != nil {
+		return fmt.Errorf("locking: fetched block's consensus fields do not match its consensus hash: %s: %w", r.reason, r.err)
 	}
 	return nil
 }
