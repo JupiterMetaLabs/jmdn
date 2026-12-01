@@ -280,6 +280,18 @@ func Exit(ok bool) {
 	OS_EXIT(1)
 }
 
+// ExitIfAlreadyStopping exits at once with code 1 if a shutdown is already in
+// progress when sig arrives. The signal handler calls it first, so a signal
+// during a shutdown started elsewhere (the CLI's stopService) acts as the
+// escape hatch a second signal is on the signal path. Otherwise it returns.
+func ExitIfAlreadyStopping(sig os.Signal) {
+	if !InProgress() {
+		return
+	}
+	notice("\n%v received while shutting down; exiting now\n", sig)
+	OS_EXIT(1)
+}
+
 // ForceExitOnSignal waits for one more signal on sigCh and then exits at once
 // with code 1, skipping the rest of the shutdown. Start it right after the
 // first signal is received, so a second Ctrl+C / SIGTERM is an escape hatch

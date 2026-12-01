@@ -3,6 +3,7 @@ package shutdown
 import (
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -193,5 +194,29 @@ func TestShutdownAndExit_ExitCodes(t *testing.T) {
 				t.Fatalf("exit codes = %v, want [%d]", got, tc.want)
 			}
 		})
+	}
+}
+
+// #316 follow-up (stopService parity): a signal that arrives while a shutdown
+// started elsewhere is running exits at once; with no shutdown running it
+// does nothing and the signal handler starts one.
+func TestExitIfAlreadyStopping(t *testing.T) {
+	codes := captureExit(t)
+	resetShutdownForTest(t, func() bool { return true })
+
+	ExitIfAlreadyStopping(syscall.SIGTERM)
+	exitMu.Lock()
+	n := len(*codes)
+	exitMu.Unlock()
+	if n != 0 {
+		t.Fatalf("exited with no shutdown in progress: %v", *codes)
+	}
+
+	Begin() // e.g. the CLI's stopService started a shutdown
+	ExitIfAlreadyStopping(syscall.SIGINT)
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	if len(*codes) != 1 || (*codes)[0] != 1 {
+		t.Fatalf("exit codes = %v, want [1] for a signal during a shutdown", *codes)
 	}
 }
