@@ -35,6 +35,15 @@ var lockingFromHeightFn = func() uint64 {
 	return settings.Get().Consensus.LockingFromHeight
 }
 
+// headerBindingFromHeightFn reads consensus.header_binding_from_height; a seam
+// for tests.
+var headerBindingFromHeightFn = func() uint64 {
+	if !settings.IsLoaded() {
+		return 0
+	}
+	return settings.Get().Consensus.HeaderBindingFromHeight
+}
+
 // LockingActive reports whether the locking rule governs height.
 func LockingActive(height uint64) bool {
 	return locking.Active(height, lockingFromHeightFn())
@@ -157,6 +166,22 @@ func ValidateLockingConfig() error {
 	from := lockingFromHeightFn()
 	if from == 0 {
 		return nil
+	}
+	// The lock protects a block's BlockHash so a deviating sequencer cannot get
+	// two blocks certified at one height. BlockHash only covers the header
+	// (coinbase, zkvm address, timestamp) once header binding is active
+	// (consensus.header_binding_from_height, Security/header_binding.go). Below
+	// that height two blocks with the same transactions but different headers
+	// share a BlockHash, so the lock cannot tell them apart and both could be
+	// certified at one height — the divergence the rule exists to prevent.
+	// Locking therefore must not start before header binding, and header
+	// binding must itself be on.
+	hb := headerBindingFromHeightFn()
+	if hb == 0 {
+		return fmt.Errorf("consensus.locking_from_height %d needs header binding on (consensus.header_binding_from_height is 0): the lock protects BlockHash, which does not cover the header until header binding is active", from)
+	}
+	if from < hb {
+		return fmt.Errorf("consensus.locking_from_height %d is below consensus.header_binding_from_height %d: the lock would govern heights whose BlockHash does not yet cover the header", from, hb)
 	}
 	if !CommitteeV2Enabled {
 		return fmt.Errorf("consensus.locking_from_height %d needs committee v2 (JMDN_COMMITTEE_V2)", from)

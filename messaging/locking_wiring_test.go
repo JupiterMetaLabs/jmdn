@@ -11,6 +11,13 @@ import (
 	"gossipnode/internal/locking"
 )
 
+func withHeaderBindingFrom(t *testing.T, from uint64) {
+	t.Helper()
+	prev := headerBindingFromHeightFn
+	headerBindingFromHeightFn = func() uint64 { return from }
+	t.Cleanup(func() { headerBindingFromHeightFn = prev })
+}
+
 func withLockingFrom(t *testing.T, from uint64) {
 	t.Helper()
 	prev := lockingFromHeightFn
@@ -139,14 +146,31 @@ func TestAdvanceWithTimeoutCertificate(t *testing.T) {
 }
 
 func TestValidateLockingConfig(t *testing.T) {
+	// Off always passes.
 	withLockingFrom(t, 0)
 	if err := ValidateLockingConfig(); err != nil {
 		t.Fatalf("off must always pass: %v", err)
 	}
+
+	// On, but header binding off: refused — the lock would protect a BlockHash
+	// that does not yet cover the header.
+	withLockingFrom(t, 1000)
+	withHeaderBindingFrom(t, 0)
+	if err := ValidateLockingConfig(); err == nil {
+		t.Fatal("locking must refuse a run with header binding off")
+	}
+
+	// On, but starting below header binding: refused.
+	withHeaderBindingFrom(t, 2000)
+	if err := ValidateLockingConfig(); err == nil {
+		t.Fatal("locking_from_height below header_binding_from_height must be refused")
+	}
+
+	// Header binding satisfied (from >= hb), but no committee v2: still refused.
+	withHeaderBindingFrom(t, 1000)
 	prev := CommitteeV2Enabled
 	CommitteeV2Enabled = false
 	t.Cleanup(func() { CommitteeV2Enabled = prev })
-	withLockingFrom(t, 1000)
 	if err := ValidateLockingConfig(); err == nil {
 		t.Fatal("the rule needs committee v2")
 	}
