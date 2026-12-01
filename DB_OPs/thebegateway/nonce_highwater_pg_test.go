@@ -18,7 +18,7 @@ import (
 // GetSentTxNonceHighWater returns, over the sender's outgoing txs at or below
 // a height, the newest block and the highest nonce (not the newest row's, see
 // the mixed sender); ignores txs it only received; reads a nonce above BIGINT
-// without a cast failure; and is served by a sender index.
+// without a cast failure; and is an index-only scan on the sender's nonce index.
 func TestGetSentTxNonceHighWater(t *testing.T) {
 	db := freshDB(t)
 	const (
@@ -88,8 +88,14 @@ func TestGetSentTxNonceHighWater(t *testing.T) {
 		t.Fatalf("no txs: found=%v err=%v", found, err)
 	}
 
-	// Plan check: the probe is an index scan on the sender index. One
-	// connection, so the SET applies to the EXPLAIN.
+	// Plan check: the probe is an index-only scan on idx_txn_from_block_nonce,
+	// so a sender with many rows is served from the index, never the table.
+	// VACUUM sets the visibility map an index-only scan relies on (autovacuum
+	// does that in production). One connection, so the SET applies to the
+	// EXPLAIN.
+	if _, err := db.ExecContext(ctx, `VACUUM ANALYZE transactions`); err != nil {
+		t.Fatal(err)
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -110,8 +116,7 @@ func TestGetSentTxNonceHighWater(t *testing.T) {
 		_ = rows.Scan(&line)
 		plan.WriteString(line + "\n")
 	}
-	// Either sender index serves it (idx_txn_from_block_desc or idx_txn_from_addr).
-	if !strings.Contains(plan.String(), "idx_txn_from_") {
-		t.Fatalf("expected a sender index (idx_txn_from_*) in plan:\n%s", plan.String())
+	if !strings.Contains(plan.String(), "Index Only Scan using idx_txn_from_block_nonce") {
+		t.Fatalf("expected an index-only scan on idx_txn_from_block_nonce:\n%s", plan.String())
 	}
 }

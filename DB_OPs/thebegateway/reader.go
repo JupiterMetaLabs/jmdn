@@ -136,8 +136,8 @@ const (
 	// height, the newest block and the HIGHEST nonce. Highest, not the newest
 	// row's: the chain has committed a sender's lower (even repeated) nonces
 	// after higher ones (mainnet blocks 2195-2202), and the applied TxNonce is
-	// monotonic (merge_account), so it tracks max(nonce)+1. Index range scan
-	// on idx_txn_from_block_desc. nonce is NUMERIC(78,0): read as text and
+	// monotonic (merge_account), so it tracks max(nonce)+1. Index-only scan
+	// on idx_txn_from_block_nonce. nonce is NUMERIC(78,0): read as text and
 	// parsed, so a value above BIGINT cannot fail a cast. No rows → NULLs.
 	sqlGetSentTxNonceHighWater = `
         SELECT max(block_number), max(nonce)::text
