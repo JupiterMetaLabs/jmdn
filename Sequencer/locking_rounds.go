@@ -183,6 +183,14 @@ func truncate(s string, n int) string {
 
 // lockingFanOut sends payload to every peer at once and returns the answers
 // that came back, keyed by the peer asked.
+//
+// Each request runs in its own goroutine joined by the WaitGroup. A panic in
+// one request is recovered and logged (parity with the goroutine
+// orchestrator's panic handling) so one bad peer answer cannot take the node
+// down or leave wg.Wait() hanging. Period refusal hints are deliberately NOT
+// collected from these answers: at a locked height the period advances only on
+// a timeout certificate (ProposerPeriods.AdvanceWithTimeoutCertificate, which
+// ignores hints by design), so a refusal hint here would be dead data. (#8)
 func (consensus *Consensus) lockingFanOut(ctx context.Context, peers []peer.ID, payload map[string]interface{}) map[peer.ID]map[string]json.RawMessage {
 	var (
 		mu  sync.Mutex
@@ -193,6 +201,15 @@ func (consensus *Consensus) lockingFanOut(ctx context.Context, peers []peer.ID, 
 		wg.Add(1)
 		go func(pid peer.ID) {
 			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					logger().Error(ctx, "Locking request goroutine panicked",
+						fmt.Errorf("panic: %v", r),
+						ion.String("peer_id", pid.String()),
+						ion.String("phase", fmt.Sprint(payload["phase"])),
+						ion.String("function", "Consensus.lockingFanOut"))
+				}
+			}()
 			ans, err := consensus.requestLockingPhase(ctx, pid, payload)
 			if err != nil {
 				logger().Warn(ctx, "Locking request not answered",

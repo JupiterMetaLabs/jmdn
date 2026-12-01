@@ -868,28 +868,37 @@ func VerifySyncedBlockCertificate(block *config.ZKBlock, responses []BLS_Signer.
 	return relaxForTrustedSequencer("thebesync", res, err, responses, blockHashHex, consensusHashHex, height)
 }
 
+// verifyOnSeatedCommittee adopts the block's boundary VDF proof (idempotent,
+// safe before the certificate — see the call sites) and checks the certificate
+// against the committee seated for the block's own round. It is the one body
+// shared by the locking path, the anchored (Stage-2) path, and Fallback 1. (#10)
+func verifyOnSeatedCommittee(block *config.ZKBlock, responses []BLS_Signer.BLSresponse) (CertificateResult, error) {
+	adoptSyncedBoundaryProof(block)
+	return VerifyCertificateForRound(responses, block.BlockHash.Hex(), block.ConsensusHashHex(), block.BlockNumber, RoundContextForBlock(block))
+}
+
 // verifySyncedBlockCertificateStrict is VerifySyncedBlockCertificate without
 // the TrustSequencerCertificate override.
 func verifySyncedBlockCertificateStrict(block *config.ZKBlock, responses []BLS_Signer.BLSresponse) (CertificateResult, error) {
 	blockHashHex, consensusHashHex, height := block.BlockHash.Hex(), block.ConsensusHashHex(), block.BlockNumber
+	anchored := CommitteeV2Enabled && periodIsAnchored(EpochForHeight(height))
 	if LockingActive(height) {
 		// The locking rule is defined over the seated committee of the block's
-		// own round. No legacy, current-pool or pool-wide fallback.
-		if !CommitteeV2Enabled || !periodIsAnchored(EpochForHeight(height)) {
+		// own round. No legacy, current-pool or pool-wide fallback: without the
+		// seated, anchored committee the certificate cannot be checked at all.
+		if !anchored {
 			return CertificateResult{}, ErrLockingNeedsCommitteeV2
 		}
-		adoptSyncedBoundaryProof(block)
-		return VerifyCertificateForRound(responses, blockHashHex, consensusHashHex, height, RoundContextForBlock(block))
+		return verifyOnSeatedCommittee(block, responses)
 	}
-	if CommitteeV2Enabled && periodIsAnchored(EpochForHeight(height)) {
+	if anchored {
 		// Stage 2: this block's committee is seeded by ENTROPY(EpochForSlot(slot)).
 		// On a boundary block that entropy arrives in the block's own VdfProof, so
 		// adopt the proof first. Safe before the certificate: the proof is checked
 		// against this node's own mix(E-1) and the pinned group and T, so a valid
 		// proof is the one correct value whoever relays it, and Publish is idempotent.
-		adoptSyncedBoundaryProof(block)
-		rc := RoundContextForBlock(block)
-		return VerifyCertificateForRound(responses, blockHashHex, consensusHashHex, height, rc)
+		// (adoptSyncedBoundaryProof is inside verifyOnSeatedCommittee.)
+		return verifyOnSeatedCommittee(block, responses)
 	}
 
 	legacy, err := VerifyCertificate(responses, blockHashHex, consensusHashHex, height)
@@ -899,9 +908,7 @@ func verifySyncedBlockCertificateStrict(block *config.ZKBlock, responses []BLS_S
 
 	// Fallback 1: the live receive path's check.
 	if CommitteeV2Enabled {
-		adoptSyncedBoundaryProof(block)
-		rc := RoundContextForBlock(block)
-		if round, verr := VerifyCertificateForRound(responses, blockHashHex, consensusHashHex, height, rc); verr == nil && round.Reached {
+		if round, verr := verifyOnSeatedCommittee(block, responses); verr == nil && round.Reached {
 			log.Warn().Uint64("height", height).
 				Int("legacy_yes", legacy.YesVotes).Int("legacy_threshold", legacy.Threshold).
 				Int("seated_yes", round.YesVotes).Int("seated_threshold", round.Threshold).
