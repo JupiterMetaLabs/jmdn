@@ -33,9 +33,14 @@ var ErrThebeCloseSkipped = errors.New("thebedb close skipped: a write is still i
 //  3. ThebeDB's append slot (KVPool, width 1), which every 2PC append holds.
 //
 // All three are kept for the rest of the process, so no block apply, rollback,
-// reconciliation or append can start after the close. If either cannot be taken in time, it does NOT
-// close and returns ErrThebeCloseSkipped: the database is left open, which is
-// how every stop ended before (SIGKILL), and Badger recovers on the next start.
+// reconciliation or append can start after the close. If any of them cannot
+// be taken in time, it does NOT close and returns ErrThebeCloseSkipped: the
+// database is left open, which is how every stop ended before (SIGKILL), and
+// Badger recovers on the next start.
+//
+// ThebeDB's Close (v0.2.0-v3base.5) never acquires KVPool: the limiter has
+// only Acquire, no Close or drain, and its only users are ThebeDB.Append and
+// builder.Append. Holding the slot therefore cannot block Close.
 func CloseThebeDBGated(db *thebedb.ThebeDB, wait time.Duration) error {
 	if db == nil {
 		return nil

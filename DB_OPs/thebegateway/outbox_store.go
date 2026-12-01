@@ -30,7 +30,9 @@ package thebegateway
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -99,7 +101,23 @@ const (
 )
 
 type sqliteOutboxStore struct {
-	db *sql.DB
+	db        *sql.DB
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// Close checkpoints the WAL into the database file and closes it. Safe to call
+// more than once. It is not part of OutboxStore; callers reach it through
+// io.Closer. Shutdown calls it after ThebeDB has closed (main.go), so a
+// write that fails during ThebeDB's close can still be enqueued for retry.
+func (s *sqliteOutboxStore) Close() error {
+	s.closeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, cpErr := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
+		s.closeErr = errors.Join(cpErr, s.db.Close())
+	})
+	return s.closeErr
 }
 
 // NewOutboxStore opens (or creates) a SQLite database at dbPath, creates the

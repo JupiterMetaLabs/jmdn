@@ -11,8 +11,15 @@ import (
 // gateFree stands in for a block-apply gate nobody holds.
 func gateFree(time.Duration) bool { return true }
 
-// releaseBlockApplyGateForTest undoes a gate taken by a test that closed.
-func releaseBlockApplyGateForTest() { blockApplyGate.Unlock() }
+// releaseBlockApplyGateForTest undoes the gate a test's closer took: it
+// waits for the shutdown request to hold the gate, releases it and resets
+// the one-per-process request.
+func releaseBlockApplyGateForTest() {
+	<-gateHeld
+	blockApplyGate.Unlock()
+	gateRequest = sync.Once{}
+	gateHeld = make(chan struct{})
+}
 
 // Review A1: ThebeDB must not be closed while a block apply / rollback holds
 // the state-apply lock.
@@ -201,4 +208,66 @@ func TestCloseGated_StopDuringRollbackKeepsHaltRecord(t *testing.T) {
 	}
 	releaseBlockApplyGateForTest()
 	UnlockStateApply()
+}
+
+// #316 follow-up (review hypothesis): a steady stream of overlapping block
+// applies, as during sync catch-up, must not keep the gate shared for the
+// whole wait. Once shutdown asks for the gate, new applies wait, the running
+// ones finish, and the gate is taken.
+func TestTryCloseBlockApply_WinsAgainstSteadyApplies(t *testing.T) {
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(offset time.Duration) {
+			defer wg.Done()
+			time.Sleep(offset)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				EnterBlockApply()
+				time.Sleep(20 * time.Millisecond) // applies overlap: the gate is never free
+				ExitBlockApply()
+			}
+		}(time.Duration(i) * 5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the stream is running
+
+	start := time.Now()
+	got := tryCloseBlockApplyWithin(time.Second)
+	took := time.Since(start)
+	close(stop)
+	if !got {
+		t.Fatal("gate not taken within 1s while applies kept overlapping")
+	}
+	if took > 200*time.Millisecond {
+		t.Fatalf("gate took %v; the running applies take 20ms", took)
+	}
+	releaseBlockApplyGateForTest()
+	wg.Wait()
+}
+
+// After shutdown asks for the gate, a new block apply waits instead of
+// starting, even before the gate is held.
+func TestTryCloseBlockApply_NewAppliesWaitOncePending(t *testing.T) {
+	EnterBlockApply() // a running apply
+	if tryCloseBlockApplyWithin(30 * time.Millisecond) {
+		t.Fatal("gate taken while an apply is running")
+	}
+	started := make(chan struct{})
+	go func() { EnterBlockApply(); close(started); ExitBlockApply() }()
+	select {
+	case <-started:
+		t.Fatal("a new apply started after shutdown asked for the gate")
+	case <-time.After(50 * time.Millisecond):
+	}
+	ExitBlockApply() // the running apply finishes: the pending request takes the gate
+	if !tryCloseBlockApplyWithin(time.Second) {
+		t.Fatal("gate not taken after the running apply finished")
+	}
+	releaseBlockApplyGateForTest()
+	<-started
 }

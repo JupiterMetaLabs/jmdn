@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -1038,6 +1039,16 @@ func main() {
 		// Fallback to the default pprof port if none specified.
 		profilerPortStr := fmt.Sprintf("%d", cfg.Ports.Profiler)
 		profilerServer = profiler.StartProfiler(cfg.Binds.Profiler, profilerPortStr)
+		// Stopped in the shutdown's early phase, on every stop path (signal,
+		// CLI stopService, CLI failure). It used to be stopped by the signal
+		// handler only.
+		if srv := profilerServer; srv != nil {
+			shutdown.RegisterEarly("profiler", 3*time.Second, func() error {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				return srv.Shutdown(ctx)
+			})
+		}
 		fmt.Printf(
 			config.ColorGreen+"\nProfiler available at "+config.ColorReset+"http://%s:%s/debug/pprof/\n",
 			cfg.Binds.Profiler,
@@ -1062,10 +1073,10 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	// shutdownSequenceBudget bounds steps 1-3 below as a whole. Each step is
-	// already individually bounded (profiler: 5s, run concurrently;
-	// shutdown.Shutdown(): ~0.4s of flush sleeps + GRO ~10s + resource closers
-	// 13s, cut short by shutdown.SetDeadline), but no single bound otherwise
+	// shutdownSequenceBudget bounds the sequence below as a whole. Each step is
+	// already individually bounded (shutdown.Shutdown(): ~0.4s of flush sleeps
+	// + early closers 5s (host, RPC servers, profiler) + GRO ~10s + resource
+	// closers 13s, cut short by shutdown.SetDeadline), but no single bound otherwise
 	// caps the SEQUENCE — a stall anywhere in it could still run past Docker's
 	// `stop_grace_period: 30s` (docker-compose.yml) and get SIGKILLed with no
 	// log line explaining why. Kept under that 30s so this fires first, logs
@@ -1076,7 +1087,10 @@ func main() {
 	// own shutdown (inside shutdown.Shutdown) waits on every goroutine it
 	// tracks, so a GRO-tracked handler would make the shutdown wait on itself.
 	go func() {
-		<-sigCh
+		sig := <-sigCh
+		// A signal while a shutdown is already running (started by the CLI's
+		// stopService) exits at once, as a second signal does on this path.
+		shutdown.ExitIfAlreadyStopping(sig)
 		// Mark the shutdown as started before anything is cancelled, so main
 		// sees it when the CLI returns (see the end of main).
 		shutdown.Begin()
@@ -1098,27 +1112,8 @@ func main() {
 			// 1. Cancel the main context to stop context-aware components (e.g., Yggdrasil, API)
 			cancel()
 
-			// 2. Shutdown profiler concurrently with step 3 (with timeout), so
-			// its up-to-5s wait does not come out of the closers' time.
-			if profilerServer != nil {
-				go func() {
-					if logger := mainLogger(); logger != nil {
-						logger.Info(context.Background(), "Shutting down profiler server...")
-					}
-					// Give it 5 seconds to finish active profiles/requests
-					shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer shutdownCancel()
-					if err := profilerServer.Shutdown(shutdownCtx); err != nil {
-						if logger := mainLogger(); logger != nil {
-							logger.Error(context.Background(), "Profiler server forced to shutdown", err)
-						}
-					} else {
-						if logger := mainLogger(); logger != nil {
-							logger.Info(context.Background(), "Profiler server stopped gracefully")
-						}
-					}
-				}()
-			}
+			// 2. The profiler is stopped in the shutdown's early phase
+			// (registered where it starts), on every stop path.
 
 			// 3. Centralized shutdown (GRO, then resource closers, then logger),
 			// then ALWAYS exit: 0 if everything stopped cleanly, 1 otherwise.
@@ -1215,25 +1210,41 @@ func main() {
 		}
 		fmt.Fprintln(os.Stderr, "thebedb: db init OK")
 		// Closes Badger (KV) and the write pool (SQL), but only when no state
-		// write is in flight (DB_OPs.CloseThebeDBGated): it first takes the
-		// state-apply lock (live block apply, revoke+rollback, reconciliation)
-		// and ThebeDB's single append slot (every 2PC append), within 3s, and
-		// keeps both until exit so nothing can start after the close. If it
-		// cannot take them it leaves the database open, which is how every
-		// stop ended before graceful shutdown (SIGKILL). 10s total: Close
-		// itself waits up to 5s for its CDC consumer.
+		// write is in flight (DB_OPs.CloseThebeDBGated). Within 3s it takes,
+		// in this order (the order block apply takes them; keep it):
+		//   1. the block-apply gate, held by every block apply for its whole
+		//      duration (rollback and apply-halt record included);
+		//   2. the state-apply lock (reconciliation, each block-apply commit);
+		//   3. ThebeDB's single append slot (every 2PC append).
+		// It keeps all three until exit, so nothing can start after the
+		// close. If any of them cannot be taken it leaves the database open,
+		// which is how every stop ended before graceful shutdown (SIGKILL).
+		// 10s total: Close itself waits up to 5s for its CDC consumer.
 		//
-		// Producers are stopped first: the libp2p host closes in the early
-		// phase (before GRO), the outbox worker is waited for (StopAndWait,
-		// registered later so it closes first), the RPC servers stop when GRO
-		// cancels their context. Not covered by the gate: the account sync
-		// worker's BatchRestoreAccounts (it does not take the state-apply lock;
+		// Producers are stopped first: the libp2p host and the RPC servers
+		// close in the early phase, before GRO (RegisterEarly / stopEarly);
+		// the outbox worker is waited for (StopAndWait, registered later so it
+		// closes first). Not covered by the gate: the account sync worker's
+		// BatchRestoreAccounts (it does not take the state-apply lock;
 		// LWW-merged, replayed from Redis) and direct KV writes. A Badger call
 		// of theirs that is already running when Close runs can panic (exit 2,
 		// last log lines possibly lost); no committed data is lost, since
 		// SyncWrites is on and Badger recovers on the next start.
+		// The outbox store (created below) closes AFTER ThebeDB, and only if
+		// ThebeDB closed: a write that fails during the close is enqueued
+		// there for retry on the next start, so the outbox must still be
+		// open then. If ThebeDB is left open, so is the outbox.
+		var outboxCloser io.Closer
 		shutdown.Register("thebedb", 10*time.Second, func() error {
-			return DB_OPs.CloseThebeDBGated(db, 3*time.Second)
+			if err := DB_OPs.CloseThebeDBGated(db, 3*time.Second); err != nil {
+				return err
+			}
+			if outboxCloser != nil {
+				if err := outboxCloser.Close(); err != nil {
+					return fmt.Errorf("thebedb closed; outbox store close: %w", err)
+				}
+			}
+			return nil
 		})
 
 		// Capture the canonical KV handle for the chain-head checkpoint boot gate
@@ -1334,6 +1345,9 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FATAL thebedb: outbox store init failed: %v\n", err)
 			os.Exit(1)
+		}
+		if c, ok := outbox.(io.Closer); ok {
+			outboxCloser = c // closed by the thebedb closer, after ThebeDB
 		}
 		gw := thebegateway.NewThebeGateway(builder.New(db), db.KV, nil, outbox)
 
