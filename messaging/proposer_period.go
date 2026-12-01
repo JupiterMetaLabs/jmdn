@@ -166,4 +166,22 @@ func NoteHeightCommitted(height uint64) {
 	roundlock.DefaultPace.ForgetThrough(height)
 	locking.Default.ForgetThrough(height)
 	DefaultProposerPeriods.ForgetThrough(height)
+	for _, fn := range heightCommittedHooks {
+		fn(height)
+	}
+}
+
+// heightCommittedHooks run at the end of every NoteHeightCommitted. They let a
+// package messaging cannot import (e.g. Sequencer's on-disk locking store)
+// clean up committed-height state on EVERY commit path — the live receive
+// path, the proposer's own commit, ThebeSync and startup tip recovery — not
+// only the one path that happened to call it directly. Like the rest of
+// NoteHeightCommitted, a hook must be forward-only and idempotent. (#6)
+var heightCommittedHooks []func(uint64)
+
+// RegisterHeightCommittedHook adds a callback run by NoteHeightCommitted. Call
+// at startup, before commits begin; not safe to call concurrently with
+// NoteHeightCommitted.
+func RegisterHeightCommittedHook(fn func(uint64)) {
+	heightCommittedHooks = append(heightCommittedHooks, fn)
 }

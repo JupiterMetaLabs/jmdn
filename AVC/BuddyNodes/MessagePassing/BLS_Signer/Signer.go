@@ -219,12 +219,8 @@ func SignLockingMessage(msg []byte) (BLSresponse, error) {
 const TallyVotePrefix = "zktally:v4"
 
 // lockingFromHeightFn reads consensus.locking_from_height; a seam for tests.
-var lockingFromHeightFn = func() uint64 {
-	if !settings.IsLoaded() {
-		return 0
-	}
-	return settings.Get().Consensus.LockingFromHeight
-}
+// Delegates to settings.LockingFromHeight so the read is defined once. (#7)
+var lockingFromHeightFn = settings.LockingFromHeight
 
 // BlockVoteMessage is the message a validator signs to vote on a block, and
 // the one every vote verifier rebuilds: the v3 vote below the locking height,

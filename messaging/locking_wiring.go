@@ -28,12 +28,8 @@ import (
 )
 
 // lockingFromHeightFn reads consensus.locking_from_height; a seam for tests.
-var lockingFromHeightFn = func() uint64 {
-	if !settings.IsLoaded() {
-		return 0
-	}
-	return settings.Get().Consensus.LockingFromHeight
-}
+// Delegates to settings.LockingFromHeight so the read is defined once. (#7)
+var lockingFromHeightFn = settings.LockingFromHeight
 
 // headerBindingFromHeightFn reads consensus.header_binding_from_height; a seam
 // for tests.

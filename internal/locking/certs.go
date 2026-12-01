@@ -3,6 +3,8 @@ package locking
 import (
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 )
 
 // Vote is one member's signature in a certificate.
@@ -48,7 +50,13 @@ type Committee struct {
 	Members map[string][]byte
 }
 
-// Quorum is ceil(2n/3), which is 2f+1 for n = 3f+1.
+// Quorum is ceil(2n/3), which is 2f+1 for n = 3f+1. This MUST stay equal to
+// the fleet's shared supermajority, AVC/BFT/bft.QuorumThreshold(n) (and
+// messaging.ByzantineQuorum) — the certificate verifier and the BFT engine
+// have to apply the same threshold or a certificate one accepts the other
+// rejects. internal/locking is a leaf package (no gossipnode imports), so it
+// keeps its own copy of the one-line formula rather than importing bft;
+// quorum_test.go pins the values so the two cannot drift silently. (#9)
 func (c Committee) Quorum() int {
 	n := len(c.Members)
 	return (2*n + 2) / 3
@@ -87,6 +95,20 @@ func (v Verifier) committee(height, period uint64) (Committee, error) {
 		return Committee{}, fmt.Errorf("locking: empty committee for h=%d p=%d", height, period)
 	}
 	return c, nil
+}
+
+// pqcMemoKey is a content key for a prepare certificate: every input VerifyPQC
+// depends on (chain id, height, period, both hashes, and the signer+signature
+// set, order-independent). Two PQCs with the same key verify identically under
+// the same verifier, so a verified key may be trusted without re-checking its
+// signatures. (#5)
+func pqcMemoKey(chainID uint64, q *PQC) string {
+	sigs := make([]string, len(q.Votes))
+	for i, vt := range q.Votes {
+		sigs[i] = fmt.Sprintf("%s:%x", vt.Signer, vt.Sig)
+	}
+	sort.Strings(sigs)
+	return fmt.Sprintf("%d|%d|%d|%s|%s|%s", chainID, q.Height, q.Period, q.BlockHash, q.ConsensusHash, strings.Join(sigs, ","))
 }
 
 // countVotes checks every vote against msg and the committee and returns the
@@ -162,6 +184,16 @@ func (v Verifier) VerifyTC(tc *TC) (*PQC, error) {
 		return nil, err
 	}
 	seen := make(map[string]bool, len(tc.Timeouts))
+	// Every timeout in a TC typically carries the SAME highest prepare
+	// certificate, so without this the one PQC is re-verified (a full quorum of
+	// signature checks) once per timeout — quadratic in committee size. Memoize
+	// the content of each PQC already verified in THIS call; the key covers
+	// every input VerifyPQC depends on (chain id, height, period, the two
+	// hashes, and the sorted signer+signature set) and the committee is fixed
+	// for a (height, period) within one call, so a key hit verifies identically.
+	// Successes only — failures return immediately. In-call only; a cross-call
+	// cache is left as a follow-up. (#5)
+	verifiedPQC := make(map[string]struct{})
 	var high *PQC
 	for i := range tc.Timeouts {
 		to := &tc.Timeouts[i]
@@ -182,8 +214,12 @@ func (v Verifier) VerifyTC(tc *TC) (*PQC, error) {
 			if hq.Height != tc.Height || hq.Period > tc.Period {
 				return nil, fmt.Errorf("timeout certificate h=%d p=%d: %w: %s carries a prepare certificate for h=%d p=%d", tc.Height, tc.Period, ErrWrongRound, to.Signer, hq.Height, hq.Period)
 			}
-			if err := v.VerifyPQC(hq); err != nil {
-				return nil, fmt.Errorf("timeout certificate h=%d p=%d: from %s: %w", tc.Height, tc.Period, to.Signer, err)
+			key := pqcMemoKey(v.ChainID, hq)
+			if _, done := verifiedPQC[key]; !done {
+				if err := v.VerifyPQC(hq); err != nil {
+					return nil, fmt.Errorf("timeout certificate h=%d p=%d: from %s: %w", tc.Height, tc.Period, to.Signer, err)
+				}
+				verifiedPQC[key] = struct{}{}
 			}
 			switch {
 			case high == nil || hq.Period > high.Period:

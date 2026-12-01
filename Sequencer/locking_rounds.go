@@ -45,6 +45,27 @@ import (
 // it.
 var lockingTCStore locking.Store = DB_OPs.ConsensusLockStore{}
 
+// Prune the sequencer's on-disk locking state (timeout certificates and locked
+// bodies) on EVERY committed height, not only the ones this node proposed:
+// NoteHeightCommitted is the single commit point reached by the live receive
+// path, the proposer's own commit, ThebeSync and startup recovery, so a height
+// committed through sync or failover is cleaned up too. Best-effort (the store
+// has no delete, only overwrite-with-empty); a transient error is retried on
+// the next committed height. (#6)
+func init() {
+	messaging.RegisterHeightCommittedHook(func(height uint64) {
+		if !messaging.LockingActive(height) {
+			return
+		}
+		if err := PruneLockingState(height); err != nil {
+			logger().Warn(context.Background(), "Locking: prune-on-commit hook could not drop a committed height's timeout certificates and locked bodies",
+				ion.String("error", err.Error()),
+				ion.Uint64("block_number", height),
+				ion.String("function", "Sequencer.pruneLockingOnCommit"))
+		}
+	})
+}
+
 func lockingTCKey(height, period uint64) string {
 	return "locktc:" + strconv.FormatUint(height, 10) + ":" + strconv.FormatUint(period, 10)
 }

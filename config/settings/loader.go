@@ -176,6 +176,17 @@ func Get() *NodeConfig {
 	return globalCfg
 }
 
+// LockingFromHeight returns consensus.locking_from_height, or 0 before config
+// is loaded. It is the single source for the per-package lockingFromHeightFn
+// seams (messaging, MessagePassing, BLS_Signer) so the read cannot drift
+// between them. (#7)
+func LockingFromHeight() uint64 {
+	if !IsLoaded() {
+		return 0
+	}
+	return Get().Consensus.LockingFromHeight
+}
+
 // setDefaults maps DefaultConfig values into viper keys so that
 // environment variables and config file merging work correctly.
 func setDefaults(v *viper.Viper) {
