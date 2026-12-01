@@ -4,11 +4,13 @@ A node stops applying blocks when its state holds part of a block it could not r
 
 ## What causes it
 
-A block that fails during apply is rolled back to the state before the block. Three failures leave the node unable to do that:
+A block that fails during apply is rolled back to the state before the block. These failures leave the node unable to do that:
 
 1. **A block fails after one of its contract transactions succeeded**, while applying a later transaction, committing a group, or because its state fingerprint does not match. Contract storage cannot be rolled back, so the node refuses to roll the block back.
 2. **A rollback write fails** after the block's transaction markers were revoked.
 3. **A commit fails part-way and the rollback cannot run** (its reads, the drop of the pending-apply record, or the marker revocation fail). Some of the commit's writes may have landed without a marker.
+
+4. **The node's store diverged** (ThebeDB `ErrDiverged`): a KV commit failed after its SQL commit, so the store's canonical log and its SQL projection disagree, and ThebeDB refuses every later write. See "Store diverged" below.
 
 In each case, the node's state is neither the state before the block nor the state after it. Applying another block on top would build on state no other node has. So the node stops applying blocks, and its state must be rebuilt.
 
@@ -60,6 +62,16 @@ A disk that fills up makes writes fail part-way through a block (the 2026-11-30 
 - A watched path whose free space cannot be read (statfs fails) is skipped and logged once (WARN); if no watched path can be read, the guard lets blocks through. That is a deliberate choice: a measuring fault should not stop the node.
 - The sequencer still completes a certified block it has already applied (the up-to-three re-applies above) even when the disk is low, because refusing that would halt it.
 - `storage.min_free_mb: 0` disables the guard.
+
+### Store diverged
+
+ThebeDB latches the store when a KV commit fails after its SQL commit (a full disk caused it on 2026-11-30). From then on every write returns `ErrDiverged`, and the store must be rebuilt.
+
+- **While running:** block apply, reconciliation and proposing refuse with the reason `the node's store diverged (KV log and SQL projection disagree) and must be rebuilt`, and block apply halts (recorded like any halt).
+- **At start:** ThebeDB refuses a store that recorded the divergence, or whose SQL projection is ahead of its KV log. jmdn then logs `FATAL thebedb: the node's store diverged and must be rebuilt` and exits with code 65.
+  - The systemd unit written by `Scripts/install_services.sh` has `RestartPreventExitStatus=65`, so systemd leaves the node stopped instead of restarting it every 10 s.
+  - A unit installed before that change restarts it in a loop; every attempt refuses again, so nothing is written either way.
+- **Do not roll back to an older binary.** A binary that predates this check opens the store and writes to it again. Rebuild the node (step 3 below).
 
 ## How to recover
 

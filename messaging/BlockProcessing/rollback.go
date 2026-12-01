@@ -211,6 +211,28 @@ func HaltApply(ctx context.Context, reason string) {
 	haltApply(ctx, reason)
 }
 
+// storeDiverged is the store's divergence check (DB_OPs.StoreDiverged); a seam
+// for tests.
+var storeDiverged = DB_OPs.StoreDiverged
+
+// HaltIfStoreDiverged halts block apply when the store has latched as
+// diverged (ThebeDB ErrDiverged: a KV commit failed after its SQL commit),
+// and returns the error to give the caller (nil when the store is fine). The
+// halt is recorded, so it survives a restart even if the store could still be
+// opened; the store itself must be rebuilt.
+func HaltIfStoreDiverged(ctx context.Context) error {
+	serr := storeDiverged()
+	if serr == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reason := fmt.Sprintf("the node's store diverged (KV log and SQL projection disagree) and must be rebuilt: %v", serr)
+	haltApply(ctx, reason)
+	return fmt.Errorf("%w: the node's store diverged (KV log and SQL projection disagree) and must be rebuilt: %w", ErrApplyHalted, serr)
+}
+
 // ApplyHaltStatus reports why block apply is halted on this node ("" when it is
 // not) and whether that halt is recorded, so that a restart keeps it. A halt
 // recorded before a restart is loaded on first use, and an unrecorded halt is

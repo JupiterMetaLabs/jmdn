@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	thebedb "github.com/JupiterMetaLabs/ThebeDB"
+
 	"gossipnode/DB_OPs"
 	"gossipnode/DB_OPs/store"
 	"gossipnode/config"
@@ -59,5 +61,27 @@ func TestStart_RefusesWhileDiskLow(t *testing.T) {
 	err := (&Consensus{}).Start(&config.ZKBlock{BlockNumber: 9})
 	if !errors.Is(err, diskguard.ErrLow) || calls != 1 {
 		t.Fatalf("want ErrLow from one guard call before any round starts, got %v (calls %d)", err, calls)
+	}
+}
+
+// A store latched as diverged halts block apply and Start refuses before any
+// round begins.
+func TestStart_RefusesWhileStoreDiverged(t *testing.T) {
+	DB_OPs.SetGlobalHandle(&haltRecordStore{})
+	t.Cleanup(func() { DB_OPs.SetGlobalHandle(nil) })
+	t.Cleanup(func() {
+		if _, err := BlockProcessing.ClearApplyHalt(); err != nil {
+			t.Errorf("clear the halt: %v", err)
+		}
+	})
+	DB_OPs.SetStoreDivergedCheck(func() error { return fmt.Errorf("%w: seq 41", thebedb.ErrDiverged) })
+	t.Cleanup(func() { DB_OPs.SetStoreDivergedCheck(nil) })
+	prev := startDiskCheck
+	startDiskCheck = func() error { t.Fatal("disk guard reached: the divergence refusal must come first"); return nil }
+	t.Cleanup(func() { startDiskCheck = prev })
+
+	err := (&Consensus{}).Start(&config.ZKBlock{BlockNumber: 9})
+	if !errors.Is(err, thebedb.ErrDiverged) || !errors.Is(err, BlockProcessing.ErrApplyHalted) {
+		t.Fatalf("want ErrApplyHalted wrapping thebedb.ErrDiverged before any round starts, got %v", err)
 	}
 }

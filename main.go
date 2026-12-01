@@ -90,6 +90,13 @@ import (
 	"go.uber.org/zap"
 )
 
+// exitStoreDiverged is the exit code for a store that thebedb.New refuses as
+// diverged (thebedb.ErrDiverged). The systemd unit lists it in
+// RestartPreventExitStatus (Scripts/install_services.sh): a restart cannot
+// fix the store, so systemd leaves the node stopped for a rebuild. 65 is
+// EX_DATAERR in sysexits.h.
+const exitStoreDiverged = 65
+
 var (
 	MainAM interfaces.AppGoroutineManagerInterface
 	MainLM interfaces.LocalGoroutineManagerInterface
@@ -1216,11 +1223,25 @@ func main() {
 		fmt.Fprintln(os.Stderr, "thebedb: sql engine OK")
 
 		db, err := thebedb.New(kvStore, sqlEngine, thebedb.WithProfileRegistry(reg))
+		if errors.Is(err, thebedb.ErrDiverged) {
+			// The store's KV log and SQL projection disagree (a KV commit
+			// failed after its SQL commit). Restarting cannot fix it: exit
+			// with exitStoreDiverged, which the systemd unit does not
+			// restart (RestartPreventExitStatus), and rebuild the store.
+			fmt.Fprintf(os.Stderr, "FATAL thebedb: the node's store diverged and must be rebuilt (see docs/block-apply-halt.md, \"Store diverged\"); not restarting: %v\n", err) //nolint:forbidigo // CLI output: fatal boot error printed before exit, like the other thebedb init failures; the logger may not be up yet.
+			if logger := mainLogger(); logger != nil {
+				logger.Error(context.Background(), "thebedb: the node's store diverged and must be rebuilt; refusing to start", err)
+			}
+			os.Exit(exitStoreDiverged)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FATAL thebedb: db init failed: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Fprintln(os.Stderr, "thebedb: db init OK")
+		// Block apply, reconciliation and proposing refuse once the store
+		// latches as diverged at runtime (BlockProcessing.HaltIfStoreDiverged).
+		DB_OPs.SetStoreDivergedCheck(db.Diverged)
 		// Closes Badger (KV) and the write pool (SQL), but only when no state
 		// write is in flight (DB_OPs.CloseThebeDBGated): it first takes the
 		// state-apply lock (live block apply, revoke+rollback, reconciliation)
