@@ -55,7 +55,9 @@ A disk that fills up makes writes fail part-way through a block (the 2026-11-30 
 - Watched: the volumes where block data is written: `thebe.kv_path`, `thebe.cdc.log_path` and `thebe.cdc.dlq_path` when CDC is enabled, and `storage.watch_paths`. Add the Postgres data directory to `storage.watch_paths` if it is on another volume. The checkpoint floor file is not watched (it is tiny, and its default `/opt/jmdn` may sit on a small root disk).
 - Log: `disk guard: refusing block apply until disk space is freed` (ERROR, repeated each minute while low), then `disk guard: free space recovered` (INFO). The boot log lists what is watched.
 - Alerts: "Disk Guard: block apply refused, disk space low", repeated every 15 minutes while low, and "Disk Guard: disk space recovered", where `alerts:` is configured.
-- On the sequencer, block production pauses: it withholds a block it did not apply, and consensus retries the height.
+- On the sequencer, block production pauses: it does not start a consensus round while the guard trips (`CONSENSUSERROR.DISKLOW`), so the committee never certifies a block it would withhold. If the disk fills during a round, the guard in the apply path withholds the block and consensus retries the height.
+- A duplicate of a block that is already applied is still answered "already applied"; the guard runs after that check.
+- A watched path whose free space cannot be read (statfs fails) is skipped and logged once (WARN); if no watched path can be read, the guard lets blocks through. That is a deliberate choice: a measuring fault should not stop the node.
 - The sequencer still completes a certified block it has already applied (the up-to-three re-applies above) even when the disk is low, because refusing that would halt it.
 - `storage.min_free_mb: 0` disables the guard.
 

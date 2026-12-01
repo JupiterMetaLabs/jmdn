@@ -436,16 +436,6 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 	} else if reason != "" {
 		return fmt.Errorf("apply block %d: %w (%s)", block.BlockNumber, ErrApplyHalted, reason)
 	}
-	// Disk guard (2026-11-30 incident): refuse the block before it touches
-	// state while a data volume is nearly full. Retryable: nothing is written,
-	// the node falls behind and applies the block once space is freed. The
-	// producer bypasses it only to complete a block it has already applied
-	// (applyProducedBlock), where refusing would halt it.
-	if logger_ctx == nil || !diskguard.Bypassed(logger_ctx) {
-		if derr := diskCheck(); derr != nil {
-			return fmt.Errorf("apply block %d: %w", block.BlockNumber, derr)
-		}
-	}
 	// Serialize concurrent applies of the SAME block so it is applied exactly
 	// once no matter how many copies arrive (multi-transport delivery, re-flood,
 	// or live delivery racing catch-up). Held across the already-processed check
@@ -496,6 +486,20 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		// anchor a chance to catch up if this duplicate is the contiguous next.
 		advanceAppliedAnchor(span_ctx, accountsClient, block.BlockNumber)
 		return nil
+	}
+
+	// Disk guard (2026-11-30 incident): refuse the block before it touches
+	// state while a data volume is nearly full. Retryable: nothing is written,
+	// the node falls behind and applies the block once space is freed. It runs
+	// after the already-processed check, so a duplicate of an applied block is
+	// still answered "already applied" (only reads happen before this point).
+	// The producer bypasses it only to complete a block it has already applied
+	// (applyProducedBlock), where refusing would halt it.
+	if logger_ctx == nil || !diskguard.Bypassed(logger_ctx) {
+		if derr := diskCheck(); derr != nil {
+			span.SetAttributes(attribute.String("status", "disk_low"))
+			return fmt.Errorf("apply block %d: %w", block.BlockNumber, derr)
+		}
 	}
 
 	// Per-call duplicate tracking. Blocks with different hashes apply
