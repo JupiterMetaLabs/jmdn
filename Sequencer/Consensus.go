@@ -1625,6 +1625,14 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		collectCtx, collectSpan := tracer.Start(processCtx, "Consensus.ProcessVoteCollection.collectVoteResults")
 		collectStartTime := time.Now().UTC()
 		blsResults := consensus.CollectVoteResultsFromBuddies(listenerNode)
+		// The committee's actual vote responses this round. At a locked height
+		// blsResults is replaced below by the COMMIT responses, which drop every
+		// member who voted no in (or never reached) the prepare round — so the
+		// reputation step must classify against THESE, not the commits, or an
+		// honest prepare-round dissenter is seen as Absent (a fault) instead of
+		// a dissenter (zero/positive delta). Identical to blsResults on the
+		// non-locked path, where no replacement happens. (#1)
+		reputationResponses := blsResults
 		// Committee locking rule: those were PREPAREs. Form the prepare
 		// certificate and collect COMMITs on it; the COMMITs are the block
 		// certificate from here on.
@@ -1682,8 +1690,12 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		// Absent; dissent against the outcome carries zero delta by design (see
 		// internal/reputation). Kill switch: JMDN_REPUTATION_OBSERVE=0.
 		if reputation.Enabled {
-			votes := make(map[string]bool, len(blsResults))
-			for _, r := range blsResults {
+			// Classify against the round's actual vote responses
+			// (reputationResponses), not the certificate responses: at a locked
+			// height the latter are the COMMITs, which omit honest no-voters and
+			// would misclassify them as Absent. (#1)
+			votes := make(map[string]bool, len(reputationResponses))
+			for _, r := range reputationResponses {
 				votes[r.PeerID] = r.Agree
 			}
 			var committee []string
@@ -2376,7 +2388,11 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 		span.SetAttributes(attribute.String("status", "no_results"))
 		logger().Warn(trace_ctx, "No BLS results collected, skipping block processing",
 			ion.String("function", "Consensus.VerifyConsensusWithBLS"))
-		consensus.setRejectSummary("no BLS votes collected from committee (buddies returned no signature)", "check buddy logs: request rejected / parse error / abstain / signing failure")
+		// Don't clobber a specific reason already recorded this round. At a
+		// locked height lockingCommitRound sets "no prepare certificate" (plus
+		// the verify error) and returns no commits, landing here; that reason
+		// must reach the orchestrator, not this generic one. (#2)
+		consensus.setRejectSummaryIfUnset("no BLS votes collected from committee (buddies returned no signature)", "check buddy logs: request rejected / parse error / abstain / signing failure")
 		return false
 	}
 

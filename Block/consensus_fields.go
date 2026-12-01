@@ -101,6 +101,14 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// proposal that can be certified is that block, so propose it instead of
 	// the submitted one and tell the orchestrator the submitted transactions
 	// did not land.
+	// supersededReport, when set, tells the orchestrator the submitted block was
+	// superseded by the locked one. It is sent only at the end of this function,
+	// once the locked block is fully assembled and about to be proposed — never
+	// here, before adoption, because a failure in a later assembly step (fee
+	// split, committee anchor, VDF) would otherwise report the submitted block
+	// superseded while the locked block is never proposed, and a retry of the
+	// same submitted block would report it twice. (#4)
+	var supersededReport func()
 	if messaging.LockingActive(block.BlockNumber) {
 		locked, err := lockedProposalFn(block.BlockNumber, block.PrevHash.Bytes())
 		if err != nil {
@@ -108,8 +116,11 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 		}
 		if locked != nil && !strings.EqualFold(locked.BlockHash.Hex(), block.BlockHash.Hex()) {
 			submitted := *block
-			lockedRejectionFn(&submitted, "superseded: the height is locked on another block, proposed again instead",
-				"locked on "+locked.BlockHash.Hex())
+			lockedHash := locked.BlockHash.Hex()
+			supersededReport = func() {
+				lockedRejectionFn(&submitted, "superseded: the height is locked on another block, proposed again instead",
+					"locked on "+lockedHash)
+			}
 			adoptLockedBlock(block, locked)
 		}
 	}
@@ -251,6 +262,11 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// fields tamper-evidence without mutating BlockHash. Deterministic: every node
 	// recomputes it from the received block (messaging.checkConsensusBinding).
 	block.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(block)
+	// The block is now fully assembled as the locked block and ready to propose;
+	// only now report the submitted block superseded. (#4)
+	if supersededReport != nil {
+		supersededReport()
+	}
 	return nil
 }
 

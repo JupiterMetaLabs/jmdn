@@ -29,6 +29,8 @@ import (
 
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
 	"gossipnode/DB_OPs"
+	"gossipnode/Sequencer/Alerts"
+	"gossipnode/Sequencer/helper"
 	"gossipnode/config"
 	PubSubMessages "gossipnode/config/PubSubMessages"
 	"gossipnode/internal/locking"
@@ -392,10 +394,24 @@ func (consensus *Consensus) lockingAdvance(ctx context.Context, block *config.ZK
 		return
 	}
 	if !messaging.DefaultProposerPeriods.AdvanceWithTimeoutCertificate(height, tc.Period+1) {
-		logger().Warn(ctx, "Locking: timeout certificate formed but the period did not move (cap or already ahead)",
+		// The height cannot advance past its cap: it can no longer commit and
+		// would stall silently. Match the non-locked rejected-block path and
+		// page an operator rather than only logging. (#3)
+		logger().Error(ctx, "Locking: timeout certificate formed but the period did not move (cap or already ahead); height can no longer commit",
+			fmt.Errorf("locked height %d stalled at period cap (tc_period %d)", height, tc.Period),
 			ion.Uint64("block_number", height),
 			ion.Uint64("tc_period", tc.Period),
+			ion.String("reason", reason),
 			ion.String("function", "Consensus.lockingAdvance"))
+		Alerts.NewAlertBuilder(ctx).
+			AlertName(helper.Alert_Consensus_LockedHeightStalled).
+			Status(Alerts.AlertStatusError).
+			Severity(Alerts.SeverityError).
+			Description("Locked height stalled — period cap reached, block can no longer commit").
+			Label("block_number", strconv.FormatUint(height, 10)).
+			Label("tc_period", strconv.FormatUint(tc.Period, 10)).
+			Label("reason", reason).
+			Send()
 		return
 	}
 	logger().Info(ctx, "Locking: timeout certificate formed; next proposal at the next period",

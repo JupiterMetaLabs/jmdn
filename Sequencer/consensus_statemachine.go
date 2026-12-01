@@ -69,6 +69,20 @@ func (c *Consensus) setRejectSummary(summary, detail string) {
 	c.rejectMu.Unlock()
 }
 
+// setRejectSummaryIfUnset records a reason only when none is already set for
+// this round, so a specific earlier reason (e.g. lockingCommitRound's "no
+// prepare certificate") survives a later, more generic one. takeRejectSummary
+// clears the summary at the end of every failed round, so this is empty at the
+// start of each round. (#2)
+func (c *Consensus) setRejectSummaryIfUnset(summary, detail string) {
+	c.rejectMu.Lock()
+	if c.lastRejectSummary == "" {
+		c.lastRejectSummary = summary
+		c.lastRejectDetail = detail
+	}
+	c.rejectMu.Unlock()
+}
+
 // takeRejectSummary returns and clears the last recorded reason + detail.
 func (c *Consensus) takeRejectSummary() (summary, detail string) {
 	c.rejectMu.Lock()
