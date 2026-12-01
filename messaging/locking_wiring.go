@@ -218,12 +218,16 @@ func ValidateLockingConfig() error {
 
 // VerifyLockedBody checks a block body fetched from a peer against the
 // prepare certificate pqc it must be the body of, before the sequencer
-// proposes it again. BlockHash covers only the transactions and the header
-// addresses and timestamp, so the body must also match the certificate's
-// ConsensusHash, which binds the parent, the period and the consensus fields:
-// at height, on parent prevHash (when given), at pqc's period, transactions
-// and header hashing to the block hash, and consensus fields hashing to
-// pqc.ConsensusHash.
+// proposes it again: at pqc's height, on parent prevHash, with
+// transactions and header hashing to pqc's block hash, and with consensus
+// fields that match its own consensus hash.
+//
+// The copy's period and consensus hash are NOT required to be pqc's: a member
+// keeps one copy per block hash, the latest proposal of it, so after the block
+// was proposed again at a later period every member returns that later copy.
+// Only the round fields differ between the two (Sequencer.ClearRoundFields
+// clears them before proposing again), and the caller keeps a body only when
+// f+1 members return the same content.
 func VerifyLockedBody(b *config.ZKBlock, prevHash []byte, pqc *locking.PQC) error {
 	if b == nil || pqc == nil {
 		return errors.New("locking: no block or no prepare certificate")
@@ -231,20 +235,19 @@ func VerifyLockedBody(b *config.ZKBlock, prevHash []byte, pqc *locking.PQC) erro
 	if b.BlockNumber != pqc.Height {
 		return fmt.Errorf("locking: fetched block is at height %d, want %d", b.BlockNumber, pqc.Height)
 	}
-	if b.Period != pqc.Period {
-		return fmt.Errorf("locking: fetched block is at period %d, the certificate at %d", b.Period, pqc.Period)
-	}
 	if !locking.SameBlockHash(b.BlockHash.Hex(), pqc.BlockHash) {
 		return fmt.Errorf("locking: fetched block is %s, want %s", b.BlockHash.Hex(), pqc.BlockHash)
 	}
-	if len(prevHash) > 0 && !bytes.Equal(b.PrevHash.Bytes(), prevHash) {
+	// The parent is checked here, not through the certificate's consensus
+	// hash (which the copy need not carry), so it is required.
+	if len(prevHash) == 0 {
+		return errors.New("locking: the height's parent hash is needed to check a fetched block")
+	}
+	if !bytes.Equal(b.PrevHash.Bytes(), prevHash) {
 		return fmt.Errorf("locking: fetched block's parent is %s, want %x", b.PrevHash.Hex(), prevHash)
 	}
 	if r := checkBodyBinding(b); r != nil {
 		return fmt.Errorf("locking: fetched block body does not match its hash: %s: %w", r.reason, r.err)
-	}
-	if !locking.SameBlockHash(b.ConsensusHashHex(), pqc.ConsensusHash) {
-		return fmt.Errorf("locking: fetched block's consensus hash is %s, the certificate's %s", b.ConsensusHashHex(), pqc.ConsensusHash)
 	}
 	if r := checkConsensusBinding(b); r != nil {
 		return fmt.Errorf("locking: fetched block's consensus fields do not match its consensus hash: %s: %w", r.reason, r.err)

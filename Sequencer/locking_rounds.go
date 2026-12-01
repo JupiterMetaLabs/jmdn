@@ -62,13 +62,55 @@ func init() {
 		}
 		flushSupersededThrough(height)
 		settleLockedReportsThrough(height)
-		if err := PruneLockingState(height); err != nil {
-			logger().Warn(context.Background(), "Locking: prune-on-commit hook could not drop a committed height's timeout certificates and locked bodies",
-				ion.String("error", err.Error()),
-				ion.Uint64("block_number", height),
-				ion.String("function", "Sequencer.pruneLockingOnCommit"))
-		}
+		pruneLockingThrough(height)
 	})
+}
+
+// pruneWindow bounds how far below a committed height the prune looks when it
+// does not know where it stopped (the first commit after start) or when the
+// tip jumped further than that: the sequencer keeps state only for heights it
+// proposed, which are at or just above its own committed tip.
+const pruneWindow = 256
+
+var (
+	pruneMu     sync.Mutex
+	prunedUpTo  uint64
+	prunedKnown bool
+)
+
+// pruneLockingThrough drops the locking state of every height from the last
+// one pruned up to height, so a commit that skips heights (startup tip
+// recovery, sync, a failover) leaves nothing behind. Best-effort: a failed
+// height is retried on the next commit.
+func pruneLockingThrough(height uint64) {
+	pruneMu.Lock()
+	defer pruneMu.Unlock()
+	from := uint64(0)
+	if height > pruneWindow {
+		from = height - pruneWindow
+	}
+	if prunedKnown && prunedUpTo+1 > from {
+		from = prunedUpTo + 1
+	}
+	if prunedKnown && height <= prunedUpTo {
+		return
+	}
+	failed := false
+	for h := from; h <= height; h++ {
+		if !messaging.LockingActive(h) {
+			continue
+		}
+		if err := PruneLockingState(h); err != nil {
+			failed = true
+			logger().Warn(context.Background(), "Locking: could not drop a committed height's timeout certificates and locked bodies",
+				ion.String("error", err.Error()),
+				ion.Uint64("block_number", h),
+				ion.String("function", "Sequencer.pruneLockingThrough"))
+		}
+	}
+	if !failed {
+		prunedUpTo, prunedKnown = height, true
+	}
 }
 
 func lockingTCKey(height, period uint64) string {
@@ -506,6 +548,114 @@ type pendingReport struct {
 	reason, detail string
 }
 
+// storedReport is a pendingReport as kept in the lock store, so a restart
+// before the height commits does not lose it. Only what the report needs is
+// kept: the block's number, hash and transactions.
+type storedReport struct {
+	BlockNumber  uint64               `json:"block_number"`
+	BlockHash    common.Hash          `json:"block_hash"`
+	Transactions []config.Transaction `json:"transactions"`
+	Reason       string               `json:"reason"`
+	Detail       string               `json:"detail"`
+}
+
+const (
+	reportKindSuperseded = "superseded"
+	reportKindLocked     = "locked"
+	reportIndexKey       = "lockrepidx"
+)
+
+func reportKey(kind string, height uint64) string {
+	return "lockrep:" + kind + ":" + strconv.FormatUint(height, 10)
+}
+
+var reportsLoaded bool
+
+// loadReportsLocked reads the reports kept before a restart into the maps,
+// once. Caller holds reportsMu.
+func loadReportsLocked() {
+	if reportsLoaded {
+		return
+	}
+	reportsLoaded = true
+	raw, err := lockingTCStore.Get(reportIndexKey)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var heights []uint64
+	if json.Unmarshal(raw, &heights) != nil {
+		return
+	}
+	for _, h := range heights {
+		for kind, m := range map[string]map[uint64][]pendingReport{reportKindSuperseded: supersededReports, reportKindLocked: lockedReports} {
+			raw, err := lockingTCStore.Get(reportKey(kind, h))
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			var stored []storedReport
+			if json.Unmarshal(raw, &stored) != nil {
+				continue
+			}
+			for _, r := range stored {
+				b := &config.ZKBlock{BlockNumber: r.BlockNumber, BlockHash: r.BlockHash, Transactions: r.Transactions}
+				addPending(m, pendingReport{block: b, reason: r.Reason, detail: r.Detail})
+			}
+		}
+	}
+}
+
+// persistReportsLocked writes the reports held at heights (both kinds) and
+// the index. Best-effort: a failed write leaves only the in-memory copy.
+// Caller holds reportsMu.
+func persistReportsLocked(heights ...uint64) {
+	for _, h := range heights {
+		for kind, m := range map[string]map[uint64][]pendingReport{reportKindSuperseded: supersededReports, reportKindLocked: lockedReports} {
+			var raw []byte
+			if rs := m[h]; len(rs) > 0 {
+				stored := make([]storedReport, 0, len(rs))
+				for _, r := range rs {
+					stored = append(stored, storedReport{BlockNumber: r.block.BlockNumber, BlockHash: r.block.BlockHash, Transactions: r.block.Transactions, Reason: r.reason, Detail: r.detail})
+				}
+				raw, _ = json.Marshal(stored)
+			}
+			if err := lockingTCStore.Put(reportKey(kind, h), raw); err != nil {
+				logger().Warn(context.Background(), "Locking: could not keep a pending not-landed report on disk",
+					ion.String("error", err.Error()), ion.Uint64("block_number", h),
+					ion.String("function", "Sequencer.persistReportsLocked"))
+			}
+		}
+	}
+	set := map[uint64]bool{}
+	for h := range supersededReports {
+		set[h] = true
+	}
+	for h := range lockedReports {
+		set[h] = true
+	}
+	idx := make([]uint64, 0, len(set))
+	for h := range set {
+		idx = append(idx, h)
+	}
+	var raw []byte
+	if len(idx) > 0 {
+		raw, _ = json.Marshal(idx)
+	}
+	_ = lockingTCStore.Put(reportIndexKey, raw)
+}
+
+// heightsOf lists the heights of rs.
+func heightsOf(rs []pendingReport) []uint64 {
+	seen := map[uint64]bool{}
+	var out []uint64
+	for _, r := range rs {
+		if !seen[r.block.BlockNumber] {
+			seen[r.block.BlockNumber] = true
+			out = append(out, r.block.BlockNumber)
+		}
+	}
+	return out
+}
+
 var (
 	reportsMu sync.Mutex
 	// supersededReports: submitted blocks replaced by the height's locked
@@ -553,7 +703,9 @@ func DeferSupersededReport(submitted *config.ZKBlock, lockedHash string) {
 	}
 	cp := *submitted
 	reportsMu.Lock()
+	loadReportsLocked()
 	addPending(supersededReports, pendingReport{block: &cp, reason: supersededReason, detail: "locked on " + lockedHash})
+	persistReportsLocked(cp.BlockNumber)
 	reportsMu.Unlock()
 }
 
@@ -561,8 +713,12 @@ func DeferSupersededReport(submitted *config.ZKBlock, lockedHash string) {
 // not landed.
 func flushSupersededReports(height uint64) {
 	reportsMu.Lock()
+	loadReportsLocked()
 	pending := supersededReports[height]
 	delete(supersededReports, height)
+	if len(pending) > 0 {
+		persistReportsLocked(height)
+	}
 	reportsMu.Unlock()
 	for _, p := range pending {
 		sendRejectionReport(p.block, p.reason, p.detail)
@@ -573,7 +729,11 @@ func flushSupersededReports(height uint64) {
 // height (a commit can skip heights this node recorded).
 func flushSupersededThrough(height uint64) {
 	reportsMu.Lock()
+	loadReportsLocked()
 	pending := takePendingThrough(supersededReports, height)
+	if len(pending) > 0 {
+		persistReportsLocked(heightsOf(pending)...)
+	}
 	reportsMu.Unlock()
 	for _, p := range pending {
 		sendRejectionReport(p.block, p.reason, p.detail)
@@ -588,7 +748,9 @@ func deferLockedReport(block *config.ZKBlock, reason, detail string) {
 	}
 	cp := *block
 	reportsMu.Lock()
+	loadReportsLocked()
 	addPending(lockedReports, pendingReport{block: &cp, reason: reason, detail: detail})
+	persistReportsLocked(cp.BlockNumber)
 	reportsMu.Unlock()
 }
 
@@ -611,7 +773,11 @@ var committedBlockHash = func(height uint64) (common.Hash, error) {
 // left marked included.
 func settleLockedReportsThrough(height uint64) {
 	reportsMu.Lock()
+	loadReportsLocked()
 	pending := takePendingThrough(lockedReports, height)
+	if len(pending) > 0 {
+		persistReportsLocked(heightsOf(pending)...)
+	}
 	reportsMu.Unlock()
 	for _, p := range pending {
 		got, err := committedBlockHash(p.block.BlockNumber)

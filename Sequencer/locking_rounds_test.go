@@ -13,6 +13,7 @@ import (
 	"time"
 
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
+	"gossipnode/Security"
 	"gossipnode/config"
 	"gossipnode/internal/locking"
 	"gossipnode/messaging"
@@ -429,5 +430,143 @@ func TestSupersededAndLockedReports(t *testing.T) {
 	settleLockedReportsThrough(h + 1)
 	if len(reported) != 1 {
 		t.Fatal("a settled report is not sent again")
+	}
+}
+
+// lkPeerIDs returns n real peer IDs (fetchLockedBody decodes each signer).
+func lkPeerIDs(t *testing.T, n int) []string {
+	t.Helper()
+	var ids []string
+	for i := 0; i < n; i++ {
+		k, _, err := crypto.GenerateEd25519Key(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := peer.IDFromPrivateKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id.String())
+	}
+	return ids
+}
+
+// The locked block was prepared at period 1, then proposed again at period 2,
+// which failed too. Members hold the period-2 copy (one copy per block hash).
+// A sequencer without the body must still get it, with the real body check.
+func TestLockedProposalFetchesLaterPeriodCopy(t *testing.T) {
+	setupSequencerLocking(t)
+	const h = 777501
+	t.Cleanup(func() { messaging.DefaultProposerPeriods.ForgetThrough(h) })
+	prevReq := lockingBodyRequest
+	t.Cleanup(func() { lockingBodyRequest = prevReq })
+
+	parent := common.HexToHash("0x77")
+	x1 := &config.ZKBlock{BlockNumber: h, Slot: h, Period: 1, PrevHash: parent, Transactions: []config.Transaction{}}
+	x1.BlockHash = Security.ExpectedBlockHash(x1, messaging.RecomputeBlockHashFromTxs(x1.Transactions))
+	x1.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(x1)
+	x2 := *x1
+	x2.Period = 2
+	x2.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(&x2)
+
+	ids := lkPeerIDs(t, 4)
+	committee := locking.Committee{Members: map[string][]byte{}}
+	for _, id := range ids {
+		committee.Members[id] = []byte(id)
+	}
+	base := lockingVerifierFor
+	lockingVerifierFor = func(p []byte) locking.Verifier {
+		v := base(p)
+		v.Committee = func(_, _ uint64) (locking.Committee, error) { return committee, nil }
+		return v
+	}
+	pqc := &locking.PQC{Height: h, Period: 1, BlockHash: x1.BlockHash.Hex(), ConsensusHash: x1.ConsensusHashHex()}
+	for _, s := range ids[:3] {
+		pqc.Votes = append(pqc.Votes, locking.Vote{Signer: s, Sig: lkSign(s, locking.PrepareMessage(lkChain, h, 1, pqc.BlockHash, pqc.ConsensusHash))})
+	}
+	for p := uint64(0); p <= 2; p++ {
+		var high *locking.PQC
+		if p >= 1 {
+			high = pqc
+		}
+		if err := saveLockingTC(lkTC(h, p, high, ids[0], ids[1], ids[2])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lockingBodyRequest = func(context.Context, peer.ID, uint64, string) (*config.ZKBlock, error) {
+		cp := x2
+		return &cp, nil
+	}
+	b, err := LockedProposal(h, parent.Bytes())
+	if err != nil || b == nil || b.BlockHash != x1.BlockHash {
+		t.Fatalf("the block's later-period copy must be accepted: %v %v", b, err)
+	}
+}
+
+// A commit that skips heights prunes them too.
+func TestPruneLockingThroughSkippedHeights(t *testing.T) {
+	setupSequencerLocking(t)
+	prevFrom := messaging.SetLockingFromHeightForTest(1)
+	t.Cleanup(func() { messaging.SetLockingFromHeightForTest(prevFrom) })
+	pruneMu.Lock()
+	prunedUpTo, prunedKnown = 0, false
+	pruneMu.Unlock()
+	const h = 777601
+	for _, hh := range []uint64{h, h + 3} {
+		if err := saveLockingTC(lkTC(hh, 0, nil, "m1", "m2", "m3")); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveLockedBlock(lkBlock(hh, 0, 0x7)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneLockingThrough(h - 1)
+	pruneLockingThrough(h + 5) // h..h+4 committed in one jump
+	for _, hh := range []uint64{h, h + 3} {
+		if tc, _ := loadLockingTC(hh, 0); tc != nil {
+			t.Fatalf("height %d: timeout certificate left after the jump", hh)
+		}
+		if b, _ := loadLockedBlock(hh, lkBlock(hh, 0, 0x7).BlockHash.Hex()); b != nil {
+			t.Fatalf("height %d: locked body left after the jump", hh)
+		}
+	}
+}
+
+// Held not-landed reports survive a restart before their height commits.
+func TestPendingReportsSurviveRestart(t *testing.T) {
+	setupSequencerLocking(t)
+	var reported []string
+	prev := sendRejectionReport
+	sendRejectionReport = func(b *config.ZKBlock, reason, _ string) { reported = append(reported, b.BlockHash.Hex()+"|"+reason) }
+	t.Cleanup(func() { sendRejectionReport = prev })
+	prevCommitted := committedBlockHash
+	committedBlockHash = func(uint64) (common.Hash, error) { return common.HexToHash("0xc0ffee"), nil }
+	t.Cleanup(func() { committedBlockHash = prevCommitted })
+	restart := func() {
+		reportsMu.Lock()
+		supersededReports = map[uint64][]pendingReport{}
+		lockedReports = map[uint64][]pendingReport{}
+		reportsLoaded = false
+		reportsMu.Unlock()
+	}
+	restart()
+	t.Cleanup(restart)
+
+	const h = 777701
+	sub, x := lkBlock(h, 0, 0x1), lkBlock(h, 0, 0x2)
+	DeferSupersededReport(sub, "0xlocked")
+	deferLockedReport(x, "quorum not reached", "")
+
+	restart() // the process restarts before h commits
+	flushSupersededThrough(h)
+	settleLockedReportsThrough(h)
+	if len(reported) != 2 {
+		t.Fatalf("both held reports must be sent after a restart, got %v", reported)
+	}
+	restart()
+	flushSupersededThrough(h)
+	settleLockedReportsThrough(h)
+	if len(reported) != 2 {
+		t.Fatalf("a sent report must not come back after another restart, got %v", reported)
 	}
 }

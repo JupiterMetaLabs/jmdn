@@ -211,16 +211,27 @@ func TestVerifyLockedBody(t *testing.T) {
 		}
 	}
 	bad("another height", func(c *config.ZKBlock) { c.BlockNumber = 501 }, parent.Bytes())
-	bad("another period", func(c *config.ZKBlock) { c.Period = 0 }, parent.Bytes())
+	// The copy a member holds may be the block's later proposal: same content,
+	// another period and consensus hash. It is accepted (the caller requires
+	// f+1 identical contents).
+	later := *b
+	later.Period = 2
+	later.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(&later)
+	if err := VerifyLockedBody(&later, parent.Bytes(), pqc); err != nil {
+		t.Fatalf("the block's later proposal must be accepted: %v", err)
+	}
+	if err := VerifyLockedBody(b, nil, pqc); err == nil {
+		t.Fatal("without the parent hash nothing can be checked")
+	}
 	bad("another parent", func(c *config.ZKBlock) {
 		c.PrevHash = common.HexToHash("0x78")
 	}, parent.Bytes())
 	// A different parent with a consensus hash recomputed to match is still
-	// refused: the certificate's consensus hash binds the parent.
+	// refused: the parent is compared directly.
 	bad("another parent, consensus hash recomputed", func(c *config.ZKBlock) {
 		c.PrevHash = common.HexToHash("0x78")
 		c.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(c)
-	}, nil)
+	}, parent.Bytes())
 	bad("transactions that do not hash to the block hash", func(c *config.ZKBlock) {
 		c.Transactions = []config.Transaction{{Nonce: 7}}
 	}, parent.Bytes())

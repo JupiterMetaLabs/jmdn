@@ -240,3 +240,32 @@ func TestForgetThrough_DropsRecordsFromBeforeRestart(t *testing.T) {
 		t.Fatalf("records from before the restart must be dropped, left %d", len(st.m))
 	}
 }
+
+// A member locked at a later period refuses to time out of an earlier one
+// (its report would be above the period and never count), records nothing,
+// and still times out of the period of its lock.
+func TestTimeout_LockedAbovePeriod(t *testing.T) {
+	cs := map[uint64]Committee{0: seats("m1", "m2", "m3", "m4"), 1: seats("m1", "m2", "m3", "m4"), 2: seats("m1", "m2", "m3", "m4")}
+	v := verifierFor(cs)
+	l := NewLedger()
+	q2 := makePQC(5, 2, "A", "m1", "m2", "m3")
+	if r := l.Commit(5, 2, q2); r != None {
+		t.Fatalf("commit: %v", r)
+	}
+	if rep, r := l.Timeout(5, 0, nil, nil); r != LockedAbove || rep != nil {
+		t.Fatalf("timeout of a period below the lock must be refused, got %v %+v", r, rep)
+	}
+	// Nothing was recorded for period 0.
+	if _, out := l.heights[5].TimedOut[pkey(0)]; out {
+		t.Fatal("a refused timeout must not be recorded")
+	}
+	// At the lock's own period the report is valid.
+	tc1 := makeTC(5, 1, makeTimeout("m1", 5, 1, nil), makeTimeout("m2", 5, 1, nil), makeTimeout("m3", 5, 1, nil))
+	rep, r := l.Timeout(5, 2, tc1, nil)
+	if r != None || rep == nil || rep.Period != 2 {
+		t.Fatalf("timeout at the lock's period: %v %+v", r, rep)
+	}
+	if err := v.VerifyTimeout(5, 2, makeTimeout("m4", 5, 2, rep)); err != nil {
+		t.Fatalf("the report must count toward TC(2): %v", err)
+	}
+}

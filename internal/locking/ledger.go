@@ -43,6 +43,7 @@ const (
 	Unjustified                // p > 0 without a timeout certificate for p-1, or the value rule fails
 	Committed                  // the height is at or below this node's committed tip
 	Unavailable                // the durable store could not be read or written: fail closed
+	LockedAbove                // locked at a later period than the one asked to time out of
 )
 
 func (r Refusal) String() string {
@@ -59,6 +60,8 @@ func (r Refusal) String() string {
 		return "height_committed"
 	case Unavailable:
 		return "ledger_unavailable"
+	case LockedAbove:
+		return "locked_above_period"
 	default:
 		return "none"
 	}
@@ -349,6 +352,14 @@ func (l *Ledger) Timeout(h, p uint64, tc *TC, tcHigh *PQC) (*PQC, Refusal) {
 	}
 	if p > 0 && !l.withoutTimeoutChain && (tc == nil || tc.Height != h || tc.Period != p-1) {
 		return nil, Unjustified
+	}
+	if rec.Lock != nil && rec.Lock.Period > p {
+		// A timeout of p must report a certificate at or below p, and this
+		// member's highest is above it, so any timeout it signed would never
+		// count. Refuse without recording, so a later request for a period
+		// at or above the lock is still answered. Refusing to sign is always
+		// safe.
+		return nil, LockedAbove
 	}
 	var report *PQC
 	if rec.Lock != nil {
