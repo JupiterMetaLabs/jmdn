@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -1101,10 +1100,7 @@ func main() {
 	// own shutdown (inside shutdown.Shutdown) waits on every goroutine it
 	// tracks, so a GRO-tracked handler would make the shutdown wait on itself.
 	go func() {
-		sig := <-sigCh
-		// A signal while a shutdown is already running (started by the CLI's
-		// stopService) exits at once, as a second signal does on this path.
-		shutdown.ExitIfAlreadyStopping(sig)
+		<-sigCh
 		// Mark the shutdown as started before anything is cancelled, so main
 		// sees it when the CLI returns (see the end of main).
 		shutdown.Begin()
@@ -1268,21 +1264,21 @@ func main() {
 		// of theirs that is already running when Close runs can panic (exit 2,
 		// last log lines possibly lost); no committed data is lost, since
 		// SyncWrites is on and Badger recovers on the next start.
-		// The outbox store (created below) closes AFTER ThebeDB, and only if
-		// ThebeDB closed: a write that fails during the close is enqueued
-		// there for retry on the next start, so the outbox must still be
-		// open then. If ThebeDB is left open, so is the outbox.
-		var outboxCloser io.Closer
+		// After ThebeDB's close, the outbox store (created below) gets its WAL
+		// checkpointed but stays OPEN: a gateway write that fails after the
+		// close (from a writer the gate does not cover) is still enqueued
+		// there, durably, and retried on the next start. Closing it would turn
+		// that failure into a silent loss. The process exit releases the file.
+		var outboxCheckpoint func(context.Context) error
 		shutdown.Register("thebedb", 10*time.Second, func() error {
-			if err := DB_OPs.CloseThebeDBGated(db, 3*time.Second); err != nil {
-				return err
+			closeErr := DB_OPs.CloseThebeDBGated(db, 3*time.Second)
+			if outboxCheckpoint != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				// Best effort: SQLite replays an unmerged WAL on the next open.
+				_ = outboxCheckpoint(ctx)
+				cancel()
 			}
-			if outboxCloser != nil {
-				if err := outboxCloser.Close(); err != nil {
-					return fmt.Errorf("thebedb closed; outbox store close: %w", err)
-				}
-			}
-			return nil
+			return closeErr
 		})
 
 		// Capture the canonical KV handle for the chain-head checkpoint boot gate
@@ -1410,8 +1406,10 @@ func main() {
 			fmt.Fprintf(os.Stderr, "FATAL thebedb: outbox store init failed: %v\n", err)
 			os.Exit(1)
 		}
-		if c, ok := outbox.(io.Closer); ok {
-			outboxCloser = c // closed by the thebedb closer, after ThebeDB
+		if c, ok := outbox.(interface {
+			Checkpoint(context.Context) error
+		}); ok {
+			outboxCheckpoint = c.Checkpoint // run by the thebedb closer, after ThebeDB
 		}
 		gw := thebegateway.NewThebeGateway(builder.New(db), db.KV, nil, outbox)
 
