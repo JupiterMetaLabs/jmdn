@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -793,19 +794,45 @@ func (s *ServiceImpl) Call(ctx context.Context, msg Types.CallMsg, block *big.In
 		return nil, fmt.Errorf("SmartContract client not initialized")
 	}
 
+	if msg.To == "" {
+		return nil, fmt.Errorf("eth_call without a 'to' address (contract creation) is not supported")
+	}
 	caller := common.FromHex(msg.From)
 	contractAddr := common.FromHex(msg.To)
 
-	resp, err := s.scClient.CallContract(ctx, caller, contractAddr, msg.Data)
+	// Simulate with the call's value and gas, as go-ethereum does: a payable
+	// function previewed with value 0 fails its msg.value check. Nothing is
+	// committed (the SmartContract service discards the StateDB).
+	resp, err := s.scClient.ExecuteContract(ctx, caller, contractAddr, msg.Data, callOptions(msg, callGasLimit(msg.Gas)))
 	if err != nil {
 		return nil, fmt.Errorf("smart contract call failed: %v", err)
 	}
+	return callResult(resp.GetResult())
+}
 
-	if resp.Error != "" {
-		return nil, fmt.Errorf("smart contract execution error: %s", resp.Error)
+// callOptions are the execution options for simulating msg with gas: its
+// value travels with it.
+func callOptions(msg Types.CallMsg, gas uint64) *client.ExecuteOptions {
+	opts := &client.ExecuteOptions{GasLimit: gas}
+	if msg.Value != nil && msg.Value.Sign() > 0 {
+		opts.Value = msg.Value.Bytes()
 	}
+	return opts
+}
 
-	return common.FromHex(resp.ReturnData), nil
+// callGasDefault is the gas eth_call runs with when the call names none.
+const callGasDefault = uint64(10_000_000)
+
+// callGasLimit is the gas for an eth_call: the call's own, capped at the
+// per-transaction maximum, or callGasDefault.
+func callGasLimit(gas *big.Int) uint64 {
+	if gas == nil || gas.Sign() <= 0 {
+		return callGasDefault
+	}
+	if !gas.IsUint64() || gas.Uint64() > config.MaxTxGasLimit {
+		return config.MaxTxGasLimit
+	}
+	return gas.Uint64()
 }
 
 // EstimateGas UNITS!! implements the Service interface - estimates gas needed for a transaction
@@ -871,8 +898,24 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 	if resp.Error != "" {
 		// EVM reverted during estimation — surface it (standard eth_estimateGas
 		// behaviour) so MetaMask shows the failure instead of sending a tx that
-		// reverts on-chain and burns the fee.
-		return 0, fmt.Errorf("gas estimation reverted: %s", resp.Error)
+		// reverts on-chain and burns the fee. A revert is answered with its
+		// reason and data; the estimate response carries only a message, so
+		// the call is simulated once more to read the revert data.
+		if isRevertMessage(resp.Error) {
+			if isCreate {
+				return 0, &RevertError{}
+			}
+			if sim, serr := s.scClient.ExecuteContract(opCtx, caller, contractAddr, msg.Data, callOptions(msg, callGasDefault)); serr == nil {
+				if _, cerr := callResult(sim.GetResult()); cerr != nil {
+					var rerr *RevertError
+					if errors.As(cerr, &rerr) {
+						return 0, rerr
+					}
+				}
+			}
+			return 0, &RevertError{}
+		}
+		return 0, fmt.Errorf("gas estimation failed: %s", resp.Error)
 	}
 
 	// Total = intrinsic + executor estimate (execution gas + the router's 20%),
@@ -1077,7 +1120,9 @@ func (s *ServiceImpl) GetStorageAt(ctx context.Context, address string, slot str
 	}
 	resp, err := s.scClient.GetStorage(ctx, common.HexToAddress(address).Bytes(), common.HexToHash(slot).Bytes())
 	if err != nil {
-		return "0x0000000000000000000000000000000000000000000000000000000000000000", nil
+		// An unreadable slot is an error, not zero: a zero would be
+		// indistinguishable from a slot that is really unset.
+		return "", fmt.Errorf("get storage: %w", err)
 	}
 	return resp.Value, nil
 }

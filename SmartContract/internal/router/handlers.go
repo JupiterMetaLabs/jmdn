@@ -231,7 +231,7 @@ func (r *Router) ExecuteContract(ctx context.Context, req *proto.ExecuteContract
 	// Per-request StateDB — prevents concurrent calls from corrupting shared in-memory state.
 	// All instances share the same underlying state backend, so committed writes
 	// from one call are visible to subsequent calls.
-	stateDB, err := contractDB.InitializeStateDB()
+	stateDB, err := r.readState()
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize state: %w", err)
 	}
@@ -264,10 +264,18 @@ func (r *Router) ExecuteContract(ctx context.Context, req *proto.ExecuteContract
 	// Execute contract
 	result, err := r.executor.ExecuteContract(stateDB, caller, contractAddr, input, value, gasLimit)
 	if err != nil {
-		return &proto.ExecutionResult{
+		out := &proto.ExecutionResult{
 			Error:   err.Error(),
 			Success: false,
-		}, nil
+		}
+		// On a revert the return data is the revert payload (Error(string),
+		// Panic(uint256) or a custom error); eth_call returns it to the
+		// caller.
+		if result != nil {
+			out.ReturnData = hexutil.Encode(result.ReturnData)
+			out.GasUsed = result.GasUsed
+		}
+		return out, nil
 	}
 
 	// Deliberately no CommitToDB: the per-request StateDB is discarded.
@@ -338,8 +346,13 @@ func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (s
 	logger().Info(ctx, "🔍 [ABI FLOW] GetContractCode called",
 		ion.String("address", addr.Hex()))
 
-	// Get contract code from state
-	code := r.stateDB.GetCode(addr)
+	// Get contract code from the current committed state (a fresh StateDB:
+	// see readState for why not r.stateDB).
+	st, err := r.readState()
+	if err != nil {
+		return "", "", nil, fmt.Errorf("failed to initialize state: %w", err)
+	}
+	code := st.GetCode(addr)
 	logger().Info(ctx, "🔍 [ABI FLOW] Checked StateDB for Code",
 		ion.String("address", addr.Hex()),
 		ion.Int("code_len", len(code)))
@@ -349,7 +362,6 @@ func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (s
 
 	// Retrieve Metadata from Registry (Layer 2)
 	var metadata *types.ContractMetadata
-	var err error
 
 	if r.contract_registry != nil {
 		logger().Info(ctx, "📖 [ABI FLOW] Fetching from registry",
@@ -401,7 +413,12 @@ func (r *Router) GetStorage(ctx context.Context, contractAddress string, storage
 	}
 	key := common.BytesToHash(keyBytes)
 
-	value := r.stateDB.GetState(addr, key)
+	// A fresh StateDB per read: see readState for why not r.stateDB.
+	st, err := r.readState()
+	if err != nil {
+		return "", fmt.Errorf("failed to initialize state: %w", err)
+	}
+	value := st.GetState(addr, key)
 	return hexutil.Encode(value.Bytes()), nil
 }
 

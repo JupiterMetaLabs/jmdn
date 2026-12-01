@@ -18,6 +18,21 @@ type Router struct {
 	dbConn            *config.PooledConnection
 	chainClient       pb.ChainClient
 	chainID           int
+	// newState builds a fresh StateDB over the shared state backend for one
+	// read. nil: contractDB.InitializeStateDB. A seam for tests.
+	newState func() (contractDB.StateDB, error)
+}
+
+// readState returns a StateDB for a single read at the current committed
+// state. Reads never go through r.stateDB: a ContractDB caches every slot and
+// code it has read (originStorage) and nothing invalidates that cache when a
+// block commits, so a long-lived one keeps answering with the value it first
+// saw.
+func (r *Router) readState() (contractDB.StateDB, error) {
+	if r.newState != nil {
+		return r.newState()
+	}
+	return contractDB.InitializeStateDB()
 }
 
 // NewRouter creates a new Smart Contract Router
