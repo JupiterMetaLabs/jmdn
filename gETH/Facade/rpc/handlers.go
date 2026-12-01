@@ -166,10 +166,21 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 			return resp, nil
 		}
 		addr, _ := req.Params[0].(string)
-		block, _ := req.Params[1].(string)
-		if err := refuseFinalityTag(req.Method, block); err != nil {
-			resp, _ := invalidParams(req, err.Error())
+		block, perr := blockParamString(req.Params[1])
+		if perr != nil {
+			resp, _ := invalidParams(req, perr.Error())
 			return resp, nil
+		}
+		// Past heights are answered from history, so the finality tags mean
+		// what they promise: the finalized height, as in eth_getBalance.
+		switch strings.ToLower(strings.TrimSpace(block)) {
+		case "safe", "finalized":
+			fin, ferr := handler.service.FinalizedBlockNumber(ctx)
+			if ferr != nil {
+				resp, _ := finish(req, nil, ferr)
+				return resp, ferr
+			}
+			block = "0x" + fin.Text(16)
 		}
 		count, err := handler.service.GetTransactionCount(ctx, addr, block)
 		if err != nil {
@@ -630,6 +641,14 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 			resp, _ := invalidParams(req, ferr.Error())
 			return resp, nil
 		}
+		if bad, herr := requireHeadBlock(ctx, handler.service, blockTag); herr != nil {
+			if bad {
+				resp, _ := invalidParams(req, herr.Error())
+				return resp, nil
+			}
+			resp, _ := finish(req, nil, herr)
+			return resp, herr
+		}
 		num, err := parseBlockTag(ctx, handler.service, blockTag)
 		if err != nil {
 			resp, _ := finish(req, nil, err)
@@ -662,6 +681,14 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 		if ferr := refuseFinalityTag(req.Method, blockNum); ferr != nil {
 			resp, _ := invalidParams(req, ferr.Error())
 			return resp, nil
+		}
+		if bad, herr := requireHeadBlock(ctx, handler.service, blockNum); herr != nil {
+			if bad {
+				resp, _ := invalidParams(req, herr.Error())
+				return resp, nil
+			}
+			resp, _ := finish(req, nil, herr)
+			return resp, herr
 		}
 		result, err := handler.service.GetStorageAt(ctx, address, slot, blockNum)
 		resp, _ := finish(req, result, err)
@@ -1357,11 +1384,69 @@ func parseHeightParam(v any) (uint64, error) {
 	}
 }
 
+// blockParamString reads a block parameter: a tag or hex number string, or an
+// EIP-1898 object carrying "blockNumber". JSON null counts as omitted. A
+// "blockHash" object or any other type is refused: it used to be read as
+// "latest" without a word.
+func blockParamString(v any) (string, error) {
+	switch x := v.(type) {
+	case nil:
+		return "", nil
+	case string:
+		return x, nil
+	case map[string]any:
+		if _, ok := x["blockHash"]; ok {
+			return "", errors.New("block parameter by hash (EIP-1898 blockHash) is not supported; pass a block number or tag")
+		}
+		if bn, ok := x["blockNumber"].(string); ok {
+			return bn, nil
+		}
+		return "", errors.New(`block parameter object needs a "blockNumber" string`)
+	default:
+		return "", errors.New(`block parameter must be a tag, a hex block number or {"blockNumber": "0x..."}`)
+	}
+}
+
+// requireHeadBlock accepts a block parameter that names the head ("latest",
+// "pending", empty, or the tip's number) for methods that answer from head
+// state only (eth_getCode, eth_getStorageAt). Any other height is an error,
+// never head state presented as history (2026-11-30 RPC review, D9): a past
+// block is "not available", one above the tip is "not found", as in
+// eth_getBalance. invalidParam is true when the parameter does not parse.
+// Finality tags are refused before this by refuseFinalityTag.
+func requireHeadBlock(ctx context.Context, be Service.Service, tag string) (invalidParam bool, err error) {
+	t := strings.ToLower(strings.TrimSpace(tag))
+	switch t {
+	case "", "latest", "pending":
+		return false, nil
+	case "earliest":
+		t = "0x0"
+	}
+	if !strings.HasPrefix(t, "0x") {
+		return true, fmt.Errorf("invalid block number %q", tag)
+	}
+	n, perr := parseBlockTag(ctx, be, t)
+	if perr != nil {
+		return true, fmt.Errorf("invalid block number %q", tag)
+	}
+	tip, terr := be.BlockNumber(ctx)
+	if terr != nil {
+		return false, fmt.Errorf("block %s: read tip: %w", n, terr)
+	}
+	switch n.Cmp(tip) {
+	case 1:
+		return false, fmt.Errorf("block %s not found (tip %s)", n, tip)
+	case -1:
+		return false, fmt.Errorf("state at block %s is not available: this node serves the latest block only (tip %s)", n, tip)
+	}
+	return false, nil
+}
+
 // refuseFinalityTag rejects the "finalized" and "safe" tags for methods that
 // serve the latest state whatever block is asked for (eth_call, eth_getCode,
-// eth_getTransactionCount, eth_getStorageAt). Those tags promise a certified
-// block (docs/finality.md); answering them with head state would claim that
-// promise for data that does not keep it.
+// eth_getStorageAt). Those tags promise a certified block (docs/finality.md);
+// answering them with head state would claim that promise for data that does
+// not keep it. (eth_getTransactionCount answers them from history.)
 func refuseFinalityTag(method, tag string) error {
 	switch strings.ToLower(strings.TrimSpace(tag)) {
 	case "safe", "finalized":
