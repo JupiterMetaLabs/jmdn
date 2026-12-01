@@ -392,6 +392,7 @@ func DefaultConfig() NodeConfig {
 			Profile:         StorageProfileFull,
 			LightKeepBlocks: 10000,
 			PruneInterval:   10 * time.Minute,
+			MinFreeMB:       2048,
 		},
 	}
 }
