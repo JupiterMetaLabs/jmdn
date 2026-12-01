@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 	"unicode/utf8"
+
+	"gossipnode/DB_OPs/thebegateway"
 )
 
 // applyHaltKey records why block apply is halted on this node (see
@@ -215,6 +217,38 @@ func RecordApplyHalt(reason string) error {
 	}
 	if kvErr != nil && fileErr != nil {
 		return fmt.Errorf("record apply halt: kv: %w; file: %w", kvErr, fileErr)
+	}
+	return nil
+}
+
+// RecordApplyHaltAtBoot records a block-apply halt before the store's handle
+// exists: main calls it when thebedb.New refuses the store as diverged, so a
+// binary that predates that check (a rollback target) still finds a halt and
+// applies nothing. It writes the sync KV record straight to the KV store (the
+// key PutSyncKV uses) and the halt file at haltFile, which it may create (boot
+// only). An existing record in either place is kept, not overwritten. It
+// succeeds when either record holds a halt afterwards.
+func RecordApplyHaltAtBoot(store thebegateway.ThebeKVStore, haltFile, reason string) error {
+	var kvErr, fileErr error
+	if store == nil {
+		kvErr = errors.New("no KV store")
+	} else if raw, err := store.Get(thebegateway.SyncKVKey(applyHaltKey)); err == nil && len(raw) > 0 {
+		kvErr = nil // already recorded
+	} else {
+		kvErr = store.PutDerived(thebegateway.SyncKVKey(applyHaltKey), []byte(reason))
+	}
+	SetApplyHaltFile(haltFile)
+	if haltFile == "" {
+		fileErr = errors.New("no apply-halt file configured")
+	} else if fileErr = PrepareApplyHaltFile(); fileErr == nil {
+		if prev, rerr := readHaltFile(haltFile); rerr != nil {
+			fileErr = rerr
+		} else if prev == "" {
+			fileErr = writeHaltFile(haltFile, reason, false)
+		}
+	}
+	if kvErr != nil && fileErr != nil {
+		return fmt.Errorf("record apply halt at boot: kv: %w; file: %w", kvErr, fileErr)
 	}
 	return nil
 }

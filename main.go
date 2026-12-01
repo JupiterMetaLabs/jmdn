@@ -1232,6 +1232,16 @@ func main() {
 			if logger := mainLogger(); logger != nil {
 				logger.Error(context.Background(), "thebedb: the node's store diverged and must be rebuilt; refusing to start", err)
 			}
+			// Record the block-apply halt before exiting: a binary that
+			// predates this check (a deploy rollback target) honours a
+			// recorded halt and applies nothing on the diverged store.
+			haltFile := cfg.Storage.HaltFile
+			if haltFile == "" {
+				haltFile = DB_OPs.DefaultApplyHaltFile(cfg.Thebe.KVPath)
+			}
+			if herr := DB_OPs.RecordApplyHaltAtBoot(kvStore, haltFile, "the node's store diverged (KV log and SQL projection disagree) and must be rebuilt: "+err.Error()); herr != nil {
+				fmt.Fprintf(os.Stderr, "FATAL thebedb: the block-apply halt could not be recorded either (do not start an older binary on this store): %v\n", herr) //nolint:forbidigo // CLI output before exit, as above.
+			}
 			os.Exit(exitStoreDiverged)
 		}
 		if err != nil {

@@ -326,11 +326,16 @@ func (g *thebeGateway) ClearTxProcessing(_ context.Context, txHash string) error
 	return nil
 }
 
+// SyncKVKey is the Badger key a sync-state key is stored under (PutSyncKV,
+// GetSyncKV). Exported for writers that run before the gateway exists
+// (DB_OPs.RecordApplyHaltAtBoot).
+func SyncKVKey(key string) []byte { return []byte("sync-state:" + key) }
+
 // PutSyncKV writes a sync-state key (marker / anchor / tip) with overwrite
 // semantics into BadgerDB. The "sync-state:" prefix keeps these outside the
 // contract and tx-processing namespaces.
 func (g *thebeGateway) PutSyncKV(key string, value []byte) error {
-	if err := g.kv.PutDerived([]byte("sync-state:"+key), value); err != nil {
+	if err := g.kv.PutDerived(SyncKVKey(key), value); err != nil {
 		return fmt.Errorf("PutSyncKV(%s): %w", key, err)
 	}
 	return nil
@@ -338,7 +343,7 @@ func (g *thebeGateway) PutSyncKV(key string, value []byte) error {
 
 // GetSyncKV reads a sync-state key. Absent keys return (nil, nil).
 func (g *thebeGateway) GetSyncKV(key string) ([]byte, error) {
-	v, err := g.kv.Get([]byte("sync-state:" + key))
+	v, err := g.kv.Get(SyncKVKey(key))
 	if err != nil {
 		// Typed sentinel, not a substring match: STO-11 made this read
 		// liveness-critical (a marker read error now aborts block apply), so
