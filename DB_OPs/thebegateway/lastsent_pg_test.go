@@ -8,6 +8,7 @@ package thebegateway_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -66,6 +67,10 @@ func TestGetLastSentTxNonce(t *testing.T) {
 		if err != nil || b != c.wantBlock || n != c.wantNonce || found != c.wantFound {
 			t.Errorf("at %d: got (%d, %d, %v, %v), want (%d, %d, %v)", c.at, b, n, found, err, c.wantBlock, c.wantNonce, c.wantFound)
 		}
+	}
+	// The "any height" bound GetTxNonceAtBlock uses (BIGINT max) is accepted.
+	if b, _, found, err := r.GetLastSentTxNonce(ctx, sender, math.MaxInt64); err != nil || !found || b != 15 {
+		t.Fatalf("at MaxInt64: got block %d found=%v err=%v, want 15", b, found, err)
 	}
 	if _, _, found, err := r.GetLastSentTxNonce(ctx, "0x7777777777777777777777777777777777777777", 99); err != nil || found {
 		t.Fatalf("no txs: found=%v err=%v", found, err)
