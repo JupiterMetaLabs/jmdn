@@ -214,6 +214,15 @@ type StorageSettings struct {
 	LightKeepBlocks uint64 `mapstructure:"light_keep_blocks" yaml:"light_keep_blocks"`
 	// PruneInterval: how often a light node checks for log to prune.
 	PruneInterval time.Duration `mapstructure:"prune_interval" yaml:"prune_interval"`
+	// MinFreeMB: block apply is refused (retryable; nothing written) while any
+	// watched volume has less free space than this, in MiB. 0 disables the
+	// guard. Watched: thebe.kv_path, thebe.cdc.log_path and dlq_path when CDC
+	// is enabled, and WatchPaths. See pkg/diskguard.
+	MinFreeMB uint64 `mapstructure:"min_free_mb" yaml:"min_free_mb"`
+	// WatchPaths: further paths whose volumes the disk guard checks, such as
+	// the Postgres data directory when it is on another volume (jmdn cannot
+	// discover it from its database role).
+	WatchPaths []string `mapstructure:"watch_paths" yaml:"watch_paths"`
 }
 
 // Storage profiles.

@@ -14,6 +14,7 @@ import (
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/execbridge"
+	"gossipnode/pkg/diskguard"
 
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/common"
@@ -404,6 +405,9 @@ func ProcessBlockTransactionsAndStore(logger_ctx context.Context, block *config.
 	return processBlockTransactions(logger_ctx, block, accountsClient, store)
 }
 
+// diskCheck is the disk guard; a seam for tests.
+var diskCheck = diskguard.Check
+
 func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock, accountsClient *config.PooledConnection, store func() error) error {
 	// Hold the block-apply gate for the whole apply (transactions, rollback,
 	// post-apply checks, apply-halt record), so shutdown never closes ThebeDB
@@ -431,6 +435,16 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		return fmt.Errorf("apply block %d: %w (fail closed)", block.BlockNumber, herr)
 	} else if reason != "" {
 		return fmt.Errorf("apply block %d: %w (%s)", block.BlockNumber, ErrApplyHalted, reason)
+	}
+	// Disk guard (2026-11-30 incident): refuse the block before it touches
+	// state while a data volume is nearly full. Retryable: nothing is written,
+	// the node falls behind and applies the block once space is freed. The
+	// producer bypasses it only to complete a block it has already applied
+	// (applyProducedBlock), where refusing would halt it.
+	if logger_ctx == nil || !diskguard.Bypassed(logger_ctx) {
+		if derr := diskCheck(); derr != nil {
+			return fmt.Errorf("apply block %d: %w", block.BlockNumber, derr)
+		}
 	}
 	// Serialize concurrent applies of the SAME block so it is applied exactly
 	// once no matter how many copies arrive (multi-transport delivery, re-flood,

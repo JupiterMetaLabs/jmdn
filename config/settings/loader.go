@@ -423,6 +423,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("storage.profile", d.Storage.Profile)
 	v.SetDefault("storage.light_keep_blocks", d.Storage.LightKeepBlocks)
 	v.SetDefault("storage.prune_interval", d.Storage.PruneInterval)
+	v.SetDefault("storage.min_free_mb", d.Storage.MinFreeMB)
+	v.SetDefault("storage.watch_paths", d.Storage.WatchPaths)
 }
 
 // mergeStructs merges src into dest generically.

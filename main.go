@@ -74,6 +74,7 @@ import (
 	"gossipnode/messaging/directMSG"
 	"gossipnode/metrics"
 	"gossipnode/node"
+	"gossipnode/pkg/diskguard"
 	"gossipnode/profiler"
 	"gossipnode/seednode"
 	seedcommittee "gossipnode/seednode/committee"
@@ -1268,6 +1269,12 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, "thebedb: CDC pipeline running")
+		}
+
+		// Disk guard (pkg/diskguard): say what is watched, so an operator whose
+		// Postgres data lives on another volume sees it is not covered.
+		if logger := mainLogger(); logger != nil {
+			logger.Info(context.Background(), "disk guard: "+diskguard.Describe(cfg))
 		}
 
 		// Report the CDC slot when it is inactive, lagging or invalidated, any

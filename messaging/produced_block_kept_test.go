@@ -10,6 +10,7 @@ import (
 
 	"gossipnode/config"
 	"gossipnode/messaging/BlockProcessing"
+	"gossipnode/pkg/diskguard"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -109,5 +110,23 @@ func TestApplyProducedBlock_OtherErrorsUnchanged(t *testing.T) {
 	h2 := installProducedBlockHarness(t, nil)
 	if err := applyProducedBlock(context.Background(), producedBlock()); err != nil || h2.calls != 1 {
 		t.Fatalf("success path: err=%v calls=%d", err, h2.calls)
+	}
+}
+
+// Completing a block the producer has already applied bypasses the disk
+// guard (refusing it would end in a halt); the first attempt does not.
+func TestApplyProducedBlock_RetriesBypassDiskGuard(t *testing.T) {
+	h := installProducedBlockHarness(t, keptErr(), nil)
+	var bypassed []bool
+	inner := applyAndStoreBlock
+	applyAndStoreBlock = func(ctx context.Context, b *config.ZKBlock) error {
+		bypassed = append(bypassed, diskguard.Bypassed(ctx))
+		return inner(ctx, b)
+	}
+	if err := applyProducedBlock(context.Background(), producedBlock()); err != nil {
+		t.Fatalf("applyProducedBlock: %v", err)
+	}
+	if h.calls != 2 || len(bypassed) != 2 || bypassed[0] || !bypassed[1] {
+		t.Fatalf("calls %d, bypassed %v; want first attempt guarded, retry bypassed", h.calls, bypassed)
 	}
 }

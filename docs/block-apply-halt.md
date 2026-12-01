@@ -47,6 +47,18 @@ A node still on the old value fails a block that contains such a transaction. If
 
 Other failures after a successful contract transaction can still halt a node: a stale nonce, a fee the sender cannot pay, or a storage error. Those need their own investigation.
 
+### A full disk
+
+A disk that fills up makes writes fail part-way through a block (the 2026-11-30 mainnet incident). The disk guard refuses to start a block while any watched volume has less than `storage.min_free_mb` free (default 2048 MiB):
+
+- Nothing is written. The node falls behind and catches up once space is freed; it does not halt.
+- Watched: the volumes where block data is written: `thebe.kv_path`, `thebe.cdc.log_path` and `thebe.cdc.dlq_path` when CDC is enabled, and `storage.watch_paths`. Add the Postgres data directory to `storage.watch_paths` if it is on another volume. The checkpoint floor file is not watched (it is tiny, and its default `/opt/jmdn` may sit on a small root disk).
+- Log: `disk guard: refusing block apply until disk space is freed` (ERROR, repeated each minute while low), then `disk guard: free space recovered` (INFO). The boot log lists what is watched.
+- Alerts: "Disk Guard: block apply refused, disk space low", repeated every 15 minutes while low, and "Disk Guard: disk space recovered", where `alerts:` is configured.
+- On the sequencer, block production pauses: it withholds a block it did not apply, and consensus retries the height.
+- The sequencer still completes a certified block it has already applied (the up-to-three re-applies above) even when the disk is low, because refusing that would halt it.
+- `storage.min_free_mb: 0` disables the guard.
+
 ## How to recover
 
 1. **Leave the halt in place.** Do not clear it to get the node going again: its state is wrong until it is rebuilt.
