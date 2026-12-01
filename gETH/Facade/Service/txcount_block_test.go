@@ -37,7 +37,7 @@ func TestGetTransactionCount_BlockParameter(t *testing.T) {
 		{"latest", 7, ^uint64(0)},
 		{"pending", 7, ^uint64(0)},
 		{"", 7, ^uint64(0)},
-		{"0xa", 7, ^uint64(0)}, // the tip
+		{"0xa", 110, 10}, // the tip: history too, never a later block's nonce
 		{"0x8", 108, 8},
 		{"0x08", 108, 8}, // leading zero, as parseBlockTag accepts
 		{"earliest", 100, 0},

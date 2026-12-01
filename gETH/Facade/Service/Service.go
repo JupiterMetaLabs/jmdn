@@ -179,15 +179,17 @@ var (
 // GetTransactionCount implements eth_getTransactionCount. block is the raw
 // block parameter: "latest", "pending" or empty answer the current nonce;
 // "earliest" or a hex number answers the nonce as of that block, the same
-// contract as eth_getBalance: a block above the tip is an error, the tip is
-// the current nonce, and a past block is read from history
-// (DB_OPs.GetTxNonceAtBlock). The handler refuses "safe"/"finalized".
+// contract as eth_getBalance: a block above the tip is an error, and any
+// other height is read from history (DB_OPs.GetTxNonceAtBlock). The handler
+// resolves "safe"/"finalized" to the finalized height before calling this.
 //
 // It used to ignore block and return the current nonce for every height, so
 // a caller asking about a past block got a wrong answer that looked right
 // (2026-11-30 incident review: the same nonce for "latest" and block 23783).
 //
-// "pending" still answers the committed nonce; the mempool is not consulted.
+// "pending" answers the committed nonce; the mempool is not consulted. A
+// wallet sending several txs before the first is included must track its own
+// nonces (or wait), as with any node that does not serve a pending view.
 func (s *ServiceImpl) GetTransactionCount(ctx context.Context, addr string, block string) (*big.Int, error) {
 	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -211,14 +213,13 @@ func (s *ServiceImpl) GetTransactionCount(ctx context.Context, addr string, bloc
 		if tipErr != nil {
 			return nil, fmt.Errorf("transaction count at block %d: read tip: %w", requested, tipErr)
 		}
-		switch {
-		case requested > tip:
+		if requested > tip {
 			return nil, fmt.Errorf("block %d not found (tip %d)", requested, tip)
-		case requested == tip:
-			nonce, err = currentTxNonceFn(convertedAddr)
-		default:
-			nonce, err = txNonceAtBlockFn(convertedAddr, requested)
 		}
+		// Every concrete height, the tip's included, is answered by history:
+		// it decides "sent after N" from the tx index, so a block landing
+		// after the tip read cannot turn the answer for N into N+1's nonce.
+		nonce, err = txNonceAtBlockFn(convertedAddr, requested)
 	}
 	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetTransactionCount failed: %v", err), "GetTransactionCount", -1); logErr != nil {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -20,11 +21,15 @@ import (
 type sentTx struct{ block, nonce uint64 }
 
 // nonceHandle: tip 20. sent holds each sender's outgoing txs, ascending.
+// onAccountRead, when set, runs after each account read (to simulate a block
+// landing between the account read and the index probe).
 type nonceHandle struct {
 	store.ThebeHandle
-	txNonce map[common.Address]uint64
-	sent    map[common.Address][]sentTx
-	probes  int
+	txNonce       map[common.Address]uint64
+	sent          map[common.Address][]sentTx
+	probes        int
+	accountReads  int
+	onAccountRead func(h *nonceHandle)
 }
 
 func (h *nonceHandle) GetLatestBlockNumber(context.Context) (uint64, error) { return 20, nil }
@@ -32,6 +37,10 @@ func (h *nonceHandle) GetLatestBlockNumber(context.Context) (uint64, error) { re
 func (h *nonceHandle) GetAccount(_ context.Context, address string) (*store.Account, error) {
 	a := common.HexToAddress(address)
 	n, ok := h.txNonce[a]
+	h.accountReads++
+	if h.onAccountRead != nil {
+		defer h.onAccountRead(h)
+	}
 	if !ok {
 		// The SQL-backed store's missing-row shape (IsNotFound matches it).
 		return nil, fmt.Errorf("get account %s: %w", address, sql.ErrNoRows)
@@ -41,6 +50,9 @@ func (h *nonceHandle) GetAccount(_ context.Context, address string) (*store.Acco
 
 func (h *nonceHandle) GetLastSentTxNonce(_ context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
 	h.probes++
+	if atOrBelow > math.MaxInt64 {
+		return 0, 0, false, fmt.Errorf("height %d overflows BIGINT (lib/pq rejects it)", atOrBelow)
+	}
 	if address != common.HexToAddress(address).Hex() {
 		return 0, 0, false, fmt.Errorf("from_addr is stored checksummed; got %s", address)
 	}
@@ -124,15 +136,15 @@ func TestHistoricalNonce_FutureNonceGap(t *testing.T) {
 	}
 }
 
-// A projection that disagrees with the applied nonce refuses history; the
-// tip still answers from applied state.
+// A projection that disagrees with the applied nonce refuses history at
+// every concrete height ("latest" is answered from applied state by the
+// service, without this function).
 func TestHistoricalNonce_ProjectionMismatchRefuses(t *testing.T) {
 	setupNonce(t)
-	if _, err := DB_OPs.GetTxNonceAtBlock(nonceLost, 10); err == nil || !strings.Contains(err.Error(), "nonce history unavailable") {
-		t.Fatalf("want a nonce-history-unavailable error, got %v", err)
-	}
-	if got := nonceAt(t, nonceLost, 20); got != 5 {
-		t.Fatalf("at tip: got %d, want the applied 5", got)
+	for _, n := range []uint64{10, 20} {
+		if _, err := DB_OPs.GetTxNonceAtBlock(nonceLost, n); err == nil || !strings.Contains(err.Error(), "nonce history unavailable") {
+			t.Fatalf("block %d: want a nonce-history-unavailable error, got %v", n, err)
+		}
 	}
 }
 
@@ -140,5 +152,47 @@ func TestHistoricalNonce_UnknownAccountIsZero(t *testing.T) {
 	setupNonce(t)
 	if got := nonceAt(t, common.HexToAddress("0x9999999999999999999999999999999999999999"), 7); got != 0 {
 		t.Fatalf("unknown account: got %d, want 0", got)
+	}
+}
+
+// A block landing between the account read and the index probe (the tx row
+// is visible, the account read was older) is retried, not refused.
+func TestHistoricalNonce_BlockLandingMidReadIsRetried(t *testing.T) {
+	h := setupNonce(t)
+	h.onAccountRead = func(h *nonceHandle) {
+		if h.accountReads == 1 { // after the first read, block 21 lands
+			h.sent[nonceSender] = append(h.sent[nonceSender], sentTx{21, 3})
+			h.txNonce[nonceSender] = 4
+		}
+	}
+	if got := nonceAt(t, nonceSender, 10); got != 2 {
+		t.Fatalf("at block 10: got %d, want 2", got)
+	}
+	if h.accountReads != 2 {
+		t.Fatalf("account reads = %d, want 2 (one retry)", h.accountReads)
+	}
+}
+
+// A tx above the last tip read does not shift the answer for a past block:
+// no tip snapshot is used ("sent after N" comes from the index).
+func TestHistoricalNonce_TxAboveTipStillExact(t *testing.T) {
+	h := setupNonce(t)
+	h.sent[nonceSender] = append(h.sent[nonceSender], sentTx{21, 3}) // tip reports 20
+	h.txNonce[nonceSender] = 4
+	for _, c := range []struct{ block, want uint64 }{{15, 3}, {20, 3}, {21, 4}} {
+		if got := nonceAt(t, nonceSender, c.block); got != c.want {
+			t.Errorf("at block %d: got %d, want %d", c.block, got, c.want)
+		}
+	}
+}
+
+// A persistent mismatch is refused after exactly one retry.
+func TestHistoricalNonce_PersistentMismatchRetriedOnce(t *testing.T) {
+	h := setupNonce(t)
+	if _, err := DB_OPs.GetTxNonceAtBlock(nonceLost, 10); err == nil {
+		t.Fatal("want an error")
+	}
+	if h.accountReads != 2 || h.probes != 2 {
+		t.Fatalf("account reads %d, probes %d; want 2 and 2", h.accountReads, h.probes)
 	}
 }
