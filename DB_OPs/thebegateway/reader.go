@@ -132,16 +132,17 @@ const (
           AND block_number >= $2 AND block_number <= $3
         ORDER BY block_number ASC, tx_index ASC`
 
-	// sqlGetLastSentTxNonce: the sender's most recent outgoing tx at or below a
-	// height. One index probe on idx_txn_from_block_desc
-	// (from_addr, block_number DESC, tx_index DESC). nonce is NUMERIC(78,0):
-	// read as text and parsed, so a value above BIGINT cannot fail the cast.
-	sqlGetLastSentTxNonce = `
-        SELECT block_number, nonce::text
+	// sqlGetSentTxNonceHighWater: over the sender's outgoing txs at or below a
+	// height, the newest block and the HIGHEST nonce. Highest, not the newest
+	// row's: the chain has committed a sender's lower (even repeated) nonces
+	// after higher ones (mainnet blocks 2195-2202), and the applied TxNonce is
+	// monotonic (merge_account), so it tracks max(nonce)+1. Index range scan
+	// on idx_txn_from_block_desc. nonce is NUMERIC(78,0): read as text and
+	// parsed, so a value above BIGINT cannot fail a cast. No rows → NULLs.
+	sqlGetSentTxNonceHighWater = `
+        SELECT max(block_number), max(nonce)::text
         FROM transactions
-        WHERE from_addr = $1 AND block_number <= $2
-        ORDER BY block_number DESC, tx_index DESC
-        LIMIT 1`
+        WHERE from_addr = $1 AND block_number <= $2`
 
 	sqlGetBlocksByRewardAddr = `
         SELECT block_number, block_hash, parent_hash, timestamp, txs_root, state_root,
@@ -542,26 +543,29 @@ func (r *thebeReader) GetTransactionsByAddressInRange(ctx context.Context, addre
 	return results, nil
 }
 
-// GetLastSentTxNonce returns the block number and nonce of address's most
-// recent outgoing transaction with block_number <= atOrBelow. found is false
-// (and err nil) when address sent nothing up to that height.
-func (r *thebeReader) GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+// GetSentTxNonceHighWater returns, over address's outgoing transactions with
+// block_number <= atOrBelow, the newest block number and the highest nonce.
+// found is false (and err nil) when address sent nothing up to that height.
+func (r *thebeReader) GetSentTxNonceHighWater(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
 	var (
-		block    uint64
-		nonceTxt string
+		block    sql.NullInt64
+		nonceTxt sql.NullString
 	)
-	err := r.db.QueryRowContext(ctx, sqlGetLastSentTxNonce, address, atOrBelow).Scan(&block, &nonceTxt)
-	if err == sql.ErrNoRows {
+	err := r.db.QueryRowContext(ctx, sqlGetSentTxNonceHighWater, address, atOrBelow).Scan(&block, &nonceTxt)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("GetSentTxNonceHighWater: query: %w", err)
+	}
+	if !block.Valid || !nonceTxt.Valid {
 		return 0, 0, false, nil
 	}
-	if err != nil {
-		return 0, 0, false, fmt.Errorf("GetLastSentTxNonce: query: %w", err)
+	if block.Int64 < 0 {
+		return 0, 0, false, fmt.Errorf("GetSentTxNonceHighWater: negative block %d", block.Int64)
 	}
-	nonce, err := strconv.ParseUint(nonceTxt, 10, 64)
+	nonce, err := strconv.ParseUint(nonceTxt.String, 10, 64)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("GetLastSentTxNonce: nonce %q at block %d: %w", nonceTxt, block, err)
+		return 0, 0, false, fmt.Errorf("GetSentTxNonceHighWater: nonce %q: %w", nonceTxt.String, err)
 	}
-	return block, nonce, true, nil
+	return uint64(block.Int64), nonce, true, nil
 }
 
 // GetL1FinalityForBlock returns the most recent L1 finality record covering

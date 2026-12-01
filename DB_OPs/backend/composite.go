@@ -213,9 +213,9 @@ func (h *compositeHandle) GetTransactionsByAddressInRange(ctx context.Context, a
 	return h.txs.GetTransactionsByAddressInRange(ctx, address, fromBlock, toBlock)
 }
 
-// GetLastSentTxNonce delegates to the cache-decorated TxStore.
-func (h *compositeHandle) GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
-	return h.txs.GetLastSentTxNonce(ctx, address, atOrBelow)
+// GetSentTxNonceHighWater delegates to the cache-decorated TxStore.
+func (h *compositeHandle) GetSentTxNonceHighWater(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+	return h.txs.GetSentTxNonceHighWater(ctx, address, atOrBelow)
 }
 
 // SetTransactionStatus delegates to the cache-decorated TxStore.

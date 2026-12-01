@@ -87,10 +87,10 @@ type ThebeReader interface {
 	GetBlocksByRewardAddress(ctx context.Context, address string, fromBlock, toBlock uint64) ([]*BlockRecord, error)
 	GetBlocksByFeeRecipient(ctx context.Context, address string, fromBlock, toBlock uint64) ([]*BlockRecord, error)
 	GetTransactionsByAddressInRange(ctx context.Context, address string, fromBlock, toBlock uint64) ([]*TransactionRecord, error)
-	// GetLastSentTxNonce returns the block and nonce of address's most recent
-	// outgoing transaction at or below atOrBelow; found is false when it sent
-	// none by then.
-	GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (blockNumber, nonce uint64, found bool, err error)
+	// GetSentTxNonceHighWater returns, over address's outgoing transactions at
+	// or below atOrBelow, the newest block and the highest nonce; found is
+	// false when it sent none by then.
+	GetSentTxNonceHighWater(ctx context.Context, address string, atOrBelow uint64) (lastBlock, maxNonce uint64, found bool, err error)
 	GetZKProof(ctx context.Context, blockNumber uint64) (*ZKProofRecord, error)
 	GetSnapshot(ctx context.Context, blockNumber uint64) (*SnapshotRecord, error)
 

@@ -1,7 +1,7 @@
 //go:build pgtest
 
 //	JMDN_TEST_PG_DSN="host=127.0.0.1 user=postgres sslmode=disable" \
-//	  go test -tags pgtest ./DB_OPs/thebegateway/ -run TestGetLastSentTxNonce -v
+//	  go test -tags pgtest ./DB_OPs/thebegateway/ -run TestGetSentTxNonceHighWater -v
 
 package thebegateway_test
 
@@ -15,14 +15,15 @@ import (
 	"gossipnode/DB_OPs/thebegateway"
 )
 
-// GetLastSentTxNonce returns the sender's newest outgoing tx at or below a
-// height (block order, then tx index), ignores txs it only received, reads a
-// nonce above BIGINT range without a cast failure, and uses the
-// (from_addr, block_number DESC, tx_index DESC) index.
-func TestGetLastSentTxNonce(t *testing.T) {
+// GetSentTxNonceHighWater returns, over the sender's outgoing txs at or below
+// a height, the newest block and the highest nonce (not the newest row's, see
+// the mixed sender); ignores txs it only received; reads a nonce above BIGINT
+// without a cast failure; and is served by a sender index.
+func TestGetSentTxNonceHighWater(t *testing.T) {
 	db := freshDB(t)
 	const (
 		sender = "0x5555555555555555555555555555555555555555"
+		mixed  = "0x451e9eF6bfe7d2F9ea045f9F6c21222768989E0E"
 		other  = "0x6666666666666666666666666666666666666666"
 	)
 	h := func(n int) string { return fmt.Sprintf("0x%064x", n) }
@@ -47,6 +48,11 @@ func TestGetLastSentTxNonce(t *testing.T) {
 	tx(3, 9, 1, sender, other, "2")                     // later in the same block
 	tx(4, 15, 0, other, sender, "40")                   // received, not sent
 	tx(5, 15, 1, sender, other, "18446744073709551615") // max uint64, above BIGINT
+	// Mainnet shape: a higher nonce first, then the same nonce again, then a
+	// lower one. The high-water mark is the maximum, not the newest row.
+	tx(6, 5, 1, mixed, other, "897")
+	tx(7, 9, 2, mixed, other, "897")
+	tx(8, 15, 2, mixed, other, "122")
 
 	r := thebegateway.NewThebeReader(db, nil, nil)
 	ctx := context.Background()
@@ -63,16 +69,22 @@ func TestGetLastSentTxNonce(t *testing.T) {
 		{15, 15, 18446744073709551615, true},
 		{99, 15, 18446744073709551615, true},
 	} {
-		b, n, found, err := r.GetLastSentTxNonce(ctx, sender, c.at)
+		b, n, found, err := r.GetSentTxNonceHighWater(ctx, sender, c.at)
 		if err != nil || b != c.wantBlock || n != c.wantNonce || found != c.wantFound {
 			t.Errorf("at %d: got (%d, %d, %v, %v), want (%d, %d, %v)", c.at, b, n, found, err, c.wantBlock, c.wantNonce, c.wantFound)
 		}
 	}
 	// The "any height" bound GetTxNonceAtBlock uses (BIGINT max) is accepted.
-	if b, _, found, err := r.GetLastSentTxNonce(ctx, sender, math.MaxInt64); err != nil || !found || b != 15 {
+	if b, _, found, err := r.GetSentTxNonceHighWater(ctx, sender, math.MaxInt64); err != nil || !found || b != 15 {
 		t.Fatalf("at MaxInt64: got block %d found=%v err=%v, want 15", b, found, err)
 	}
-	if _, _, found, err := r.GetLastSentTxNonce(ctx, "0x7777777777777777777777777777777777777777", 99); err != nil || found {
+	for _, c := range []struct{ at, wantBlock, wantNonce uint64 }{{5, 5, 897}, {9, 9, 897}, {15, 15, 897}} {
+		b, n, found, err := r.GetSentTxNonceHighWater(ctx, mixed, c.at)
+		if err != nil || !found || b != c.wantBlock || n != c.wantNonce {
+			t.Errorf("mixed at %d: got (%d, %d, %v, %v), want (%d, %d)", c.at, b, n, found, err, c.wantBlock, c.wantNonce)
+		}
+	}
+	if _, _, found, err := r.GetSentTxNonceHighWater(ctx, "0x7777777777777777777777777777777777777777", 99); err != nil || found {
 		t.Fatalf("no txs: found=%v err=%v", found, err)
 	}
 
@@ -86,8 +98,8 @@ func TestGetLastSentTxNonce(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `SET enable_seqscan = off`); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := conn.QueryContext(ctx, `EXPLAIN SELECT block_number, nonce::text FROM transactions
-		WHERE from_addr = $1 AND block_number <= $2 ORDER BY block_number DESC, tx_index DESC LIMIT 1`, sender, 99)
+	rows, err := conn.QueryContext(ctx, `EXPLAIN SELECT max(block_number), max(nonce)::text FROM transactions
+		WHERE from_addr = $1 AND block_number <= $2`, sender, 99)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +110,8 @@ func TestGetLastSentTxNonce(t *testing.T) {
 		_ = rows.Scan(&line)
 		plan.WriteString(line + "\n")
 	}
-	if !strings.Contains(plan.String(), "idx_txn_from_block_desc") {
-		t.Fatalf("expected idx_txn_from_block_desc in plan:\n%s", plan.String())
+	// Either sender index serves it (idx_txn_from_block_desc or idx_txn_from_addr).
+	if !strings.Contains(plan.String(), "idx_txn_from_") {
+		t.Fatalf("expected a sender index (idx_txn_from_*) in plan:\n%s", plan.String())
 	}
 }

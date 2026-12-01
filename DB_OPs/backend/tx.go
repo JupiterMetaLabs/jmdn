@@ -69,12 +69,13 @@ func (b *thebeBackend) GetTransactionsByAddressInRange(ctx context.Context, addr
 	return recs, nil
 }
 
-// GetLastSentTxNonce returns address's most recent outgoing tx (block, nonce)
-// at or below atOrBelow; found is false when it sent none by then.
-func (b *thebeBackend) GetLastSentTxNonce(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
-	block, nonce, found, err := b.r.GetLastSentTxNonce(ctx, address, atOrBelow)
+// GetSentTxNonceHighWater returns, over address's outgoing txs at or below
+// atOrBelow, the newest block and the highest nonce; found is false when it
+// sent none by then.
+func (b *thebeBackend) GetSentTxNonceHighWater(ctx context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+	block, nonce, found, err := b.r.GetSentTxNonceHighWater(ctx, address, atOrBelow)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("backend.GetLastSentTxNonce(%s, %d): %w", address, atOrBelow, err)
+		return 0, 0, false, fmt.Errorf("backend.GetSentTxNonceHighWater(%s, %d): %w", address, atOrBelow, err)
 	}
 	return block, nonce, found, nil
 }

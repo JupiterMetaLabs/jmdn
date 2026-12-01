@@ -48,7 +48,7 @@ func (h *nonceHandle) GetAccount(_ context.Context, address string) (*store.Acco
 	return &store.Account{Address: a, Balance: "0", TxNonce: n}, nil
 }
 
-func (h *nonceHandle) GetLastSentTxNonce(_ context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
+func (h *nonceHandle) GetSentTxNonceHighWater(_ context.Context, address string, atOrBelow uint64) (uint64, uint64, bool, error) {
 	h.probes++
 	if atOrBelow > math.MaxInt64 {
 		return 0, 0, false, fmt.Errorf("height %d overflows BIGINT (lib/pq rejects it)", atOrBelow)
@@ -56,13 +56,22 @@ func (h *nonceHandle) GetLastSentTxNonce(_ context.Context, address string, atOr
 	if address != common.HexToAddress(address).Hex() {
 		return 0, 0, false, fmt.Errorf("from_addr is stored checksummed; got %s", address)
 	}
-	txs := h.sent[common.HexToAddress(address)]
-	for i := len(txs) - 1; i >= 0; i-- {
-		if txs[i].block <= atOrBelow {
-			return txs[i].block, txs[i].nonce, true, nil
+	// Same contract as the SQL: newest block and highest nonce at or below.
+	var lastBlock, maxNonce uint64
+	found := false
+	for _, tx := range h.sent[common.HexToAddress(address)] {
+		if tx.block > atOrBelow {
+			continue
 		}
+		if !found || tx.block > lastBlock {
+			lastBlock = tx.block
+		}
+		if !found || tx.nonce > maxNonce {
+			maxNonce = tx.nonce
+		}
+		found = true
 	}
-	return 0, 0, false, nil
+	return lastBlock, maxNonce, found, nil
 }
 
 var (
@@ -194,5 +203,29 @@ func TestHistoricalNonce_PersistentMismatchRetriedOnce(t *testing.T) {
 	}
 	if h.accountReads != 2 || h.probes != 2 {
 		t.Fatalf("account reads %d, probes %d; want 2 and 2", h.accountReads, h.probes)
+	}
+}
+
+// Mainnet shape (europe-southwest1, 2026-12-01): lower and repeated nonces
+// committed after higher ones. Applied TxNonce is the running max + 1, and so
+// is history; the newest row's nonce would be wrong.
+func TestHistoricalNonce_OutOfOrderNoncesFollowTheMaximum(t *testing.T) {
+	h := setupNonce(t)
+	a := common.HexToAddress("0x451e9eF6bfe7d2F9ea045f9F6c21222768989E0E")
+	b := common.HexToAddress("0x22D03419bB173CF8A1fDBbC887d27f13B492C98A")
+	h.txNonce[a], h.txNonce[b] = 898, 385
+	h.sent[a] = []sentTx{{2195, 897}, {2196, 897}, {2202, 122}}
+	h.sent[b] = []sentTx{{2200, 384}, {2202, 380}}
+	for _, c := range []struct {
+		who         common.Address
+		block, want uint64
+	}{
+		{a, 2194, 0}, {a, 2195, 898}, {a, 2201, 898}, {a, 2202, 898}, {a, 20, 0},
+		{b, 2199, 0}, {b, 2200, 385}, {b, 2202, 385},
+	} {
+		got, err := DB_OPs.GetTxNonceAtBlock(c.who, c.block)
+		if err != nil || got != c.want {
+			t.Errorf("%s at %d: got %d, %v; want %d", c.who.Hex()[:8], c.block, got, err, c.want)
+		}
 	}
 }
