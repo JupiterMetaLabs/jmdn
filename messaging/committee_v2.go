@@ -1059,7 +1059,9 @@ func TallyAgainst(
 		// decides whether an EMPTY bound key is tolerated, and the legacy
 		// source supplies empty keys - so requiring the binding is safe exactly
 		// when the authenticated snapshot is pinned.
-		RequireKeyBinding: EnforceCommitteeRegistry && seedAuthorityPinned(),
+		// At a locked height a seat always needs its bound key: the rule
+		// counts signers of the seated committee and nothing else.
+		RequireKeyBinding: (EnforceCommitteeRegistry && seedAuthorityPinned()) || LockingActive(height),
 	})
 	if err != nil {
 		return out, err

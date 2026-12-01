@@ -15,9 +15,11 @@ package Block
 
 import (
 	"fmt"
+	"strings"
 
 	"gossipnode/Security"
 	"gossipnode/Sequencer"
+	"gossipnode/Sequencer/RejectionReport"
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/messaging"
@@ -92,6 +94,24 @@ import (
 func attachAVCConsensusFields(block *config.ZKBlock) error {
 	if messaging.EnforceSlotRecoveryGate && !messaging.SlotStoreReady() {
 		return fmt.Errorf("attachAVCConsensusFields: SlotStore not recovered — refusing to propose block %d until this node's slot/epoch clock is confirmed consistent with its committed history", block.BlockNumber)
+	}
+	// Committee locking rule: if the height is locked on a block, the only
+	// proposal that can be certified is that block, so propose it instead of
+	// the submitted one and tell the orchestrator the submitted transactions
+	// did not land.
+	if messaging.LockingActive(block.BlockNumber) {
+		locked, err := lockedProposalFn(block.BlockNumber, block.PrevHash.Bytes())
+		if err != nil {
+			return fmt.Errorf("attachAVCConsensusFields: %w", err)
+		}
+		if locked != nil && !strings.EqualFold(locked.BlockHash.Hex(), block.BlockHash.Hex()) {
+			submitted := *block
+			lockedRejectionFn(&submitted, "superseded: the height is locked on another block, proposed again instead",
+				"locked on "+locked.BlockHash.Hex())
+			*block = *locked
+			block.CommitteeCertificate = ""
+			block.StateFingerprint = ""
+		}
 	}
 	block.Slot = messaging.LiveSlotFor(block.BlockNumber)
 	// R3: the proposer's own retry counter; it moves up after each failed
@@ -233,3 +253,10 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	block.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(block)
 	return nil
 }
+
+// lockedProposalFn and lockedRejectionFn are Sequencer.LockedProposal and
+// RejectionReport.Send; seams for tests.
+var (
+	lockedProposalFn  = Sequencer.LockedProposal
+	lockedRejectionFn = RejectionReport.Send
+)

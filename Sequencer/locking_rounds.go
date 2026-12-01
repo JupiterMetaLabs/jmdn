@@ -222,7 +222,7 @@ func keepVerifiablePrepares(v locking.Verifier, q *locking.PQC) {
 	if err != nil {
 		return
 	}
-	msg := locking.PrepareMessage(v.ChainID, q.Height, q.BlockHash, q.ConsensusHash)
+	msg := locking.PrepareMessage(v.ChainID, q.Height, q.Period, q.BlockHash, q.ConsensusHash)
 	kept := q.Votes[:0]
 	for _, vt := range q.Votes {
 		if pub, ok := c.Members[vt.Signer]; ok && v.Verify(pub, msg, vt.Sig) == nil {
@@ -257,6 +257,14 @@ func (consensus *Consensus) lockingCommitRound(ctx context.Context, prepares []B
 			ion.String("function", "Consensus.lockingCommitRound"))
 		return nil
 	}
+	// Members may lock on this block now. Keep its body, so a failed round
+	// can be followed by proposing it again (LockedProposal).
+	if err := saveLockedBlock(block); err != nil {
+		logger().Error(ctx, "Locking: could not store the body of a block with a prepare certificate; not committing it",
+			err, ion.Uint64("block_number", block.BlockNumber),
+			ion.String("function", "Consensus.lockingCommitRound"))
+		return nil
+	}
 	answers := consensus.lockingFanOut(ctx, consensus.lockingRoundPeers(), map[string]interface{}{
 		"phase":          "commit",
 		"block_hash":     block.BlockHash.Hex(),
@@ -288,8 +296,7 @@ func (consensus *Consensus) lockingCommitRound(ctx context.Context, prepares []B
 
 // lockingTimeoutRound asks the round's committee to time out of the current
 // (h, p) and, on a quorum, stores TC(h, p).
-func (consensus *Consensus) lockingTimeoutRound(ctx context.Context) (*locking.TC, error) {
-	block := consensus.ZKBlockData.GetZKBlock()
+func (consensus *Consensus) lockingTimeoutRound(ctx context.Context, block *config.ZKBlock, peers []peer.ID) (*locking.TC, error) {
 	h, p := block.BlockNumber, block.Period
 	payload := map[string]interface{}{
 		"phase":        "timeout",
@@ -306,7 +313,7 @@ func (consensus *Consensus) lockingTimeoutRound(ctx context.Context) (*locking.T
 		}
 		payload["tc"] = prev
 	}
-	answers := consensus.lockingFanOut(ctx, consensus.lockingRoundPeers(), payload)
+	answers := consensus.lockingFanOut(ctx, peers, payload)
 	tc := &locking.TC{Height: h, Period: p}
 	for pid, ans := range answers {
 		var to locking.Timeout
@@ -320,6 +327,7 @@ func (consensus *Consensus) lockingTimeoutRound(ctx context.Context) (*locking.T
 	}
 	v := lockingVerifierFor(block.PrevHash.Bytes())
 	keepVerifiableTimeouts(v, tc)
+	keepConsistentTimeouts(tc)
 	if _, err := v.VerifyTC(tc); err != nil {
 		return nil, err
 	}
@@ -342,12 +350,39 @@ func keepVerifiableTimeouts(v locking.Verifier, tc *locking.TC) {
 	tc.Timeouts = kept
 }
 
+// keepConsistentTimeouts drops a timeout whose prepare certificate names a
+// different block than one already kept at the same period, so one
+// inconsistent entry cannot stop the certificate from forming.
+func keepConsistentTimeouts(tc *locking.TC) {
+	seen := map[uint64]string{}
+	kept := tc.Timeouts[:0]
+	for _, to := range tc.Timeouts {
+		if hq := to.HighPQC; hq != nil {
+			if id, ok := seen[hq.Period]; ok && id != hq.BlockID() {
+				continue
+			}
+			seen[hq.Period] = hq.BlockID()
+		}
+		kept = append(kept, to)
+	}
+	tc.Timeouts = kept
+}
+
+// lockingAdvanceLater captures what the timeout round of a failed round at a
+// locked height needs, under the consensus lock, and returns the round itself
+// to run after the lock is released: it makes network calls.
+func (consensus *Consensus) lockingAdvanceLater(ctx context.Context, height uint64, reason string) func() {
+	blk := *consensus.ZKBlockData.GetZKBlock()
+	peers := consensus.lockingRoundPeers()
+	return func() { consensus.lockingAdvance(ctx, &blk, peers, height, reason) }
+}
+
 // lockingAdvance runs the timeout round after a failed round at a locked
 // height and moves the height to the next period only with its timeout
 // certificate. Without one the period stays: the next attempt at it fails at
 // the members who timed out, and the timeout round runs again.
-func (consensus *Consensus) lockingAdvance(ctx context.Context, height uint64, reason string) {
-	tc, err := consensus.lockingTimeoutRound(ctx)
+func (consensus *Consensus) lockingAdvance(ctx context.Context, block *config.ZKBlock, peers []peer.ID, height uint64, reason string) {
+	tc, err := consensus.lockingTimeoutRound(ctx, block, peers)
 	if err != nil {
 		logger().Error(ctx, "Locking: no timeout certificate; the height stays at its period",
 			err,
@@ -386,4 +421,62 @@ func ResumeLockingPeriod(height uint64) {
 		}
 		p++
 	}
+}
+
+func lockedBlockKey(height uint64, blockHash string) string {
+	return "lockblk:" + strconv.FormatUint(height, 10) + ":" + strings.ToLower(strings.TrimSpace(blockHash))
+}
+
+// saveLockedBlock keeps the body of a block that gathered a prepare
+// certificate: members may lock on it, and if the round then fails the height
+// can only be certified by proposing exactly this block again.
+func saveLockedBlock(b *config.ZKBlock) error {
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return lockingTCStore.Put(lockedBlockKey(b.BlockNumber, b.BlockHash.Hex()), raw)
+}
+
+func loadLockedBlock(height uint64, blockHash string) (*config.ZKBlock, error) {
+	raw, err := lockingTCStore.Get(lockedBlockKey(height, blockHash))
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var b config.ZKBlock
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return nil, fmt.Errorf("decode locked block %s at %d: %w", blockHash, height, err)
+	}
+	return &b, nil
+}
+
+// LockedProposal returns the block the next proposal at height must be, when
+// the latest timeout certificate names one (nil: any block). prevHash is the
+// parent of the height. It errors when the height is locked on a block whose
+// body this sequencer does not hold.
+func LockedProposal(height uint64, prevHash []byte) (*config.ZKBlock, error) {
+	ResumeLockingPeriod(height)
+	p := messaging.DefaultProposerPeriods.PeriodFor(height)
+	if p == 0 {
+		return nil, nil
+	}
+	tc, err := loadLockingTC(height, p-1)
+	if err != nil || tc == nil {
+		return nil, err
+	}
+	high, err := lockingVerifierFor(prevHash).VerifyTC(tc)
+	if err != nil {
+		return nil, fmt.Errorf("stored timeout certificate h=%d p=%d: %w", height, p-1, err)
+	}
+	if high == nil {
+		return nil, nil
+	}
+	b, err := loadLockedBlock(height, high.BlockHash)
+	if err != nil {
+		return nil, err
+	}
+	if b == nil {
+		return nil, fmt.Errorf("%w: height %d is locked on %s, whose body this sequencer does not hold", ErrLockingValue, height, high.BlockHash)
+	}
+	return b, nil
 }

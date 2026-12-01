@@ -38,8 +38,12 @@ func Active(height, fromHeight uint64) bool {
 // fields) is what tells two proposals of the same transactions apart. Same
 // form as roundlock.BlockIdentity.
 func BlockID(blockHash, consensusHash string) string {
-	return blockHash + "/" + consensusHash
+	return norm(blockHash) + "/" + norm(consensusHash)
 }
+
+// SameBlockHash reports whether two BlockHash strings name the same block,
+// whatever their case or surrounding whitespace.
+func SameBlockHash(a, b string) bool { return norm(a) == norm(b) }
 
 // norm canonicalizes a hash string the way the v3 vote domain does
 // (BLS_Signer.normalizeBindings), so signer and verifier agree regardless of
@@ -52,10 +56,12 @@ func head(domain string, chainID, height uint64) string {
 }
 
 // PrepareMessage is what a member signs to PREPARE the block (blockHash,
-// consensusHash) at height. The period is not repeated: ConsensusHash binds it
-// (checkConsensusBinding rejects a block whose Period is not in its hash).
-func PrepareMessage(chainID, height uint64, blockHash, consensusHash string) []byte {
-	return []byte(head(PrepareDomain, chainID, height) + ":" + norm(blockHash) + ":ch=" + norm(consensusHash))
+// consensusHash) at (height, period). The period is signed explicitly: a
+// prepare certificate travels without its block, so its Period field must not
+// be a label anyone can rewrite (the committee it is checked against, the
+// lock and the highest-certificate choice all read it).
+func PrepareMessage(chainID, height, period uint64, blockHash, consensusHash string) []byte {
+	return []byte(head(PrepareDomain, chainID, height) + ":p=" + strconv.FormatUint(period, 10) + ":" + norm(blockHash) + ":ch=" + norm(consensusHash))
 }
 
 // CommitMessage is what a member signs to COMMIT the block (blockHash,
@@ -73,7 +79,7 @@ func CommitMessage(chainID, height uint64, blockHash, consensusHash string) []by
 func TimeoutMessage(chainID, height, period uint64, high *PQC) []byte {
 	hp, hb := "none", ""
 	if high != nil {
-		hp, hb = strconv.FormatUint(high.Period, 10), norm(high.BlockHash)+"/"+norm(high.ConsensusHash)
+		hp, hb = strconv.FormatUint(high.Period, 10), high.BlockID()
 	}
 	return []byte(head(TimeoutDomain, chainID, height) + ":p=" + strconv.FormatUint(period, 10) + ":hq=" + hp + ":" + hb)
 }

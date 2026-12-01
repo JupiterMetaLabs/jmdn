@@ -56,7 +56,7 @@ func makePQC(h, p uint64, block string, signers ...string) *PQC {
 	ch := consensusHash(block, p)
 	q := &PQC{Height: h, Period: p, BlockHash: block, ConsensusHash: ch}
 	for _, s := range signers {
-		q.Votes = append(q.Votes, Vote{Signer: s, Sig: fakeSign(s, PrepareMessage(testChain, h, block, ch))})
+		q.Votes = append(q.Votes, Vote{Signer: s, Sig: fakeSign(s, PrepareMessage(testChain, h, p, block, ch))})
 	}
 	return q
 }

@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
@@ -32,8 +33,10 @@ import (
 	AVCStruct "gossipnode/config/PubSubMessages"
 	"gossipnode/config/settings"
 	"gossipnode/internal/locking"
+	"gossipnode/internal/sequencerid"
 
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 // Phases of a vote-result request at a locked height.
@@ -70,6 +73,34 @@ var lockingVerifierAt func(height uint64) (locking.Verifier, error)
 // startup.
 func SetLockingVerifier(fn func(height uint64) (locking.Verifier, error)) {
 	lockingVerifierAt = fn
+}
+
+// lockingRequesterOK refuses a locking request from anyone but the known
+// sequencer. Without a known sequencer (no config pin, no seed snapshot)
+// every committee member may request vote results, and one of them could
+// time members out of period after period; the rule needs the pin.
+func lockingRequesterOK(remote peer.ID) error {
+	ok, enforced := lockingAuthorizeSender(remote.String(), true)
+	if !enforced {
+		return errors.New("locking requests need a known sequencer (consensus.sequencer_pinned_peer_id or the seed snapshot)")
+	}
+	if !ok {
+		return fmt.Errorf("locking requests are accepted only from the sequencer, not %s", remote)
+	}
+	return nil
+}
+
+// lockingAuthorizeSender is sequencerid.AuthorizeSender; a seam for tests.
+var lockingAuthorizeSender = sequencerid.AuthorizeSender
+
+// lockingLocalBlock returns this node's own copy of the proposal with hash
+// blockHash (nil if it has none); a seam for tests.
+var lockingLocalBlock = func(blockHash string) *config.ZKBlock {
+	cm := AVCStruct.LookupConsensusMessageByBlockHash(blockHash)
+	if cm == nil {
+		return nil
+	}
+	return cm.ZKBlock
 }
 
 // lockingSign signs one locking message; a seam for tests.
@@ -123,7 +154,7 @@ func lockingPrepare(height, period uint64, blockHash, consensusHash string, tc *
 	if r := lockingLedger.Prepare(height, period, blockHash, consensusHash, tc, high); r != locking.None {
 		return BLS_Signer.BLSresponse{}, fmt.Errorf("prepare refused: %s", r)
 	}
-	return lockingSign(locking.PrepareMessage(v.ChainID, height, blockHash, consensusHash))
+	return lockingSign(locking.PrepareMessage(v.ChainID, height, period, blockHash, consensusHash))
 }
 
 // lockingCommit verifies pqc, locks on it and signs the COMMIT.
@@ -143,6 +174,15 @@ func lockingCommit(pqc *locking.PQC) (BLS_Signer.BLSresponse, error) {
 	}
 	if err := v.VerifyPQC(pqc); err != nil {
 		return BLS_Signer.BLSresponse{}, err
+	}
+	// Commit only on a proposal this node itself received, at the period and
+	// with the consensus fields the certificate names.
+	local := lockingLocalBlock(pqc.BlockHash)
+	if local == nil {
+		return BLS_Signer.BLSresponse{}, fmt.Errorf("no local copy of block %s", pqc.BlockHash)
+	}
+	if local.BlockNumber != pqc.Height || local.Period != pqc.Period || !strings.EqualFold(local.ConsensusHashHex(), pqc.ConsensusHash) {
+		return BLS_Signer.BLSresponse{}, fmt.Errorf("prepare certificate h=%d p=%d does not match the local proposal h=%d p=%d", pqc.Height, pqc.Period, local.BlockNumber, local.Period)
 	}
 	if r := lockingLedger.Commit(pqc.Height, pqc.Period, pqc); r != locking.None {
 		return BLS_Signer.BLSresponse{}, fmt.Errorf("commit refused: %s", r)
@@ -216,6 +256,10 @@ func writeLockingRefusal(s network.Stream, phase string, err error) {
 
 // handleLockingCommit answers a "commit" request.
 func handleLockingCommit(s network.Stream, listenerNode *AVCStruct.BuddyNode, req lockingRequest) {
+	if err := lockingRequesterOK(s.Conn().RemotePeer()); err != nil {
+		writeLockingRefusal(s, PhaseCommit, err)
+		return
+	}
 	resp, err := lockingCommit(req.PQC)
 	if err != nil {
 		writeLockingRefusal(s, PhaseCommit, err)
@@ -227,6 +271,10 @@ func handleLockingCommit(s network.Stream, listenerNode *AVCStruct.BuddyNode, re
 
 // handleLockingTimeout answers a "timeout" request.
 func handleLockingTimeout(s network.Stream, listenerNode *AVCStruct.BuddyNode, height uint64, req lockingRequest) {
+	if err := lockingRequesterOK(s.Conn().RemotePeer()); err != nil {
+		writeLockingRefusal(s, PhaseTimeout, err)
+		return
+	}
 	to, err := lockingTimeout(listenerNode.PeerID.String(), height, req.Period, req.TC)
 	if err != nil {
 		writeLockingRefusal(s, PhaseTimeout, err)

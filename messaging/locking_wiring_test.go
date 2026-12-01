@@ -79,7 +79,7 @@ func TestVerifyCertResponse_DomainByHeight(t *testing.T) {
 		t.Fatal("a COMMIT must not count below the locking height")
 	}
 	// A PREPARE is not a COMMIT.
-	prep := signedResponse(t, priv, pub, locking.PrepareMessage(chain, 100, lkBlockHash, lkConsensus), "p1")
+	prep := signedResponse(t, priv, pub, locking.PrepareMessage(chain, 100, 0, lkBlockHash, lkConsensus), "p1")
 	if err := VerifyCertResponse(prep, chain, 100, lkBlockHash, lkConsensus, 1); err == nil {
 		t.Fatal("a PREPARE must not count as a COMMIT")
 	}

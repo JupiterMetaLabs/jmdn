@@ -415,6 +415,16 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 	// This prevents subscription accumulation over long-running consensus operations
 	defer consensus.CleanupSubscriptions(ctx)
 
+	// Work that must run after consensus.mu is released (the locking rule's
+	// timeout round makes network calls). Deferred before the lock, so it
+	// runs after the unlock below.
+	var afterUnlock []func()
+	defer func() {
+		for _, f := range afterUnlock {
+			f()
+		}
+	}()
+
 	consensus.mu.Lock()
 	defer consensus.mu.Unlock()
 
@@ -464,7 +474,9 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 			// submitted the block; tell it they did not land, as for a
 			// rejected round.
 			reportLocalApplyFailure(block, err)
-			consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, "local apply failed")
+			if later := consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, "local apply failed"); later != nil {
+				afterUnlock = append(afterUnlock, later)
+			}
 			return fmt.Errorf("failed to process block locally; withheld from peers: %w", err)
 		}
 
@@ -552,8 +564,14 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 		// terminal that normally releases it (ProcessBlockLocally) never runs
 		// on this path, so without this a resubmission would be refused as
 		// height_in_flight until the claim's TTL expires.
-		consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, reason)
-		proposalguard.Default.Release(block.BlockNumber)
+		if later := consensus.advancePeriodAfterFailedRound(ctx, block.BlockNumber, reason); later != nil {
+			// Free the height only after the timeout round has moved its
+			// period, so a resubmission is stamped with the new one.
+			height := block.BlockNumber
+			afterUnlock = append(afterUnlock, later, func() { proposalguard.Default.Release(height) })
+		} else {
+			proposalguard.Default.Release(block.BlockNumber)
+		}
 	}
 
 	return nil
@@ -566,11 +584,13 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 // different committee. Buddy refusals collected during the round
 // (parseVoteResultResponse) lift the period above rounds this process does
 // not remember, e.g. after a restart.
-func (consensus *Consensus) advancePeriodAfterFailedRound(ctx context.Context, height uint64, reason string) {
+//
+// At a locked height it returns the timeout round, to run once consensus.mu is
+// released; otherwise nil.
+func (consensus *Consensus) advancePeriodAfterFailedRound(ctx context.Context, height uint64, reason string) func() {
 	if messaging.LockingActive(height) {
 		// The next period needs this period's timeout certificate.
-		consensus.lockingAdvance(ctx, height, reason)
-		return
+		return consensus.lockingAdvanceLater(ctx, height, reason)
 	}
 	next, capped := messaging.DefaultProposerPeriods.AdvanceAfterFailure(height, config.MaxMainPeers)
 	if capped {
@@ -588,13 +608,14 @@ func (consensus *Consensus) advancePeriodAfterFailedRound(ctx context.Context, h
 			Label("block_number", fmt.Sprintf("%d", height)).
 			Label("reason", reason).
 			Send()
-		return
+		return nil
 	}
 	logger().Info(ctx, "Round failed; next proposal at this height uses a new period",
 		ion.Uint64("block_number", height),
 		ion.Uint64("next_period", next),
 		ion.String("reason", reason),
 		ion.String("function", "Consensus.advancePeriodAfterFailedRound"))
+	return nil
 }
 
 // CleanupSubscriptions unsubscribes from consensus-related topics to prevent resource leaks

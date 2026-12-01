@@ -944,7 +944,7 @@ func main() {
 	}
 	// Committee locking rule preconditions (messaging/locking_wiring.go).
 	if err := messaging.ValidateLockingConfig(); err != nil {
-		fmt.Printf("Refusing to start: %v\n", err)
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
 		os.Exit(1)
 	}
 	// W1: chain-anchored committee pool preconditions (committee_anchor.go).

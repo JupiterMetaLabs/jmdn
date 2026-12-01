@@ -94,6 +94,14 @@ This is PBFT / Tendermint locking with quorum certificates, adapted to a committ
 
 Block and transaction hashing don't change.
 
+**Implementation notes (`internal/locking`, wired from `consensus.locking_from_height`):**
+- PREPARE signs the period explicitly (`zkprepare:v4:chain=…:h=…:p=…:<hash>:ch=…`). A prepare certificate travels without its block, so its period must not be a rewritable label: the committee it is checked against, the lock and the highest-certificate choice all read it. COMMIT is derivable from the block (`zkcommit:v4:chain=…:h=…:<hash>:ch=…`), like the v3 vote.
+- A validator's per-block vote is signed in a tally-only domain (`zktally:v4`) at a locked height, so a set of votes can never read as a v3 certificate on a node that does not know the locking height.
+- Hashes are compared case-insensitively everywhere.
+- A member commits only on a proposal it received itself, at the period and consensus hash the certificate names.
+- Locked-height requests are accepted only from the known sequencer (config pin or seed snapshot).
+- The sequencer keeps the body of any block that gathered a PQC and proposes it again when the latest TC names it, reporting the submitted block to the orchestrator as not landed.
+
 ### 4.4 Tests phase 3 must add
 
 - **Equivocation (devnet, 4 validators):** a patched sequencer proposes a second block at a higher period after the first reached quorum. Honest members refuse to prepare B without a TC whose highPQC allows it, and at most one certificate exists at h.

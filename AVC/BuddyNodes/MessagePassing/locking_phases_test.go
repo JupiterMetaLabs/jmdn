@@ -8,7 +8,11 @@ import (
 	"testing"
 
 	"gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
+	"gossipnode/config"
 	"gossipnode/internal/locking"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 // Stand-in signatures: a member's key is its name, its signature on msg is
@@ -27,6 +31,8 @@ func lkVerify(pub, msg, sig []byte) error {
 
 const lkChain = 7000
 
+var lkChA0 = common.BytesToHash([]byte{0xa, 0}).Hex()
+
 func lkCommittee(names ...string) locking.Committee {
 	c := locking.Committee{Members: map[string][]byte{}}
 	for _, n := range names {
@@ -39,10 +45,17 @@ func lkCommittee(names ...string) locking.Committee {
 // period, the stand-in signatures, and locking from height 10.
 func setupLocking(t *testing.T) {
 	t.Helper()
-	prevFrom, prevLedger, prevVer, prevSign := lockingFromHeightFn, lockingLedger, lockingVerifierAt, lockingSign
+	prevFrom, prevLedger, prevVer, prevSign, prevLocal := lockingFromHeightFn, lockingLedger, lockingVerifierAt, lockingSign, lockingLocalBlock
 	t.Cleanup(func() {
-		lockingFromHeightFn, lockingLedger, lockingVerifierAt, lockingSign = prevFrom, prevLedger, prevVer, prevSign
+		lockingFromHeightFn, lockingLedger, lockingVerifierAt, lockingSign, lockingLocalBlock = prevFrom, prevLedger, prevVer, prevSign, prevLocal
 	})
+	// This node received proposal A at (10, 0).
+	lockingLocalBlock = func(hash string) *config.ZKBlock {
+		if hash != "0xa" {
+			return nil
+		}
+		return &config.ZKBlock{BlockNumber: 10, Period: 0, ConsensusHash: common.HexToHash(lkChA0)}
+	}
 	lockingFromHeightFn = func() uint64 { return 10 }
 	lockingLedger = locking.NewLedger()
 	committees := map[uint64]locking.Committee{
@@ -71,7 +84,7 @@ func setupLocking(t *testing.T) {
 func lkPQC(h, p uint64, block, ch string, signers ...string) *locking.PQC {
 	q := &locking.PQC{Height: h, Period: p, BlockHash: block, ConsensusHash: ch}
 	for _, s := range signers {
-		q.Votes = append(q.Votes, locking.Vote{Signer: s, Sig: lkSign(s, locking.PrepareMessage(lkChain, h, block, ch))})
+		q.Votes = append(q.Votes, locking.Vote{Signer: s, Sig: lkSign(s, locking.PrepareMessage(lkChain, h, p, block, ch))})
 	}
 	return q
 }
@@ -82,12 +95,12 @@ func lkTimeout(signer string, h, p uint64, high *locking.PQC) locking.Timeout {
 
 func TestLockingPrepare(t *testing.T) {
 	setupLocking(t)
-	resp, err := lockingPrepare(10, 0, "0xa", "0xch-a-0", nil)
+	resp, err := lockingPrepare(10, 0, "0xa", lkChA0, nil)
 	if err != nil {
 		t.Fatalf("prepare at period 0: %v", err)
 	}
 	sig, _ := hex.DecodeString(resp.Signature)
-	if lkVerify([]byte("self"), locking.PrepareMessage(lkChain, 10, "0xa", "0xch-a-0"), sig) != nil {
+	if lkVerify([]byte("self"), locking.PrepareMessage(lkChain, 10, 0, "0xa", lkChA0), sig) != nil {
 		t.Fatal("the answer must be a PREPARE signature over the block")
 	}
 	if _, err := lockingPrepare(10, 0, "0xb", "0xch-b-0", nil); err == nil {
@@ -112,16 +125,16 @@ func TestLockingPrepare(t *testing.T) {
 
 func TestLockingCommitLocksAndTimeoutCarriesIt(t *testing.T) {
 	setupLocking(t)
-	if _, err := lockingCommit(lkPQC(10, 0, "0xa", "0xch-a-0", "m2", "m3")); err == nil {
+	if _, err := lockingCommit(lkPQC(10, 0, "0xa", lkChA0, "m2", "m3")); err == nil {
 		t.Fatal("a prepare certificate below quorum must be refused")
 	}
-	pqc := lkPQC(10, 0, "0xa", "0xch-a-0", "self", "m2", "m3")
+	pqc := lkPQC(10, 0, "0xa", lkChA0, "self", "m2", "m3")
 	resp, err := lockingCommit(pqc)
 	if err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	sig, _ := hex.DecodeString(resp.Signature)
-	if lkVerify([]byte("self"), locking.CommitMessage(lkChain, 10, "0xa", "0xch-a-0"), sig) != nil {
+	if lkVerify([]byte("self"), locking.CommitMessage(lkChain, 10, "0xa", lkChA0), sig) != nil {
 		t.Fatal("the answer must be a COMMIT signature over the block")
 	}
 
@@ -169,5 +182,34 @@ func TestLockingRefusedWithoutVerifier(t *testing.T) {
 	lockingVerifierAt = nil
 	if _, err := lockingPrepare(10, 0, "0xa", "0xch", nil); err == nil {
 		t.Fatal("without a wired verifier nothing is signed")
+	}
+}
+
+func TestLockingCommitNeedsTheLocalProposal(t *testing.T) {
+	setupLocking(t)
+	// Same block hash, but a period the local proposal does not have.
+	if _, err := lockingCommit(lkPQC(10, 1, "0xa", lkChA0, "self", "m2", "m3")); err == nil {
+		t.Fatal("a certificate for a period this node never saw the block at must be refused")
+	}
+	// A block this node never received.
+	if _, err := lockingCommit(lkPQC(10, 0, "0xb", lkChA0, "self", "m2", "m3")); err == nil {
+		t.Fatal("a certificate for a block this node never received must be refused")
+	}
+}
+
+func TestLockingRequesterMustBeTheSequencer(t *testing.T) {
+	prev := lockingAuthorizeSender
+	t.Cleanup(func() { lockingAuthorizeSender = prev })
+	lockingAuthorizeSender = func(string, bool) (bool, bool) { return true, false }
+	if lockingRequesterOK(peer.ID("x")) == nil {
+		t.Fatal("without a known sequencer, locking requests must be refused")
+	}
+	lockingAuthorizeSender = func(string, bool) (bool, bool) { return false, true }
+	if lockingRequesterOK(peer.ID("x")) == nil {
+		t.Fatal("a peer other than the sequencer must be refused")
+	}
+	lockingAuthorizeSender = func(string, bool) (bool, bool) { return true, true }
+	if err := lockingRequesterOK(peer.ID("x")); err != nil {
+		t.Fatalf("the sequencer is accepted: %v", err)
 	}
 }

@@ -121,7 +121,7 @@ func (v Verifier) VerifyPQC(q *PQC) error {
 	if err != nil {
 		return err
 	}
-	n, err := v.countVotes(c, q.Votes, PrepareMessage(v.ChainID, q.Height, q.BlockHash, q.ConsensusHash))
+	n, err := v.countVotes(c, q.Votes, PrepareMessage(v.ChainID, q.Height, q.Period, q.BlockHash, q.ConsensusHash))
 	if err != nil {
 		return fmt.Errorf("prepare certificate h=%d p=%d: %w", q.Height, q.Period, err)
 	}

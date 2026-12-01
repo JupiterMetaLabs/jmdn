@@ -92,7 +92,7 @@ func CheckPrepare(lock *Lock, period uint64, blockHash string, tc *TC, tcHigh *P
 		// No timeout certificate precedes period 0. A lock here can only be on
 		// a block with a prepare certificate at period 0, so another block at
 		// period 0 can never gather one: refuse it rather than sign in vain.
-		if lock != nil && lock.Block != blockHash {
+		if lock != nil && !SameBlockHash(lock.Block, blockHash) {
 			return Locked
 		}
 		return None
@@ -100,10 +100,10 @@ func CheckPrepare(lock *Lock, period uint64, blockHash string, tc *TC, tcHigh *P
 	if tc == nil || tc.Period != period-1 {
 		return Unjustified
 	}
-	if tcHigh != nil && tcHigh.BlockHash != blockHash {
+	if tcHigh != nil && !SameBlockHash(tcHigh.BlockHash, blockHash) {
 		return Unjustified
 	}
-	if lock != nil && lock.Block != blockHash && (tcHigh == nil || tcHigh.Period <= lock.Period) {
+	if lock != nil && !SameBlockHash(lock.Block, blockHash) && (tcHigh == nil || tcHigh.Period <= lock.Period) {
 		return Locked
 	}
 	return None
@@ -324,7 +324,7 @@ func (l *Ledger) Commit(h, p uint64, pqc *PQC) Refusal {
 	next := rec.clone()
 	next.Committed[pkey(p)] = block
 	if next.Lock == nil || p > next.Lock.Period {
-		next.Lock = &Lock{Period: p, Block: pqc.BlockHash, PQC: pqc}
+		next.Lock = &Lock{Period: p, Block: norm(pqc.BlockHash), PQC: pqc}
 	}
 	if err := l.commitLocked(h, next); err != nil {
 		return Unavailable

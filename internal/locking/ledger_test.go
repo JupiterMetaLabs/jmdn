@@ -63,7 +63,7 @@ func TestLock(t *testing.T) {
 		t.Fatalf("commit: %v", r)
 	}
 	lk, _ := l.LockAt(5)
-	if lk == nil || lk.Block != "A" || lk.Period != 0 {
+	if lk == nil || !SameBlockHash(lk.Block, "A") || lk.Period != 0 {
 		t.Fatalf("must be locked on A@0, got %+v", lk)
 	}
 	// Locked on A: B at period 1 with an empty TC is refused.
@@ -163,7 +163,7 @@ func TestDurable_RestartKeepsLockAndTimeout(t *testing.T) {
 
 	restarted := durable(st)
 	lk, err := restarted.LockAt(5)
-	if err != nil || lk == nil || lk.Block != "A" || lk.PQC == nil || lk.PQC.BlockHash != "A" {
+	if err != nil || lk == nil || !SameBlockHash(lk.Block, "A") || lk.PQC == nil || lk.PQC.BlockHash != "A" {
 		t.Fatalf("lock must survive a restart: %+v %v", lk, err)
 	}
 	if r := restarted.Prepare(5, 2, "B", consensusHash("B", 2), makeTC(5, 1), nil); r != Locked {

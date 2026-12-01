@@ -75,7 +75,7 @@ func TestLockingJustification(t *testing.T) {
 	a0 := lkBlock(20, 0, 0xa)
 	pqc := &locking.PQC{Height: 20, Period: 0, BlockHash: a0.BlockHash.Hex(), ConsensusHash: a0.ConsensusHashHex()}
 	for _, s := range []string{"m1", "m2", "m3"} {
-		pqc.Votes = append(pqc.Votes, locking.Vote{Signer: s, Sig: lkSign(s, locking.PrepareMessage(lkChain, 20, pqc.BlockHash, pqc.ConsensusHash))})
+		pqc.Votes = append(pqc.Votes, locking.Vote{Signer: s, Sig: lkSign(s, locking.PrepareMessage(lkChain, 20, 0, pqc.BlockHash, pqc.ConsensusHash))})
 	}
 	if err := saveLockingTC(lkTC(20, 0, pqc, "m1", "m2", "m3")); err != nil {
 		t.Fatal(err)
@@ -99,14 +99,14 @@ func TestLockingJustification(t *testing.T) {
 func TestBuildPQC(t *testing.T) {
 	setupSequencerLocking(t)
 	b := lkBlock(30, 0, 0xc)
-	msg := locking.PrepareMessage(lkChain, 30, b.BlockHash.Hex(), b.ConsensusHashHex())
+	msg := locking.PrepareMessage(lkChain, 30, 0, b.BlockHash.Hex(), b.ConsensusHashHex())
 	resp := func(peer string, agree bool, sig []byte) BLS_Signer.BLSresponse {
 		return BLS_Signer.BLSresponse{PeerID: peer, Agree: agree, Signature: hex.EncodeToString(sig)}
 	}
 	q := buildPQC(b, []BLS_Signer.BLSresponse{
 		resp("m1", true, lkSign("m1", msg)),
 		resp("m1", true, lkSign("m1", msg)), // repeated
-		resp("m2", false, nil),               // rejection, unsigned
+		resp("m2", false, nil),              // rejection, unsigned
 		resp("m3", true, lkSign("m3", msg)),
 		resp("m4", true, []byte("garbage")), // does not verify
 		resp("m9", true, lkSign("m9", msg)), // not seated
@@ -153,4 +153,50 @@ func TestResumeLockingPeriod(t *testing.T) {
 		t.Fatalf("after TC(0..2) the height continues at period 3, got %d", got)
 	}
 	messaging.DefaultProposerPeriods.ForgetThrough(h)
+}
+
+func TestKeepConsistentTimeouts(t *testing.T) {
+	a := &locking.PQC{Height: 5, Period: 0, BlockHash: "0xaa", ConsensusHash: "0x01"}
+	b := &locking.PQC{Height: 5, Period: 0, BlockHash: "0xbb", ConsensusHash: "0x02"}
+	upper := *a
+	upper.BlockHash = "0xAA"
+	tc := &locking.TC{Height: 5, Period: 1, Timeouts: []locking.Timeout{
+		{Signer: "m1", HighPQC: a}, {Signer: "m2", HighPQC: b}, {Signer: "m3", HighPQC: &upper}, {Signer: "m4"},
+	}}
+	keepConsistentTimeouts(tc)
+	if len(tc.Timeouts) != 3 {
+		t.Fatalf("only the conflicting entry is dropped (case is not a conflict), kept %d", len(tc.Timeouts))
+	}
+	for _, to := range tc.Timeouts {
+		if to.Signer == "m2" {
+			t.Fatal("the conflicting certificate must be dropped")
+		}
+	}
+}
+
+func TestLockedProposal(t *testing.T) {
+	setupSequencerLocking(t)
+	const h = 777101
+	t.Cleanup(func() { messaging.DefaultProposerPeriods.ForgetThrough(h) })
+	if b, err := LockedProposal(h, nil); err != nil || b != nil {
+		t.Fatalf("period 0: any block: %v %v", b, err)
+	}
+	x := lkBlock(h, 0, 0x5)
+	pqc := &locking.PQC{Height: h, Period: 0, BlockHash: x.BlockHash.Hex(), ConsensusHash: x.ConsensusHashHex()}
+	for _, s := range []string{"m1", "m2", "m3"} {
+		pqc.Votes = append(pqc.Votes, locking.Vote{Signer: s, Sig: lkSign(s, locking.PrepareMessage(lkChain, h, 0, pqc.BlockHash, pqc.ConsensusHash))})
+	}
+	if err := saveLockingTC(lkTC(h, 0, pqc, "m1", "m2", "m3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LockedProposal(h, nil); !errors.Is(err, ErrLockingValue) {
+		t.Fatalf("locked on a block whose body is not held: must refuse, got %v", err)
+	}
+	if err := saveLockedBlock(x); err != nil {
+		t.Fatal(err)
+	}
+	b, err := LockedProposal(h, nil)
+	if err != nil || b == nil || b.BlockHash != x.BlockHash {
+		t.Fatalf("the locked block must be proposed again: %v %v", b, err)
+	}
 }

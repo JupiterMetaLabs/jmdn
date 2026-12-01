@@ -1720,6 +1720,12 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		writeLockingRefusal(s, voteResultReq.Phase, err)
 		return
 	}
+	if voteResultReq.Phase == PhasePrepare {
+		if err := lockingRequesterOK(remotePeer); err != nil {
+			writeLockingRefusal(s, PhasePrepare, err)
+			return
+		}
+	}
 
 	// Ensure buddy nodes are populated from the cached consensus message
 	// This guards cases where the broadcast handler didn't run yet on this node

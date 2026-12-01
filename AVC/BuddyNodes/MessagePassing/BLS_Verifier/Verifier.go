@@ -40,7 +40,7 @@ func VerifyForBlock(resp BLS_Signer.BLSresponse, chainID, height uint64, binding
 		return fmt.Errorf("invalid signature hex: %w", err)
 	}
 
-	msg, err := BLS_Signer.CanonicalVoteMessageV3(chainID, height, bindings, consensusHash, vote)
+	msg, err := BLS_Signer.BlockVoteMessage(chainID, height, bindings, consensusHash, vote)
 	if err != nil {
 		return fmt.Errorf("build block-bound vote message: %w", err)
 	}

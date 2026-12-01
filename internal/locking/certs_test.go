@@ -7,7 +7,7 @@ import (
 )
 
 func TestMessagesAreDomainSeparated(t *testing.T) {
-	p := PrepareMessage(1, 10, "0xabc", "0xch")
+	p := PrepareMessage(1, 10, 2, "0xabc", "0xch")
 	c := CommitMessage(1, 10, "0xabc", "0xch")
 	if bytes.Equal(p, c) {
 		t.Fatal("prepare and commit messages must differ")
@@ -17,7 +17,7 @@ func TestMessagesAreDomainSeparated(t *testing.T) {
 			t.Fatalf("must not share the v3 vote domain: %s", m)
 		}
 	}
-	if bytes.Equal(PrepareMessage(1, 10, "0xabc", "0xch"), PrepareMessage(2, 10, "0xabc", "0xch")) {
+	if bytes.Equal(PrepareMessage(1, 10, 2, "0xabc", "0xch"), PrepareMessage(2, 10, 2, "0xabc", "0xch")) {
 		t.Fatal("chain id must be bound")
 	}
 	q := makePQC(10, 1, "A", "m1")
@@ -144,5 +144,45 @@ func TestVerifyTC(t *testing.T) {
 	// A timeout for another period cannot be mixed in.
 	if _, err := v.VerifyTC(makeTC(9, 1, makeTimeout("m2", 9, 1, nil), makeTimeout("m3", 9, 0, nil), makeTimeout("m5", 9, 1, nil))); !errors.Is(err, ErrWrongRound) {
 		t.Fatalf("a timeout for another period must be refused, got %v", err)
+	}
+}
+
+// A prepare certificate's period is signed: relabelling it to another period
+// breaks every vote, so it can neither justify a COMMIT at that period nor be
+// carried in a timeout as a higher certificate than it is.
+func TestPQCPeriodCannotBeRelabelled(t *testing.T) {
+	cs := map[uint64]Committee{0: seats("m1", "m2", "m3", "m4"), 1: seats("m1", "m2", "m3", "m4"), 2: seats("m1", "m2", "m3", "m4")}
+	v := verifierFor(cs)
+	y0 := makePQC(9, 0, "Y", "m1", "m2", "m3")
+	if err := v.VerifyPQC(y0); err != nil {
+		t.Fatal(err)
+	}
+	relabelled := *y0
+	relabelled.Period = 2
+	if err := v.VerifyPQC(&relabelled); !errors.Is(err, ErrBadVote) {
+		t.Fatalf("a relabelled prepare certificate must not verify, got %v", err)
+	}
+	if _, err := v.VerifyTC(makeTC(9, 2, makeTimeout("m4", 9, 2, &relabelled), makeTimeout("m2", 9, 2, nil), makeTimeout("m3", 9, 2, nil))); err == nil {
+		t.Fatal("a timeout carrying a relabelled certificate must not verify")
+	}
+}
+
+// Hash case does not make two certificates "conflict", and does not make the
+// same block look like another to the prepare rule.
+func TestHashCaseIsNormalized(t *testing.T) {
+	cs := map[uint64]Committee{0: seats("m1", "m2", "m3", "m4"), 1: seats("m1", "m2", "m3", "m4")}
+	v := verifierFor(cs)
+	lower := makePQC(9, 0, "0xabcd", "m1", "m2", "m3")
+	upper := *lower
+	upper.BlockHash = "0xABCD"
+	if err := v.VerifyPQC(&upper); err != nil {
+		t.Fatalf("the signed message normalizes case: %v", err)
+	}
+	high, err := v.VerifyTC(makeTC(9, 1, makeTimeout("m1", 9, 1, lower), makeTimeout("m2", 9, 1, &upper), makeTimeout("m3", 9, 1, nil)))
+	if err != nil {
+		t.Fatalf("the same certificate in two cases is not a conflict: %v", err)
+	}
+	if r := CheckPrepare(nil, 2, "0xabcd", makeTC(9, 1), high); r != None {
+		t.Fatalf("the value rule must compare hashes case-insensitively, got %v", r)
 	}
 }
