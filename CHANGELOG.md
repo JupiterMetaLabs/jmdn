@@ -7,6 +7,16 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- **Forwarded client IPs can no longer be chosen by the client.** Behind a trusted proxy, jmdn took the left-most `X-Forwarded-For` entry and any `CF-Connecting-IP` header. A cloud load balancer passes both through from the client, so a client could pick its own IP and step around the per-IP rate limits (or claim an address in `trusted_clients`). `X-Forwarded-For` is now read from the right (at most 32 entries), skipping `trusted_proxies` and `cloudflare_proxies`. `CF-Connecting-IP` is honoured only from peers in the new `security.cloudflare_proxies`. `X-Real-IP` is used only when there is no `X-Forwarded-For`.
+
+### Upgrade notes
+
+- **Behind Cloudflare:** add the Cloudflare edge ranges to `security.cloudflare_proxies` (they may stay in `trusted_proxies` too). `CF-Connecting-IP` is honoured only when Cloudflare connects directly; with Cloudflare in front of another proxy (e.g. a cloud load balancer), its edge appears in `X-Forwarded-For` and is skipped as a trusted hop.
+- **Behind a Google Cloud load balancer:** list Google's proxy ranges (`35.191.0.0/16`, `130.211.0.0/22`) **and** the load balancer's frontend IP(s) in `security.trusted_proxies`. The load balancer appends `<client>,<frontend IP>`, so without the frontend IP the frontend IP is taken as the client.
+- **No proxy in front:** nothing changes (empty lists trust nobody).
+
 ## [3.0.0-beta.5]
 
 Upgrade scripts and docs, plus a dependency security update. No consensus, protocol, schema or configuration change.

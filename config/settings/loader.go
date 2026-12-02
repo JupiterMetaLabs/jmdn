@@ -310,6 +310,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("security.global_burst", d.Security.GlobalBurst)
 	v.SetDefault("security.trust_forwarded_headers", d.Security.TrustForwardedHeaders)
 	v.SetDefault("security.trusted_proxies", d.Security.TrustedProxies)
+	v.SetDefault("security.cloudflare_proxies", d.Security.CloudflareProxies)
 	v.SetDefault("security.trusted_clients", d.Security.TrustedClients)
 	v.SetDefault("security.explorer_api_key", d.Security.ExplorerAPIKey)
 	v.SetDefault("security.jwt_secret", d.Security.JWTSecret)
