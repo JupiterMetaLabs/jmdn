@@ -80,7 +80,11 @@ type SecurityConfig struct {
 
 	// Proxy Configuration (Cloud Native / Load Balancer Support)
 	TrustForwardedHeaders bool     `mapstructure:"trust_forwarded_headers" yaml:"trust_forwarded_headers"` // Helper to enable X-Forwarded-For logic
-	TrustedProxies        []string `mapstructure:"trusted_proxies" yaml:"trusted_proxies"`                 // List of IP/CIDR to trust for headers (e.g. LB IPs)
+	TrustedProxies        []string `mapstructure:"trusted_proxies" yaml:"trusted_proxies"`                 // IP/CIDR of proxies whose X-Forwarded-For entries are trusted (e.g. LB ranges and frontend IPs)
+	// CloudflareProxies — Cloudflare edge ranges. CF-Connecting-IP is honoured
+	// only from these peers (Cloudflare overwrites it; other proxies pass a
+	// client's own copy through). Empty: the header is ignored.
+	CloudflareProxies []string `mapstructure:"cloudflare_proxies" yaml:"cloudflare_proxies"`
 
 	// Trusted Clients — IPs/CIDRs that bypass rate limiting entirely.
 	// Use for co-located internal services (e.g. orchestrator on localhost, VPC peers).
