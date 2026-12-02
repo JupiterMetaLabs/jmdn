@@ -224,7 +224,9 @@ func (r *Router) DeployContract(ctx context.Context, req *proto.DeployContractRe
 // submitted as signed transactions. Each call gets its own fresh StateDB so
 // concurrent requests don't race on shared state.
 func (r *Router) ExecuteContract(ctx context.Context, req *proto.ExecuteContractRequest) (*proto.ExecutionResult, error) {
-	logger().Info(ctx, "Executing contract",
+	// Debug, not Info: eth_call is the busiest RPC and any client can drive
+	// it; the RPC access line already records each call.
+	logger().Debug(ctx, "Executing contract",
 		ion.String("caller", req.Caller),
 		ion.String("contract", req.ContractAddress))
 
@@ -280,7 +282,7 @@ func (r *Router) ExecuteContract(ctx context.Context, req *proto.ExecuteContract
 
 	// Deliberately no CommitToDB: the per-request StateDB is discarded.
 
-	logger().Info(ctx, "Contract execution simulated",
+	logger().Debug(ctx, "Contract execution simulated",
 		ion.Uint64("gas_used", result.GasUsed),
 		ion.Int("return_data_size", len(result.ReturnData)))
 

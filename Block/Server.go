@@ -156,7 +156,6 @@ func checkTransferBasics(tx *config.Transaction) error {
 }
 
 // SubmitRawTransaction handles pre-signed raw transactions with security validations
-
 func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, origin TxOrigin) (string, error) {
 	// Reject a transaction with no sender before anything dereferences tx.From.
 	if err := Security.CheckTransactionShape(tx); err != nil {
@@ -236,9 +235,10 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 	span.SetAttributes(attribute.Bool("security_checks_passed", true))
 
 	// Basic transaction validation. A zero-value transfer with no data and a
-	// transfer to the sender's own address are valid, as on Ethereum: wallets
-	// use a 0-value self-transfer to cancel or replace a pending transaction,
-	// and both pay gas like any other transfer.
+	// transfer to the sender's own address are valid, as on Ethereum, and pay
+	// gas like any other transfer. (A same-nonce transaction does not replace
+	// a pending one here: the orchestrator keeps the first per sender and
+	// nonce, and refuses a nonce below the account's.)
 	if err := checkTransferBasics(tx); err != nil {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "validation_failed"))
