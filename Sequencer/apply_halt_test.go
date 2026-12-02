@@ -26,17 +26,29 @@ func (h *haltRecordStore) PutSyncKV(_ string, v []byte) error {
 	return nil
 }
 
-// A node whose block apply is halted does not start a consensus round.
-func TestStart_RefusesWhileApplyHalted(t *testing.T) {
-	DB_OPs.SetGlobalHandle(&haltRecordStore{reason: "block 8 failed after committing contract state"})
+// useHaltStore installs st as the node's store for one test. The block-apply
+// halt state is process-wide and reads its record only once (until a clear),
+// so a test that left it loaded would hide st's record from this one: forget
+// it first, against an empty store so st is not erased. When the test ends the
+// halt is cleared (while st is still installed) and the store removed.
+func useHaltStore(t *testing.T, st *haltRecordStore) {
+	t.Helper()
+	DB_OPs.SetGlobalHandle(&haltRecordStore{})
+	if _, err := BlockProcessing.ClearApplyHalt(); err != nil {
+		t.Fatalf("reset the halt state: %v", err)
+	}
+	DB_OPs.SetGlobalHandle(st)
 	t.Cleanup(func() { DB_OPs.SetGlobalHandle(nil) })
-	// The halt is process-wide: lift it so no later test in this package is
-	// refused (cleanups run last-in first-out, so the store is still set).
 	t.Cleanup(func() {
 		if _, err := BlockProcessing.ClearApplyHalt(); err != nil {
 			t.Errorf("clear the halt: %v", err)
 		}
 	})
+}
+
+// A node whose block apply is halted does not start a consensus round.
+func TestStart_RefusesWhileApplyHalted(t *testing.T) {
+	useHaltStore(t, &haltRecordStore{reason: "block 8 failed after committing contract state"})
 
 	err := (&Consensus{}).Start(&config.ZKBlock{BlockNumber: 9})
 	if !errors.Is(err, BlockProcessing.ErrApplyHalted) {
@@ -48,8 +60,7 @@ func TestStart_RefusesWhileApplyHalted(t *testing.T) {
 // vote request, nothing for the committee to certify. (A zero Consensus would
 // panic past this point, so returning the error proves nothing else ran.)
 func TestStart_RefusesWhileDiskLow(t *testing.T) {
-	DB_OPs.SetGlobalHandle(&haltRecordStore{})
-	t.Cleanup(func() { DB_OPs.SetGlobalHandle(nil) })
+	useHaltStore(t, &haltRecordStore{})
 	calls := 0
 	prev := startDiskCheck
 	startDiskCheck = func() error {
@@ -67,13 +78,7 @@ func TestStart_RefusesWhileDiskLow(t *testing.T) {
 // A store latched as diverged halts block apply and Start refuses before any
 // round begins.
 func TestStart_RefusesWhileStoreDiverged(t *testing.T) {
-	DB_OPs.SetGlobalHandle(&haltRecordStore{})
-	t.Cleanup(func() { DB_OPs.SetGlobalHandle(nil) })
-	t.Cleanup(func() {
-		if _, err := BlockProcessing.ClearApplyHalt(); err != nil {
-			t.Errorf("clear the halt: %v", err)
-		}
-	})
+	useHaltStore(t, &haltRecordStore{})
 	DB_OPs.SetStoreDivergedCheck(func() error { return fmt.Errorf("%w: seq 41", thebedb.ErrDiverged) })
 	t.Cleanup(func() { DB_OPs.SetStoreDivergedCheck(nil) })
 	prev := startDiskCheck

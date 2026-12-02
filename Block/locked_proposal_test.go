@@ -29,7 +29,7 @@ func fillAll(t *testing.T, b *config.ZKBlock, seed byte) {
 			}
 		case reflect.Array:
 			f.Index(0).SetUint(uint64(seed) + 1)
-		case reflect.Ptr:
+		case reflect.Pointer:
 			p := reflect.New(f.Type().Elem())
 			if p.Elem().Kind() == reflect.Array {
 				p.Elem().Index(0).SetUint(uint64(seed) + 1)
