@@ -1,6 +1,7 @@
 package Block
 
 import (
+	"math/big"
 	"testing"
 
 	"gossipnode/config"
@@ -8,18 +9,23 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-func TestIsSelfTransfer(t *testing.T) {
-	a1 := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	a2 := a1 // same address, distinct pointer
+// A zero-value transfer with no data and a transfer to the sender's own address
+// are accepted, as on Ethereum (a 0-value self-transfer is how wallets cancel a
+// pending transaction). Only a missing value is refused.
+func TestCheckTransferBasics(t *testing.T) {
+	a := common.HexToAddress("0x1111111111111111111111111111111111111111")
 	b := common.HexToAddress("0x2222222222222222222222222222222222222222")
-
-	if !isSelfTransfer(&config.Transaction{From: &a1, To: &a2}) {
-		t.Fatal("same address behind distinct pointers must be a self-transfer")
+	self := a
+	for name, tx := range map[string]*config.Transaction{
+		"zero value, no data":  {From: &a, To: &b, Value: big.NewInt(0)},
+		"self-transfer":        {From: &a, To: &self, Value: big.NewInt(5)},
+		"zero-value self-send": {From: &a, To: &self, Value: new(big.Int)},
+	} {
+		if err := checkTransferBasics(tx); err != nil {
+			t.Fatalf("%s must be accepted: %v", name, err)
+		}
 	}
-	if isSelfTransfer(&config.Transaction{From: &a1, To: &b}) {
-		t.Fatal("different addresses flagged")
-	}
-	if isSelfTransfer(&config.Transaction{From: &a1, To: nil}) {
-		t.Fatal("contract creation flagged")
+	if err := checkTransferBasics(&config.Transaction{From: &a, To: &b}); err == nil {
+		t.Fatal("a missing value must be refused")
 	}
 }

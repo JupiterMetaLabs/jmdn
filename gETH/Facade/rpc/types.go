@@ -25,6 +25,9 @@ type Response struct {
 type Error struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	// Data carries extra error detail, e.g. the revert data of an eth_call
+	// (go-ethereum's DataError). Omitted when empty.
+	Data any `json:"data,omitempty"`
 }
 
 // RespOK builds a success response. v=nil produces "result":null (pending).

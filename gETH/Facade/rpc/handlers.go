@@ -890,9 +890,26 @@ func parseBlockTag(ctx context.Context, be Service.Service, tag string) (*big.In
 
 func finish(req Request, v any, err error) (Response, error) {
 	if err != nil {
+		// An error that carries its own JSON-RPC code and data (an EVM revert)
+		// is answered with them, as go-ethereum does: code 3, the reason in the
+		// message and the revert data in "data".
+		var de dataError
+		if errors.As(err, &de) {
+			r := RespErr(req.ID, de.ErrorCode(), de.Error())
+			r.Error.Data = de.ErrorData()
+			return r, nil
+		}
 		return RespErr(req.ID, -32000, publicErrorMessage(context.Background(), err)), nil
 	}
 	return RespOK(req.ID, v), nil
+}
+
+// dataError is an error with its own JSON-RPC code and data
+// (Service.RevertError).
+type dataError interface {
+	error
+	ErrorCode() int
+	ErrorData() interface{}
 }
 
 func invalidParams(req Request, msg string) (Response, error) {

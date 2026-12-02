@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -145,14 +144,18 @@ func submitRawTransaction(c *gin.Context) {
 	})
 }
 
-// SubmitRawTransaction handles pre-signed raw transactions with security validations
-// isSelfTransfer reports whether tx sends to its own sender. It compares the
-// addresses, not the pointers: two distinct pointers to one address are a
-// self-transfer.
-func isSelfTransfer(tx *config.Transaction) bool {
-	return tx.To != nil && tx.From != nil && *tx.To == *tx.From
+// checkTransferBasics refuses a transaction the apply path cannot read: a
+// missing value. A remote submission can omit value entirely, and both the
+// signed and internal-deployment paths reach here (SEC-02); a nil value would
+// be dereferenced later.
+func checkTransferBasics(tx *config.Transaction) error {
+	if tx.Value == nil {
+		return errors.New("transaction value must not be nil")
+	}
+	return nil
 }
 
+// SubmitRawTransaction handles pre-signed raw transactions with security validations
 func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, origin TxOrigin) (string, error) {
 	// Reject a transaction with no sender before anything dereferences tx.From.
 	if err := Security.CheckTransactionShape(tx); err != nil {
@@ -231,32 +234,15 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 
 	span.SetAttributes(attribute.Bool("security_checks_passed", true))
 
-	// Basic transaction validation
-	// Guard tx.Value == nil BEFORE arithmetic: a remote submission can omit
-	// value entirely, and both the signed and internal-deployment paths reach
-	// here (SEC-02). A nil deref here is a remote unauthenticated node crash.
-	if tx.Value == nil {
-		span.RecordError(errors.New("transaction value is nil"))
+	// Basic transaction validation. A zero-value transfer with no data and a
+	// transfer to the sender's own address are valid, as on Ethereum, and pay
+	// gas like any other transfer. (A same-nonce transaction does not replace
+	// a pending one here: the orchestrator keeps the first per sender and
+	// nonce, and refuses a nonce below the account's.)
+	if err := checkTransferBasics(tx); err != nil {
+		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "validation_failed"))
-		return "", errors.New("transaction value must not be nil")
-	}
-	if tx.Value.Cmp(big.NewInt(0)) == 0 || tx.Value.String() == "" {
-		if len(tx.Data) == 0 || tx.Data == nil {
-			span.RecordError(errors.New("value is 0/empty AND data is 0/empty"))
-			span.SetAttributes(attribute.String("status", "validation_failed"))
-			duration := time.Since(startTime).Seconds()
-			span.SetAttributes(attribute.Float64("duration", duration))
-			return "", errors.New("invalid transaction: value is 0/empty AND data is 0/empty")
-		}
-	}
-
-	// Check that To and From addresses are not the same (not checked in security checks)
-	if isSelfTransfer(tx) {
-		span.RecordError(errors.New("invalid transaction: To and From address are the same"))
-		span.SetAttributes(attribute.String("status", "validation_failed"))
-		duration := time.Since(startTime).Seconds()
-		span.SetAttributes(attribute.Float64("duration", duration))
-		return "", errors.New("invalid transaction: To and From address are the same")
+		return "", err
 	}
 
 	txHash := tx.Hash.Hex()
