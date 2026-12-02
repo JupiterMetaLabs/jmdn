@@ -249,7 +249,15 @@ if [ "$SUCCESS" = true ] && { [ "${SVC_MANAGER}" = "systemd" ] || [ "${SVC_MANAG
             break
         fi
         if [ "$waited" -ge "$STORE_OPEN_TIMEOUT" ]; then
-            log_warn "jmdn is running but did not log \"thebedb: db init OK\" within ${STORE_OPEN_TIMEOUT}s; check its log before relying on this node."
+            if [ "${SVC_MANAGER}" = launchd ]; then
+                # launchd's status only says the job is loaded: KeepAlive keeps
+                # a crash-looping jmdn "running". No store line means no proof
+                # it started: treat it as a failed start (stop + manual steps).
+                log_error "jmdn did not log \"thebedb: db init OK\" within ${STORE_OPEN_TIMEOUT}s (launchd cannot tell a crash loop from a running job)."
+                SUCCESS=false
+            else
+                log_warn "jmdn is running but did not log \"thebedb: db init OK\" within ${STORE_OPEN_TIMEOUT}s; check its log before relying on this node."
+            fi
             break
         fi
         sleep "$HEALTH_DELAY"
@@ -290,7 +298,11 @@ else
     # told apart from any other failed start: rolling back could put the
     # previous binary on it. Stop and leave the decision to the operator.
     if [ "${SVC_MANAGER}" != "systemd" ]; then
-        svc_stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+        if [ "${SVC_MANAGER}" = launchd ] && [ -n "${LAUNCHD_PLIST}" ]; then
+            launchctl unload -w "${LAUNCHD_PLIST}" >/dev/null 2>&1 || true   # KeepAlive would undo `launchctl stop`; the next deploy re-enables it
+        else
+            svc_stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+        fi
         log_error "NOT rolling back automatically on ${SVC_MANAGER}: a diverged store cannot be detected here."
         log_error "jmdn is stopped; the new binary is in ${BINARY_DEST}, the previous one in ${BINARY_BAK}."
         log_error "Find out why: as the service's user, run jmdn in the foreground FROM ITS DATA DIRECTORY (its store paths are relative):"
