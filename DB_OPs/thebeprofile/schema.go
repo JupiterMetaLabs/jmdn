@@ -244,6 +244,15 @@ CREATE INDEX IF NOT EXISTS idx_txn_to_block_desc
     ON transactions(to_addr, block_number DESC, tx_index DESC)
     WHERE to_addr IS NOT NULL;
 
+-- Historical nonce (eth_getTransactionCount at a block number, reader
+-- GetSentTxNonceHighWater): max(block_number) and max(nonce) over a sender's
+-- rows at or below a height. idx_txn_from_block_desc finds the rows but not
+-- the nonce, so every call read each row from the table; with nonce in the
+-- index the query is an index-only scan. Built once, at the first startup
+-- after the upgrade (IF NOT EXISTS, like the rest of this DDL).
+CREATE INDEX IF NOT EXISTS idx_txn_from_block_nonce
+    ON transactions(from_addr, block_number, nonce);
+
 -- ================================================================
 -- 5) zk_proofs (SQL — Append Only — Create Read)
 -- One ZK proof per block (1:1 FK to blocks).

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gossipnode/internal/locking"
 	"gossipnode/internal/roundlock"
 	"gossipnode/internal/saferun"
 
@@ -74,6 +75,7 @@ import (
 	"gossipnode/messaging/directMSG"
 	"gossipnode/metrics"
 	"gossipnode/node"
+	"gossipnode/pkg/diskguard"
 	"gossipnode/profiler"
 	"gossipnode/seednode"
 	seedcommittee "gossipnode/seednode/committee"
@@ -87,6 +89,13 @@ import (
 	"github.com/rs/zerolog/log"
 	"go.uber.org/zap"
 )
+
+// exitStoreDiverged is the exit code for a store that thebedb.New refuses as
+// diverged (thebedb.ErrDiverged). The systemd unit lists it in
+// RestartPreventExitStatus (Scripts/install_services.sh): a restart cannot
+// fix the store, so systemd leaves the node stopped for a rebuild. 65 is
+// EX_DATAERR in sysexits.h.
+const exitStoreDiverged = 65
 
 var (
 	MainAM interfaces.AppGoroutineManagerInterface
@@ -941,6 +950,11 @@ func main() {
 	if w := messaging.PeriodCapWarning(); w != "" {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w) //nolint:forbidigo // CLI output: boot warning printed before the logger is up, like the posture refusal above.
 	}
+	// Committee locking rule preconditions (messaging/locking_wiring.go).
+	if err := messaging.ValidateLockingConfig(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
+		os.Exit(1)
+	}
 	// W1: chain-anchored committee pool preconditions (committee_anchor.go).
 	if err := messaging.ValidateCommitteeAnchorConfig(); err != nil {
 		fmt.Printf("Refusing to start: %v\n", err)
@@ -1209,11 +1223,35 @@ func main() {
 		fmt.Fprintln(os.Stderr, "thebedb: sql engine OK")
 
 		db, err := thebedb.New(kvStore, sqlEngine, thebedb.WithProfileRegistry(reg))
+		if errors.Is(err, thebedb.ErrDiverged) {
+			// The store's KV log and SQL projection disagree (a KV commit
+			// failed after its SQL commit). Restarting cannot fix it: exit
+			// with exitStoreDiverged, which the systemd unit does not
+			// restart (RestartPreventExitStatus), and rebuild the store.
+			fmt.Fprintf(os.Stderr, "FATAL thebedb: the node's store diverged and must be rebuilt (see docs/block-apply-halt.md, \"Store diverged\"); not restarting: %v\n", err) //nolint:forbidigo // CLI output: fatal boot error printed before exit, like the other thebedb init failures; the logger may not be up yet.
+			if logger := mainLogger(); logger != nil {
+				logger.Error(context.Background(), "thebedb: the node's store diverged and must be rebuilt; refusing to start", err)
+			}
+			// Record the block-apply halt before exiting: a binary that
+			// predates this check (a deploy rollback target) honours a
+			// recorded halt and applies nothing on the diverged store.
+			haltFile := cfg.Storage.HaltFile
+			if haltFile == "" {
+				haltFile = DB_OPs.DefaultApplyHaltFile(cfg.Thebe.KVPath)
+			}
+			if herr := DB_OPs.RecordApplyHaltAtBoot(kvStore, haltFile, "the node's store diverged (KV log and SQL projection disagree) and must be rebuilt: "+err.Error()); herr != nil {
+				fmt.Fprintf(os.Stderr, "FATAL thebedb: the block-apply halt could not be recorded either (do not start an older binary on this store): %v\n", herr) //nolint:forbidigo // CLI output before exit, as above.
+			}
+			os.Exit(exitStoreDiverged)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FATAL thebedb: db init failed: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Fprintln(os.Stderr, "thebedb: db init OK")
+		// Block apply, reconciliation and proposing refuse once the store
+		// latches as diverged at runtime (BlockProcessing.HaltIfStoreDiverged).
+		DB_OPs.SetStoreDivergedCheck(db.Diverged)
 		// Closes Badger (KV) and the write pool (SQL), but only when no state
 		// write is in flight (DB_OPs.CloseThebeDBGated): it first takes the
 		// state-apply lock (live block apply, revoke+rollback, reconciliation)
@@ -1268,6 +1306,32 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, "thebedb: CDC pipeline running")
+		}
+
+		// Disk guard (pkg/diskguard): say what is watched, so an operator whose
+		// Postgres data lives on another volume sees it is not covered.
+		if logger := mainLogger(); logger != nil {
+			logger.Info(context.Background(), "disk guard: "+diskguard.Describe(cfg))
+		}
+		// Block-apply halt file (F2): allocate it now, before any block is
+		// applied, so a halt recorded on a full disk is an in-place overwrite.
+		haltFile := cfg.Storage.HaltFile
+		if haltFile == "" {
+			haltFile = DB_OPs.DefaultApplyHaltFile(cfg.Thebe.KVPath)
+		}
+		DB_OPs.SetApplyHaltFile(haltFile)
+		if err := DB_OPs.PrepareApplyHaltFile(); err != nil {
+			if logger := mainLogger(); logger != nil {
+				logger.Error(context.Background(), "block-apply halt file could not be prepared; a halt recorded on a full disk may not survive a restart", err,
+					ion.String("path", haltFile))
+			}
+		} else if logger := mainLogger(); logger != nil {
+			if reason, rerr := DB_OPs.RecordedApplyHaltFile(); rerr == nil && reason != "" {
+				logger.Warn(context.Background(), "block-apply halt file holds a recorded halt; block apply stays stopped until it is cleared (after a rebuild, remove this file with the store)",
+					ion.String("path", haltFile), ion.String("reason", reason))
+			} else {
+				logger.Info(context.Background(), "block-apply halt file ready", ion.String("path", haltFile))
+			}
 		}
 
 		// Report the CDC slot when it is inactive, lagging or invalidated, any
@@ -1399,6 +1463,10 @@ func main() {
 		// The time each height was first proposed, so the period bound does
 		// not restart at a restart (roundlock.Pace).
 		roundlock.DefaultPace.SetStore(DB_OPs.ConsensusLockStore{}, "pacelock:")
+		// Committee locking rule (internal/locking): this member's prepares,
+		// commits, timeouts and lock, durable for the same reason.
+		locking.Default.SetStore(DB_OPs.ConsensusLockStore{}, "locking:")
+		MessagePassing.SetLockingVerifier(messaging.LockingVerifierAt)
 		fmt.Fprintln(os.Stderr, "thebedb: gateway + handle factory enabled")
 
 		// Finish any tx apply that was interrupted by the previous shutdown
@@ -1663,6 +1731,9 @@ func main() {
 
 	// Set the host instance for broadcast messaging
 	messaging.SetHostInstance(n.Host)
+	// Committee locking rule: lets the sequencer fetch a locked block's body
+	// from the members who prepared it when it does not hold it.
+	Sequencer.SetLockingHost(n.Host)
 	profiler.RegisterHost(n.Host)
 
 	// AVC M4 Decision A — install this node's peer ID so it can produce RANDAO

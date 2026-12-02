@@ -758,8 +758,12 @@ func (b blsVerifier) VerifyVote(v committee.Vote, chainID, height uint64, _ []by
 	if v.Approve {
 		vote = 1
 	}
-	if BLS_Verifier.VerifyForBlock(resp, chainID, height, b.bindings, b.consensusHash, vote) == nil {
+	if VerifyCertResponse(resp, chainID, height, b.bindings, b.consensusHash, vote) == nil {
 		return true
+	}
+	if LockingActive(height) {
+		// No legacy form exists for a COMMIT signature.
+		return false
 	}
 	if !RejectLegacyVotes {
 		if BLS_Verifier.Verify(resp, vote) == nil {
@@ -808,6 +812,9 @@ func VerifyCertificateForRound(
 	height uint64,
 	rc RoundContext,
 ) (CertificateResult, error) {
+	if LockingActive(height) && (!CommitteeV2Enabled || !periodIsAnchored(EpochForHeight(height))) {
+		return CertificateResult{}, ErrLockingNeedsCommitteeV2
+	}
 	if !CommitteeV2Enabled {
 		// Byte-identical to today: the legacy verifier over the alphabetically
 		// capped eligible set. rc is ignored on this path by design - the legacy
@@ -861,19 +868,37 @@ func VerifySyncedBlockCertificate(block *config.ZKBlock, responses []BLS_Signer.
 	return relaxForTrustedSequencer("thebesync", res, err, responses, blockHashHex, consensusHashHex, height)
 }
 
+// verifyOnSeatedCommittee adopts the block's boundary VDF proof (idempotent,
+// safe before the certificate — see the call sites) and checks the certificate
+// against the committee seated for the block's own round. It is the one body
+// shared by the locking path, the anchored (Stage-2) path, and Fallback 1. (#10)
+func verifyOnSeatedCommittee(block *config.ZKBlock, responses []BLS_Signer.BLSresponse) (CertificateResult, error) {
+	adoptSyncedBoundaryProof(block)
+	return VerifyCertificateForRound(responses, block.BlockHash.Hex(), block.ConsensusHashHex(), block.BlockNumber, RoundContextForBlock(block))
+}
+
 // verifySyncedBlockCertificateStrict is VerifySyncedBlockCertificate without
 // the TrustSequencerCertificate override.
 func verifySyncedBlockCertificateStrict(block *config.ZKBlock, responses []BLS_Signer.BLSresponse) (CertificateResult, error) {
 	blockHashHex, consensusHashHex, height := block.BlockHash.Hex(), block.ConsensusHashHex(), block.BlockNumber
-	if CommitteeV2Enabled && periodIsAnchored(EpochForHeight(height)) {
+	anchored := CommitteeV2Enabled && periodIsAnchored(EpochForHeight(height))
+	if LockingActive(height) {
+		// The locking rule is defined over the seated committee of the block's
+		// own round. No legacy, current-pool or pool-wide fallback: without the
+		// seated, anchored committee the certificate cannot be checked at all.
+		if !anchored {
+			return CertificateResult{}, ErrLockingNeedsCommitteeV2
+		}
+		return verifyOnSeatedCommittee(block, responses)
+	}
+	if anchored {
 		// Stage 2: this block's committee is seeded by ENTROPY(EpochForSlot(slot)).
 		// On a boundary block that entropy arrives in the block's own VdfProof, so
 		// adopt the proof first. Safe before the certificate: the proof is checked
 		// against this node's own mix(E-1) and the pinned group and T, so a valid
 		// proof is the one correct value whoever relays it, and Publish is idempotent.
-		adoptSyncedBoundaryProof(block)
-		rc := RoundContextForBlock(block)
-		return VerifyCertificateForRound(responses, blockHashHex, consensusHashHex, height, rc)
+		// (adoptSyncedBoundaryProof is inside verifyOnSeatedCommittee.)
+		return verifyOnSeatedCommittee(block, responses)
 	}
 
 	legacy, err := VerifyCertificate(responses, blockHashHex, consensusHashHex, height)
@@ -883,9 +908,7 @@ func verifySyncedBlockCertificateStrict(block *config.ZKBlock, responses []BLS_S
 
 	// Fallback 1: the live receive path's check.
 	if CommitteeV2Enabled {
-		adoptSyncedBoundaryProof(block)
-		rc := RoundContextForBlock(block)
-		if round, verr := VerifyCertificateForRound(responses, blockHashHex, consensusHashHex, height, rc); verr == nil && round.Reached {
+		if round, verr := verifyOnSeatedCommittee(block, responses); verr == nil && round.Reached {
 			log.Warn().Uint64("height", height).
 				Int("legacy_yes", legacy.YesVotes).Int("legacy_threshold", legacy.Threshold).
 				Int("seated_yes", round.YesVotes).Int("seated_threshold", round.Threshold).
@@ -1043,7 +1066,9 @@ func TallyAgainst(
 		// decides whether an EMPTY bound key is tolerated, and the legacy
 		// source supplies empty keys - so requiring the binding is safe exactly
 		// when the authenticated snapshot is pinned.
-		RequireKeyBinding: EnforceCommitteeRegistry && seedAuthorityPinned(),
+		// At a locked height a seat always needs its bound key: the rule
+		// counts signers of the seated committee and nothing else.
+		RequireKeyBinding: (EnforceCommitteeRegistry && seedAuthorityPinned()) || LockingActive(height),
 	})
 	if err != nil {
 		return out, err

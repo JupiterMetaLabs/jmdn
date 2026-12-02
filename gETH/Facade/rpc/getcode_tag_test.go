@@ -30,7 +30,7 @@ func TestGetCode_BlockTagOptional(t *testing.T) {
 	}{
 		{"omitted", []any{addr}, 10},
 		{"latest", []any{addr, "latest"}, 10},
-		{"hex", []any{addr, "0x5"}, 5},
+		{"hex tip", []any{addr, "0xa"}, 10},
 	}
 	for _, c := range cases {
 		svc := &codeService{finalityService: finalityService{head: 10, finalized: 8}}

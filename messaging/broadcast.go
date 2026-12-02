@@ -26,6 +26,7 @@ import (
 	"gossipnode/messaging/BlockProcessing"
 	GROHelper "gossipnode/messaging/common"
 	"gossipnode/metrics"
+	"gossipnode/pkg/diskguard"
 
 	"github.com/JupiterMetaLabs/goroutine-orchestrator/manager/local"
 	"github.com/JupiterMetaLabs/ion"
@@ -1451,7 +1452,9 @@ retry:
 		delay *= 2
 		// Any error now leaves the state holding the block: its transactions
 		// stay marked, so a later failure no longer reports ErrBlockKeptApplied.
-		if err = applyAndStoreBlock(ctx, block); err == nil {
+		// The disk guard is bypassed: this completes a block already applied,
+		// and refusing it would end in the halt below.
+		if err = applyAndStoreBlock(diskguard.WithBypass(ctx), block); err == nil {
 			broadcastLogger().Info(ctx, "Certified block completed on the producer after its store failed",
 				ion.Uint64("block_number", block.BlockNumber),
 				ion.String("block_hash", block.BlockHash.Hex()),

@@ -214,6 +214,20 @@ type StorageSettings struct {
 	LightKeepBlocks uint64 `mapstructure:"light_keep_blocks" yaml:"light_keep_blocks"`
 	// PruneInterval: how often a light node checks for log to prune.
 	PruneInterval time.Duration `mapstructure:"prune_interval" yaml:"prune_interval"`
+	// MinFreeMB: block apply is refused (retryable; nothing written) while any
+	// watched volume has less free space than this, in MiB. 0 disables the
+	// guard. Watched: thebe.kv_path, thebe.cdc.log_path and dlq_path when CDC
+	// is enabled, and WatchPaths. See pkg/diskguard.
+	MinFreeMB uint64 `mapstructure:"min_free_mb" yaml:"min_free_mb"`
+	// WatchPaths: further paths whose volumes the disk guard checks, such as
+	// the Postgres data directory when it is on another volume (jmdn cannot
+	// discover it from its database role).
+	WatchPaths []string `mapstructure:"watch_paths" yaml:"watch_paths"`
+	// HaltFile: a small pre-allocated file that records a block-apply halt
+	// next to the KV record, so the halt survives a restart even when the disk
+	// was full when it was recorded. "" (default) puts it next to
+	// thebe.kv_path (block-apply-halt in the KV directory's parent).
+	HaltFile string `mapstructure:"halt_file" yaml:"halt_file"`
 }
 
 // Storage profiles.
@@ -555,6 +569,15 @@ type ConsensusSettings struct {
 	// carry the same value, set to a height the chain has not reached yet,
 	// because the reward split is read from the stored certificate. 0 = off.
 	CompactCertificateFromHeight uint64 `mapstructure:"compact_certificate_from_height" yaml:"compact_certificate_from_height"`
+
+	// LockingFromHeight: from this block height on, a block is certified under
+	// the committee locking rule (internal/locking, docs/finality.md §4):
+	// PREPARE then COMMIT, with a timeout certificate before each new period,
+	// so a deviating sequencer cannot get two blocks certified at one height.
+	// A FLEET-AGREED parameter: every node and the sequencer must carry the
+	// same value, set in one coordinated upgrade to a height the chain has not
+	// reached yet (old nodes would keep signing under the old rule). 0 = off.
+	LockingFromHeight uint64 `mapstructure:"locking_from_height" yaml:"locking_from_height"`
 
 	// HeaderBindingFromHeight: from this block height on, BlockHash covers the
 	// coinbase, zkvm address and timestamp as well as the transactions, and

@@ -318,7 +318,9 @@ func verifyCertAndAggregate(cert []config.CertSigner, prevHeight uint64, prevHas
 	if prevConsensusHashHex == "" {
 		return nil, fmt.Errorf("entropy: parent block %d has no consensus hash", prevHeight)
 	}
-	msg, err := BLS_Signer.CanonicalVoteMessageV3(BLS_Signer.DomainChainID(), prevHeight, prevHashHex, prevConsensusHashHex, 1)
+	// The message the parent's certificate signed: a v3 approval, or a COMMIT
+	// at a locked height (certAggregateMessage).
+	msg, err := certAggregateMessage(BLS_Signer.DomainChainID(), prevHeight, prevHashHex, prevConsensusHashHex)
 	if err != nil {
 		return nil, fmt.Errorf("entropy: building parent vote message: %w", err)
 	}

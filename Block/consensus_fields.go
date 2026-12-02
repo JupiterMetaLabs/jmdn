@@ -15,6 +15,7 @@ package Block
 
 import (
 	"fmt"
+	"strings"
 
 	"gossipnode/Security"
 	"gossipnode/Sequencer"
@@ -93,10 +94,43 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	if messaging.EnforceSlotRecoveryGate && !messaging.SlotStoreReady() {
 		return fmt.Errorf("attachAVCConsensusFields: SlotStore not recovered — refusing to propose block %d until this node's slot/epoch clock is confirmed consistent with its committed history", block.BlockNumber)
 	}
+	// Committee locking rule: if the height is locked on a block, the only
+	// proposal that can be certified is that block, so propose it instead of
+	// the submitted one and tell the orchestrator the submitted transactions
+	// did not land.
+	// supersededReport, when set, tells the orchestrator the submitted block was
+	// superseded by the locked one. It is sent only at the end of this function,
+	// once the locked block is fully assembled and about to be proposed — never
+	// here, before adoption, because a failure in a later assembly step (fee
+	// split, committee anchor, VDF) would otherwise report the submitted block
+	// superseded while the locked block is never proposed, and a retry of the
+	// same submitted block would report it twice. (#4)
+	var supersededReport func()
+	if messaging.LockingActive(block.BlockNumber) {
+		locked, err := lockedProposalFn(block.BlockNumber, block.PrevHash.Bytes())
+		if err != nil {
+			return fmt.Errorf("attachAVCConsensusFields: %w", err)
+		}
+		if locked != nil && !strings.EqualFold(locked.BlockHash.Hex(), block.BlockHash.Hex()) {
+			submitted := *block
+			lockedHash := locked.BlockHash.Hex()
+			supersededReport = func() {
+				// Reported when the round ends (Sequencer.flushSupersededReports),
+				// after the submit call has returned.
+				lockedRejectionFn(&submitted, lockedHash)
+			}
+			adoptLockedBlock(block, locked)
+		}
+	}
 	block.Slot = messaging.LiveSlotFor(block.BlockNumber)
 	// R3: the proposer's own retry counter; it moves up after each failed
 	// round at this height (Sequencer.BroadcastAndProcessBlock). Verifiers
 	// read Period from the block, never from this counter.
+	//
+	// The locked height's period was already resumed above: at a locked height
+	// lockedProposalFn (Sequencer.LockedProposal) calls ResumeLockingPeriod as
+	// its first step, before this read, so a second explicit call here was
+	// redundant and has been removed. (#10)
 	block.Period = messaging.DefaultProposerPeriods.PeriodFor(block.BlockNumber)
 	// F-6 / messaging.checkConsensusBinding: that check rejects a block whose
 	// Period is nonzero with a still-zero ConsensusHash - the invariant this
@@ -227,5 +261,27 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// fields tamper-evidence without mutating BlockHash. Deterministic: every node
 	// recomputes it from the received block (messaging.checkConsensusBinding).
 	block.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(block)
+	// The block is now fully assembled as the locked block and ready to propose;
+	// only now report the submitted block superseded. (#4)
+	if supersededReport != nil {
+		supersededReport()
+	}
 	return nil
 }
+
+// adoptLockedBlock makes block the locked block: its content and identity,
+// with every field this function or the round that follows sets cleared, so
+// nothing from the earlier round (its period, certificate, anchor, fee split,
+// VDF proof) is carried into this one.
+func adoptLockedBlock(block, locked *config.ZKBlock) {
+	next := *locked
+	Sequencer.ClearRoundFields(&next)
+	*block = next
+}
+
+// lockedProposalFn and lockedRejectionFn are Sequencer.LockedProposal and
+// Sequencer.DeferSupersededReport; seams for tests.
+var (
+	lockedProposalFn  = Sequencer.LockedProposal
+	lockedRejectionFn = Sequencer.DeferSupersededReport
+)

@@ -176,6 +176,17 @@ func Get() *NodeConfig {
 	return globalCfg
 }
 
+// LockingFromHeight returns consensus.locking_from_height, or 0 before config
+// is loaded. It is the single source for the per-package lockingFromHeightFn
+// seams (messaging, MessagePassing, BLS_Signer) so the read cannot drift
+// between them. (#7)
+func LockingFromHeight() uint64 {
+	if !IsLoaded() {
+		return 0
+	}
+	return Get().Consensus.LockingFromHeight
+}
+
 // setDefaults maps DefaultConfig values into viper keys so that
 // environment variables and config file merging work correctly.
 func setDefaults(v *viper.Viper) {
@@ -331,6 +342,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.require_pinned_committee", d.Consensus.RequirePinnedCommittee)
 	v.SetDefault("consensus.committee_anchor_activation_height", d.Consensus.CommitteeAnchorActivationHeight)
 	v.SetDefault("consensus.compact_certificate_from_height", d.Consensus.CompactCertificateFromHeight)
+	v.SetDefault("consensus.locking_from_height", d.Consensus.LockingFromHeight)
 	v.SetDefault("consensus.header_binding_from_height", d.Consensus.HeaderBindingFromHeight)
 	v.SetDefault("consensus.header_addresses", d.Consensus.HeaderAddresses)
 	v.SetDefault("consensus.block_timestamp_max_future_seconds", d.Consensus.BlockTimestampMaxFutureSeconds)
@@ -423,6 +435,9 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("storage.profile", d.Storage.Profile)
 	v.SetDefault("storage.light_keep_blocks", d.Storage.LightKeepBlocks)
 	v.SetDefault("storage.prune_interval", d.Storage.PruneInterval)
+	v.SetDefault("storage.min_free_mb", d.Storage.MinFreeMB)
+	v.SetDefault("storage.watch_paths", d.Storage.WatchPaths)
+	v.SetDefault("storage.halt_file", d.Storage.HaltFile)
 }
 
 // mergeStructs merges src into dest generically.

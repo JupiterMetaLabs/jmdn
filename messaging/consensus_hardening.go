@@ -593,6 +593,11 @@ func liveAuthenticatedCommittee() (map[string]string, error) {
 
 func VerifyCertificate(responses []BLS_Signer.BLSresponse, blockHashHex, consensusHashHex string, height uint64) (CertificateResult, error) {
 	var res CertificateResult
+	if LockingActive(height) {
+		// The locking rule is defined over the seated committee of a round;
+		// this verifier has no rounds.
+		return res, ErrLockingNeedsCommitteeV2
+	}
 
 	// Denominator n: the FLEET-AGREED committee (capped, WITHOUT the local
 	// block_buddy blocklist), so the Byzantine threshold is identical on every node
@@ -633,7 +638,9 @@ func VerifyCertificate(responses []BLS_Signer.BLSresponse, blockHashHex, consens
 // the pool guarantees at least one honest signer under the BFT assumption, so
 // f colluding validator keys cannot finalize a block on their own.
 func relaxForTrustedSequencer(path string, res CertificateResult, err error, responses []BLS_Signer.BLSresponse, blockHashHex, consensusHashHex string, height uint64) (CertificateResult, error) {
-	if !TrustSequencerCertificate {
+	if !TrustSequencerCertificate || LockingActive(height) {
+		// At a locked height a certificate is accepted only at full quorum of
+		// COMMIT signatures: trusting the sequencer is what the rule removes.
 		return res, err
 	}
 	if err != nil || res.Reached {
@@ -691,8 +698,8 @@ func countEligibleYes(responses []BLS_Signer.BLSresponse, blockHashHex, consensu
 
 		// Prefer block-bound verification. Fall back to legacy only when
 		// legacy is still permitted.
-		verified := BLS_Verifier.VerifyForBlock(r, BLS_Signer.DomainChainID(), height, blockHashHex, consensusHashHex, vote) == nil
-		if !verified && !RejectLegacyVotes {
+		verified := VerifyCertResponse(r, BLS_Signer.DomainChainID(), height, blockHashHex, consensusHashHex, vote) == nil
+		if !verified && !RejectLegacyVotes && !LockingActive(height) {
 			if BLS_Verifier.Verify(r, vote) == nil {
 				verified = true
 				metrics.ConsensusLegacyVotesTotal.WithLabelValues(metrics.LegacyVoteSitePoolTally).Inc()

@@ -133,6 +133,17 @@ storage:
   profile: full
   light_keep_blocks: 10000             # minimum 1000
   prune_interval: 10m
+  # Disk guard: block apply is refused (nothing written; the node falls behind
+  # and catches up later) while any watched volume has less free space than
+  # this. Watched: thebe.kv_path, thebe.cdc.log_path / dlq_path when CDC is
+  # enabled, and watch_paths. 0 disables.
+  min_free_mb: 2048
+  # Add the Postgres data directory if it is on another volume:
+  # watch_paths: ["/var/lib/postgresql"]
+  watch_paths: []
+  # Pre-allocated block-apply halt record, so a halt survives a restart even
+  # when the disk was full. "" = block-apply-halt next to thebe.kv_path.
+  halt_file: ""
 
 # ── FastSync V2 ─────────────────────────────────────────
 fastsync:
@@ -176,6 +187,12 @@ consensus:
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
   # only once committee_anchor_activation_height is set. 0 = off.
   compact_certificate_from_height: 0
+  # Certify blocks under the committee locking rule (PREPARE, COMMIT, and a
+  # timeout certificate before each new period) from this height on, so a
+  # deviating sequencer cannot get two blocks certified at one height
+  # (docs/finality.md §4). Fleet-agreed: same value on every node and the
+  # sequencer, a height not yet reached. 0 = off.
+  locking_from_height: 0
   # From this height on, BlockHash covers the coinbase, zkvm address and
   # timestamp, and ConsensusHash also covers them and fee recipients.
   # Fleet-agreed: same value on every node and in the orchestrator

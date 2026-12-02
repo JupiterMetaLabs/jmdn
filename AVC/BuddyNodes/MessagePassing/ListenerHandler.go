@@ -1589,6 +1589,9 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		BlockHash     string `json:"block_hash"`
 		BlockNumber   uint64 `json:"block_number"`   // bind the vote to this height (v3). JSON number — sequencer emits it as a number.
 		ConsensusHash string `json:"consensus_hash"` // bind the vote to the consensus-fields digest too (v4). Empty => v3.
+		// Committee locking rule (locking_phases.go): phase, and the
+		// certificates a phase carries.
+		lockingRequest
 	}
 	// functions which retuning the response should return the same format
 	if err := json.Unmarshal([]byte(message.Message), &voteResultReq); err == nil {
@@ -1597,6 +1600,24 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		targetConsensusHash = voteResultReq.ConsensusHash
 		if targetBlockHash != "" {
 			logger().Info(context.Background(), "🎯 Target block hash from request: %s")
+		}
+		// COMMIT and TIMEOUT need no local block and no tally: the prepare or
+		// timeout certificate they carry is the evidence (locking_phases.go).
+		// BODY returns this node's copy of a proposal it received.
+		switch voteResultReq.Phase {
+		case PhaseCommit:
+			handleLockingCommit(s, listenerNode, voteResultReq.lockingRequest)
+			return
+		case PhaseTimeout:
+			handleLockingTimeout(s, listenerNode, voteResultReq.BlockNumber, voteResultReq.lockingRequest)
+			return
+		case PhaseBody:
+			handleLockingBody(s, listenerNode, voteResultReq.BlockHash)
+			return
+		case "", PhasePrepare:
+		default:
+			writeLockingRefusal(s, voteResultReq.Phase, fmt.Errorf("unknown phase %q", voteResultReq.Phase))
+			return
 		}
 	} else {
 		log.Warn().
@@ -1689,6 +1710,25 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		targetBlockNumber = localNumber
 		targetConsensusHash = localConsensusHash
 		targetPeriod = localCM.ZKBlock.Period
+	}
+
+	// The two rules never mix at one height: from consensus.locking_from_height
+	// on only a PREPARE is signed here, below it never.
+	if locked := targetBlockHash != "" && lockingActiveAt(targetBlockNumber); locked != (voteResultReq.Phase == PhasePrepare) {
+		err := fmt.Errorf("height %d: the locking rule is active=%v, request phase %q", targetBlockNumber, locked, voteResultReq.Phase)
+		logger().Warn(voteResultSpanCtx, "Refusing a vote-result request under the wrong rule for its height",
+			ion.Uint64("block_number", targetBlockNumber),
+			ion.String("phase", voteResultReq.Phase),
+			ion.String("remote_peer_id", remotePeer.String()),
+			ion.String("function", "MessagePassing.handleVoteResultRequest"))
+		writeLockingRefusal(s, voteResultReq.Phase, err)
+		return
+	}
+	if voteResultReq.Phase == PhasePrepare {
+		if err := lockingRequesterOK(remotePeer); err != nil {
+			writeLockingRefusal(s, PhasePrepare, err)
+			return
+		}
 	}
 
 	// Ensure buddy nodes are populated from the cached consensus message
@@ -1810,7 +1850,33 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 	// sequencer that restarted mid-height uses to resume above every round it
 	// already burned (messaging.ProposerPeriods).
 	roundReservedHere := false
-	if targetBlockHash != "" {
+	if voteResultReq.Phase == PhasePrepare {
+		// Locked height: the locking ledger, not roundlock, decides. Only an
+		// approval is signed; a rejection goes back unsigned with its reasons.
+		if result == 1 {
+			blsResp, err = lockingPrepare(targetBlockNumber, targetPeriod, targetBlockHash, targetConsensusHash, voteResultReq.TC)
+			if err != nil {
+				// The ledger refused (locked elsewhere, timed out, no
+				// justification). Answer as a dissent in the usual envelope,
+				// unsigned, so the sequencer sees this member's answer and
+				// its reason rather than no answer at all.
+				logger().Warn(voteResultSpanCtx, "Refusing to PREPARE",
+					ion.Uint64("block_number", targetBlockNumber),
+					ion.Uint64("period", targetPeriod),
+					ion.String("error", err.Error()),
+					ion.String("function", "MessagePassing.handleVoteResultRequest"))
+				result = -1
+				blsResp = BLS_Signer.BLSresponse{}
+				if rejectionReasons == nil {
+					rejectionReasons = map[string]string{}
+				}
+				rejectionReasons[listenerNode.PeerID.String()] = "locking: " + err.Error()
+				err = nil
+			} else {
+				status = true
+			}
+		}
+	} else if targetBlockHash != "" {
 		fresh, err := lockBlockResultRound(targetBlockNumber, targetPeriod, targetBlockHash, targetConsensusHash)
 		if err != nil {
 			var highest uint64
@@ -1832,7 +1898,9 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		// that may already have shipped a signature.
 		roundReservedHere = fresh
 	}
-	if BLS_Signer.EmitBlockBoundVotes && targetBlockHash != "" {
+	if voteResultReq.Phase == PhasePrepare {
+		// Signed (or deliberately left unsigned) above.
+	} else if BLS_Signer.EmitBlockBoundVotes && targetBlockHash != "" {
 		// targetConsensusHash was resolved from this node's own cached block
 		// above (D-26c) and must be non-empty for any real (non-genesis) block
 		// — checkConsensusBinding rejects a received block with no
@@ -1842,7 +1910,10 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 	} else {
 		blsResp, status, err = BLS_Signer.SignMessage(result)
 	}
-	if err != nil || !status {
+	if voteResultReq.Phase == PhasePrepare {
+		// No roundlock reservation was taken, and an unsigned rejection is
+		// the intended answer.
+	} else if err != nil || !status {
 		// F-3: lockBlockResultRound above already reserved this round on
 		// INTENT, before this signing attempt ran. No valid signature was
 		// actually produced, so release that reservation now - otherwise this
@@ -1887,6 +1958,9 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		"result":            result,
 		"bls":               blsResp,
 		"rejection_reasons": rejectionReasons,
+	}
+	if voteResultReq.Phase != "" {
+		resultData["phase"] = voteResultReq.Phase
 	}
 	// Phase 1.5 (VALIDATOR-SCALE-VOTE-AGGREGATION-LLD.md §12.5): carried as
 	// additional evidence only — omitted entirely (not sent as null) when the
