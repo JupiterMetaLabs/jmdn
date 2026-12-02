@@ -7,17 +7,32 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.0.0-beta.6] - 2026-12-02
+
+RPC fixes for contract reads, `eth_call` and reverts, Ethereum-compatible transfers, and a forwarded-IP security fix. No consensus rule, protocol, schema or block format change. One new optional setting: `security.cloudflare_proxies`.
+
 ### Security
 
 - **Forwarded client IPs can no longer be chosen by the client.** Behind a trusted proxy, jmdn took the left-most `X-Forwarded-For` entry and any `CF-Connecting-IP` header. A cloud load balancer passes both through from the client, so a client could pick its own IP and step around the per-IP rate limits (or claim an address in `trusted_clients`). `X-Forwarded-For` is now read from the right (at most 32 entries), skipping `trusted_proxies` and `cloudflare_proxies`. `CF-Connecting-IP` is honoured only from peers in the new `security.cloudflare_proxies`. `X-Real-IP` is used only when there is no `X-Forwarded-For`.
+
+### Fixed
+
+- **`eth_getStorageAt` and `eth_getCode` return the current value.** Contract storage and code were read through one long-lived state object that cached every slot and code it had read and was never refreshed when a block committed, so a slot or a contract changed after its first read kept its old value until the node restarted. Each read now uses fresh state (#326).
+- **`eth_call` simulates with the call's `value` and `gas`.** It ran with value 0, so previewing a payable function failed its `msg.value` check. Gas is the call's own, capped at the per-transaction maximum, or 10,000,000 when unset. A call without `to` (contract creation) is refused with a clear error (#326).
+- **Reverts are answered as go-ethereum answers them.** `eth_call` and `eth_estimateGas` return JSON-RPC code `3`, message `execution reverted: <reason>` (`Error(string)` or `Panic(uint256)` decoded) and the raw revert data in `data`, so wallets, Foundry and front ends can show the reason or decode a custom error. They returned `-32000` with no data (#326).
+- **`eth_getStorageAt` reports an unreadable slot as an error,** not as zero, which looked like a slot that is really unset (#326).
+- **Zero-value transfers with no data and transfers to the sender's own address are accepted,** as on Ethereum; both pay gas like any other transfer. They were refused at submission. A same-nonce transaction does not replace a pending one (#326).
+- **`eth_call` no longer logs two INFO lines per call;** they are Debug. The RPC access line still records every call (#326).
 
 ### Upgrade notes
 
 - **Behind Cloudflare:** add the Cloudflare edge ranges to `security.cloudflare_proxies` (they may stay in `trusted_proxies` too). `CF-Connecting-IP` is honoured only when Cloudflare connects directly; with Cloudflare in front of another proxy (e.g. a cloud load balancer), its edge appears in `X-Forwarded-For` and is skipped as a trusted hop.
 - **Behind a Google Cloud load balancer:** list Google's proxy ranges (`35.191.0.0/16`, `130.211.0.0/22`) **and** the load balancer's frontend IP(s) in `security.trusted_proxies`. The load balancer appends `<client>,<frontend IP>`, so without the frontend IP the frontend IP is taken as the client.
 - **No proxy in front:** nothing changes (empty lists trust nobody).
+- **Clients that matched `-32000` for a revert:** reverts now use code `3` with `data` (the go-ethereum behaviour).
+- **Upgrading:** as for v3.0.0-beta.5 (`sudo ./Scripts/deploy.sh` from a checkout of this tag on systemd nodes; `JMDN_VERSION` + `./Scripts/docker-deploy.sh` on Docker). Nodes on beta.5 and beta.6 can run side by side.
 
-## [3.0.0-beta.5]
+## [3.0.0-beta.5] - 2026-12-02
 
 Upgrade scripts and docs, plus a dependency security update. No consensus, protocol, schema or configuration change.
 
