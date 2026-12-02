@@ -9,19 +9,24 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [3.0.0-beta.5]
 
-Scripts and docs only; the node binary is the same as v3.0.0-beta.4.
+Upgrade scripts and docs, plus a dependency security update. No consensus, protocol, schema or configuration change.
+
+### Security
+
+- **pion/dtls v3.1.13** (was v3.1.4) for CVE-2026-135388, which the Docker image scan flagged (#324).
 
 ### Fixed
 
-- **Upgrades never roll a diverged store back.** `Scripts/deploy.sh` and `Scripts/docker-deploy.sh` rolled back to the previous release whenever the new one failed to start. When jmdn exits 65 (the node's store diverged, see v3.0.0-beta.4), the previous release would write to that store again. Both scripts now stop the service or container, keep the new release, and exit 65; the node must be rebuilt.
-- **Existing systemd installs get the new unit.** `install_services.sh --unit-only` rewrites only the jmdn unit from the checkout's template (backup as `jmdn.service.before-unit-only`, diff shown, systemd reloaded, nothing restarted). `deploy.sh` runs it before each restart, so `RestartPreventExitStatus=65` reaches nodes installed before it existed.
-- **`deploy.sh` waits for the store to open.** On systemd it waits for jmdn's `thebedb: db init OK` line (up to `STORE_OPEN_TIMEOUT`, 300 s) before reporting success, so a store refused after a slow first boot is not reported as a good deploy.
+- **Upgrades never roll a diverged store back.** `Scripts/deploy.sh` and `Scripts/docker-deploy.sh` rolled back to the previous release whenever the new one failed to start. When jmdn exits 65 (the node's store diverged, see v3.0.0-beta.4), the previous release would write to that store again. Both scripts now stop the service or container on exit 65 (or jmdn's "store diverged" line after the restart), keep the new release, and exit 65; the node must be rebuilt. `deploy.sh` rolls a failed start back automatically on systemd only; on launchd, OpenRC and FreeBSD rc.d it stops the service and prints how to tell a diverged store from other failures (OpenRC and rc.d keep no jmdn output, so there a start counts as good only after `SETTLE_TIMEOUT`, 120 s).
+- **Existing systemd installs get the new unit.** `install_services.sh --unit-only` rewrites only the jmdn unit from the checkout's template (the installed `User=` is kept; previous unit kept as `jmdn.service.before-unit-only-<UTC time>`; diff shown; systemd reloaded; nothing restarted). It changes nothing when the new unit would start jmdn differently from the installed one. `deploy.sh` runs it before each restart, so `RestartPreventExitStatus=65` reaches nodes installed before it existed.
+- **`deploy.sh` waits for the store to open.** On systemd and launchd it waits for jmdn's `thebedb: db init OK` line (up to `STORE_OPEN_TIMEOUT`, 300 s) before reporting success, so a store refused after a slow first boot is not reported as a good deploy.
 - **The v3 node bootstrap builds the current release and checks for a halt.** `Scripts/jmdn_v3base_node_bootstrap.sh` defaults to `JMDN_REF=v3.0.0-beta.5` (it was `v3.0.0-beta.2`, whose unit lacked `RestartPreventExitStatus=65`) and, after boot verification, requires `GET /consensus/apply-halt` to report `"halted":false`: a halt recorded in a snapshot is refused instead of booting a node that applies nothing.
 
 ### Upgrade notes
 
 - **systemd (native) nodes:** upgrade with `sudo ./Scripts/deploy.sh` from a checkout of this tag; it updates the unit too. Upgrading by hand instead: `sudo ./Scripts/install_services.sh --unit-only`, then swap the binary and restart.
 - **Docker nodes:** set `JMDN_VERSION` and run `./Scripts/docker-deploy.sh` as usual (DOCKER.md §13).
+- **launchd / OpenRC / rc.d nodes:** `deploy.sh` does not roll back a failed start any more; follow the steps it prints.
 - **If an upgrade exits 65,** do not reinstall the previous release: rebuild the node's store (docs/block-apply-halt.md, "Store diverged").
 
 ## [3.0.0-beta.4] - 2026-12-02
@@ -51,6 +56,8 @@ Fixes from the 2026-11-30 mainnet incident (four nodes filled their disk and dam
 
 ### Fixed
 
+- **Shutdown always exits.** After a stop jmdn exits (0 on success, 1 otherwise) instead of waiting for the supervisor to kill it, closes ThebeDB/Badger, the Postgres pools, the outbox worker and the libp2p host in order, and bounds the stop (#316).
+- **`web3_clientVersion` reports the build again** (`JMDT/<tag>/<os>-<arch>/<go>`) instead of the fixed `JMDT/v1.0.0` (#317).
 - **`eth_gasPrice` suggests the protocol base fee (35 gwei).** It returned
   1 gwei, below the 35 gwei base fee every block carries, so wallets that
   price from `eth_gasPrice` proposed a fee under the base fee. The

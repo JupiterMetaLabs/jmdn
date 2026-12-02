@@ -109,16 +109,19 @@ fi
 # write). Detect it, stop the container, and never roll back.
 DIVERGED_MARKER="store diverged and must be rebuilt"
 store_diverged() {
-    [ "$(docker inspect --format='{{.State.ExitCode}}' "$SERVICE" 2>/dev/null)" = "65" ] && return 0
-    docker logs --since "$UP_AT" "$SERVICE" 2>&1 | grep -qF "$DIVERGED_MARKER" && return 0
-    return 1
+    local out
+    [ "$(docker inspect --format='{{.State.ExitCode}}' "$SERVICE" 2>/dev/null || true)" = "65" ] && return 0
+    # captured whole: piped into `grep -q` under pipefail, grep stopping early
+    # makes `docker logs` fail with SIGPIPE and a present line look absent
+    out="$(docker logs --since "$UP_AT" "$SERVICE" 2>&1 || true)"
+    grep -qF "$DIVERGED_MARKER" <<<"$out"
 }
 stop_diverged() {
     log_error "jmdn exited because the node's store diverged and must be rebuilt (exit 65)."
     log_error "NOT rolling back: the previous image would write to the diverged store."
     docker compose stop "$SERVICE" || true
     log_error "Container stopped and left stopped. Rebuild the node's store: docs/block-apply-halt.md, \"Store diverged\"."
-    docker logs --since "$UP_AT" "$SERVICE" 2>&1 | grep -F "$DIVERGED_MARKER" | tail -3 || true
+    grep -F "$DIVERGED_MARKER" <<<"$(docker logs --since "$UP_AT" "$SERVICE" 2>&1 || true)" | tail -3 || true
     exit 65
 }
 

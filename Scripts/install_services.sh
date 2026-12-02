@@ -22,7 +22,11 @@
 # systemd. It installs no packages, copies no binary, starts or restarts
 # nothing and asks nothing, so an upgrade can bring an existing node's unit up
 # to date (for example RestartPreventExitStatus=65, docs/block-apply-halt.md).
-# The mode (local or docker) is taken from --mode, else from the current unit.
+# The mode (local or docker) is taken from --mode, else from the current unit;
+# the User= from SERVICE_USER, else from the current unit. It refuses, changing
+# nothing, when the new unit would start jmdn differently (ExecStart, User,
+# WorkingDirectory, Environment, ...); otherwise it keeps the old unit as
+# jmdn.service.before-unit-only-<UTC time> and prints the diff.
 # The change takes effect at the next (re)start of jmdn.
 # ============================================================================
 
@@ -32,6 +36,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/platform.sh"
 
 APP_NAME="jmdn"
+SERVICE_USER_GIVEN="${SERVICE_USER:+yes}"   # --unit-only keeps the installed unit's User= unless SERVICE_USER is set
 SERVICE_USER="${SERVICE_USER:-root}"
 INSTALL_MODE=""
 UNIT_ONLY=false
@@ -54,6 +59,12 @@ if [ "${UNIT_ONLY}" = true ] && [ -z "${INSTALL_MODE}" ]; then
     fi
     if grep -q 'compose -f' "${UNIT_FILE}"; then INSTALL_MODE="docker"; else INSTALL_MODE="local"; fi
     log_info "--unit-only: mode '${INSTALL_MODE}' taken from the installed ${UNIT_FILE}"
+fi
+# --unit-only: keep the user the node already runs as (a non-root install must
+# not become root on an upgrade).
+if [ "${UNIT_ONLY}" = true ] && [ -z "${SERVICE_USER_GIVEN}" ] && [ -f "${UNIT_FILE}" ]; then
+    installed_user="$(sed -n 's/^User=//p' "${UNIT_FILE}" | tail -1)"
+    if [ -n "${installed_user}" ]; then SERVICE_USER="${installed_user}"; fi
 fi
 
 if [ -z "${INSTALL_MODE}" ]; then
@@ -113,7 +124,7 @@ fi # UNIT_ONLY
 ################################################################################
 
 write_jmdn_systemd_unit_local() {
-    cat > "${UNIT_FILE}" <<EOF
+    cat > "${UNIT_OUT:-${UNIT_FILE}}" <<EOF
 [Unit]
 Description=JMDT Decentralized Network Node (jmdn)
 After=network.target postgresql.service redis.service
@@ -148,7 +159,7 @@ EOF
 write_jmdn_systemd_unit_docker() {
     local compose_file="${JMDN_DATA}/docker/docker-compose.yml"
     local docker_bin="${docker_bin:-$(command -v docker || echo /usr/bin/docker)}"
-    cat > "${UNIT_FILE}" <<EOF
+    cat > "${UNIT_OUT:-${UNIT_FILE}}" <<EOF
 [Unit]
 Description=JMDT Decentralized Network Node (jmdn)
 After=network.target docker.service
@@ -721,26 +732,40 @@ RCD
 log_info "Detected platform: ${PLATFORM} (service manager: ${SVC_MANAGER})"
 if [ "${UNIT_ONLY}" = true ]; then
     [ "${SVC_MANAGER}" = "systemd" ] || log_die "--unit-only supports systemd only (found ${SVC_MANAGER}); carry the settings in docs/block-apply-halt.md over by hand."
-    # Keep the unit being replaced next to it (not *.service, so systemd ignores
-    # it), and show what changed, so a local edit is never lost silently.
-    prev_unit=""
-    if [ -f "${UNIT_FILE}" ]; then
-        prev_unit="${UNIT_FILE}.before-unit-only"
-        cp -p "${UNIT_FILE}" "${prev_unit}"
-    fi
+    # Render this release's unit next to the installed one, then:
+    #   - refuse (nothing written) when it would start jmdn differently from the
+    #     installed unit: a local change to those lines is the operator's to
+    #     carry over (docs/block-apply-halt.md lists the lines this adds);
+    #   - otherwise keep the installed unit as <unit>.before-unit-only-<UTC
+    #     time> (not *.service, so systemd ignores it), show the diff, and move
+    #     the new unit into place in one rename (a full disk cannot leave a
+    #     truncated unit).
+    UNIT_OUT="$(mktemp "${UNIT_FILE}.new.XXXXXX")"
+    trap 'rm -f "${UNIT_OUT}"' EXIT
     case "${INSTALL_MODE}" in
         local)  write_jmdn_systemd_unit_local ;;
         docker) write_jmdn_systemd_unit_docker ;;
         *) log_die "Unknown mode '${INSTALL_MODE}'. Use --mode local or --mode docker." ;;
     esac
-    if [ -n "${prev_unit}" ]; then
-        if cmp -s "${prev_unit}" "${UNIT_FILE}"; then
-            log_info "Unit unchanged."
-        else
-            log_info "Changes to ${UNIT_FILE} (previous copy: ${prev_unit}):"
-            diff -u "${prev_unit}" "${UNIT_FILE}" || true
+    chmod 0644 "${UNIT_OUT}"
+    if [ -f "${UNIT_FILE}" ]; then
+        if cmp -s "${UNIT_FILE}" "${UNIT_OUT}"; then
+            log_ok "Unit unchanged: ${UNIT_FILE} already matches this release."
+            exit 0
         fi
+        start_keys='^(Type|User|Group|WorkingDirectory|Environment|EnvironmentFile|ExecStartPre|ExecStart|ExecStop|ExecStopPost|Requires|After)='
+        if ! start_diff="$(diff <(grep -E "${start_keys}" "${UNIT_FILE}" || true) <(grep -E "${start_keys}" "${UNIT_OUT}" || true))"; then
+            log_error "${UNIT_FILE} starts jmdn differently from this release's unit (installed: <, release: >):"
+            printf '%s\n' "${start_diff}" >&2
+            log_die "--unit-only changed nothing. Carry the lines in docs/block-apply-halt.md (\"Store diverged\") into your unit by hand, or set SERVICE_USER / reinstall if the difference is wrong."
+        fi
+        prev_unit="${UNIT_FILE}.before-unit-only-$(date -u +%Y%m%dT%H%M%SZ)"
+        cp -p "${UNIT_FILE}" "${prev_unit}"
+        log_info "Changes to ${UNIT_FILE} (previous copy: ${prev_unit}):"
+        diff -u "${prev_unit}" "${UNIT_OUT}" || true
     fi
+    mv -f "${UNIT_OUT}" "${UNIT_FILE}"
+    trap - EXIT
     svc_reload_daemon
     log_ok "Rewrote ${UNIT_FILE} (mode: ${INSTALL_MODE}) and reloaded systemd; jmdn was not restarted."
     log_info "The new unit applies at jmdn's next (re)start. Check: systemctl show ${APP_NAME} -p RestartPreventExitStatus"

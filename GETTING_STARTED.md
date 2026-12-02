@@ -283,7 +283,7 @@ To update a running node to the latest code, use the deploy script (Ansible call
 sudo ./Scripts/deploy.sh
 ```
 
-This script builds a new binary, performs an atomic swap, updates the systemd unit to this release's template (`install_services.sh --unit-only`), restarts the service, and automatically rolls back to the previous version if the health check fails. One exception: if jmdn exits 65 because the node's store diverged, the script stops the service and does **not** roll back, because the previous version would write to the diverged store; rebuild the node instead ([docs/block-apply-halt.md](./docs/block-apply-halt.md), "Store diverged").
+This script builds a new binary, performs an atomic swap, updates the systemd unit to this release's template (`install_services.sh --unit-only`), restarts the service, and automatically rolls back to the previous version if the health check fails. One exception: if jmdn exits 65 because the node's store diverged, the script stops the service and does **not** roll back, because the previous version would write to the diverged store; rebuild the node instead ([docs/block-apply-halt.md](./docs/block-apply-halt.md), "Store diverged"). Automatic rollback is done on systemd only: on launchd, OpenRC and FreeBSD rc.d a failed start stops the service and the script prints what to check.
 
 ---
 

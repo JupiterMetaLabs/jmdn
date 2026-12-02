@@ -491,7 +491,8 @@ ok "boot verification passed (canary checkpoint, pinned key)"
 # node to report no halt (docs/block-apply-halt.md).
 halt_json=""
 for _ in $(seq 1 12); do
-  halt_json=$(curl -s -m 5 -H "Authorization: Bearer $(cat /root/jmdn-admin-token)" http://localhost:8545/consensus/apply-halt 2>/dev/null || true)
+  # header from a file descriptor: the token never appears in curl's argv
+  halt_json=$(curl -s -m 5 -H @<(printf 'Authorization: Bearer %s\n' "$(</root/jmdn-admin-token)") http://localhost:8545/consensus/apply-halt 2>/dev/null || true)
   grep -q '"halted"' <<<"$halt_json" && break
   sleep 5
 done
