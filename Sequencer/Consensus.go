@@ -115,6 +115,11 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) error {
 	} else if reason != "" {
 		return fmt.Errorf("CONSENSUSERROR.HALTED: not proposing (%s): %w", reason, BlockProcessing.ErrApplyHalted)
 	}
+	// A store that latched as diverged accepts no writes, so this node could
+	// not apply what it proposes: halt (recorded) and refuse.
+	if serr := BlockProcessing.HaltIfStoreDiverged(context.Background()); serr != nil {
+		return fmt.Errorf("CONSENSUSERROR.HALTED: not proposing: %w", serr)
+	}
 	// Disk guard: with a data volume nearly full this node would refuse to
 	// apply the block (BlockProcessing's guard), so a round would only have
 	// the committee certify a block it then withholds, once per period for as

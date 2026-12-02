@@ -436,6 +436,11 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 	} else if reason != "" {
 		return fmt.Errorf("apply block %d: %w (%s)", block.BlockNumber, ErrApplyHalted, reason)
 	}
+	// A store that latched as diverged (ThebeDB ErrDiverged) accepts no
+	// writes: halt here, with the reason, rather than fail write by write.
+	if serr := HaltIfStoreDiverged(logger_ctx); serr != nil {
+		return fmt.Errorf("apply block %d: %w", block.BlockNumber, serr)
+	}
 	// Serialize concurrent applies of the SAME block so it is applied exactly
 	// once no matter how many copies arrive (multi-transport delivery, re-flood,
 	// or live delivery racing catch-up). Held across the already-processed check
