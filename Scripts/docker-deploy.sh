@@ -27,7 +27,10 @@
 #
 # Exit codes: 0 = deployed and healthy. 1 = failed (rolled back if a
 # previous image existed; left in whatever state the rollback attempt
-# produced otherwise — check `docker compose logs jmdn`).
+# produced otherwise — check `docker compose logs jmdn`). 65 = the node's
+# store diverged (jmdn exited 65, docs/block-apply-halt.md "Store diverged"):
+# the container is stopped and NOT rolled back, because the previous image
+# would write to the diverged store again. Rebuild the node's store.
 ################################################################################
 
 set -euo pipefail
@@ -99,6 +102,29 @@ else
     log_warn "No rollback safety net will be available if it fails."
 fi
 
+# --- Diverged store (functions, defined before use) ---------------------------
+# jmdn exits 65 when its store diverged and records a block-apply halt. Docker
+# has no "do not restart on this exit code" policy, so the container restarts
+# and exits 65 again in a loop (nothing is written: the store refuses every
+# write). Detect it, stop the container, and never roll back.
+DIVERGED_MARKER="store diverged and must be rebuilt"
+store_diverged() {
+    local out
+    [ "$(docker inspect --format='{{.State.ExitCode}}' "$SERVICE" 2>/dev/null || true)" = "65" ] && return 0
+    # captured whole: piped into `grep -q` under pipefail, grep stopping early
+    # makes `docker logs` fail with SIGPIPE and a present line look absent
+    out="$(docker logs --since "$UP_AT" "$SERVICE" 2>&1 || true)"
+    grep -qF "$DIVERGED_MARKER" <<<"$out"
+}
+stop_diverged() {
+    log_error "jmdn exited because the node's store diverged and must be rebuilt (exit 65)."
+    log_error "NOT rolling back: the previous image would write to the diverged store."
+    docker compose stop "$SERVICE" || true
+    log_error "Container stopped and left stopped. Rebuild the node's store: docs/block-apply-halt.md, \"Store diverged\"."
+    grep -F "$DIVERGED_MARKER" <<<"$(docker logs --since "$UP_AT" "$SERVICE" 2>&1 || true)" | tail -3 || true
+    exit 65
+}
+
 # --- Health poll (function, defined before use) --------------------------------
 # Mirrors deploy.sh's health-poll-then-rollback loop, but reads Docker's own
 # HEALTHCHECK status instead of systemd unit state. Falls back to "is it
@@ -108,6 +134,9 @@ fi
 poll_health() {
     local i status
     for i in $(seq 1 "$HEALTH_RETRIES"); do
+        if [ -n "${UP_AT:-}" ] && store_diverged; then
+            stop_diverged
+        fi
         status=$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' "$SERVICE" 2>/dev/null || echo "gone")
 
         case "$status" in
@@ -200,6 +229,7 @@ if ! docker compose pull "$SERVICE"; then
 fi
 
 log_info "Recreating ${SERVICE}..."
+UP_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 if ! docker compose up -d "$SERVICE"; then
     log_error "docker compose up -d failed to (re)create ${SERVICE}."
     rollback
@@ -216,5 +246,8 @@ if poll_health; then
 fi
 
 log_error "Deployment failed health checks."
+if store_diverged; then
+    stop_diverged
+fi
 rollback
 exit 1
