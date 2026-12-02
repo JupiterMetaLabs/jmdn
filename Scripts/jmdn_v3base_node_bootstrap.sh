@@ -33,9 +33,12 @@
 set -euo pipefail
 
 # ---- release and snapshot -------------------------------------------------------
-# The jmdn release to build: the release that ships this script. No database
-# schema change since the canary build (9031eeb5), so the canary snapshot applies.
-JMDN_REF="${JMDN_REF:-v3.0.0-beta.2}"
+# The jmdn release to build: the release that ships this script (RELEASING.md:
+# bump it in the PR that prepares each tag). Its unit template, installed in
+# phase 6, carries RestartPreventExitStatus=65. Schema since the canary build
+# (9031eeb5): additive only (the nonce index idx_txn_from_block_nonce, built
+# at the first boot), so a snapshot from an older build still restores.
+JMDN_REF="${JMDN_REF:-v3.0.0-beta.5}"
 BUCKET="${BUCKET:-jmdt-v3-snapshots}"
 PREFIX="${PREFIX:-jmdn-transfer/canary-22454}"
 BUCKET_REGION="${BUCKET_REGION:-us-east-1}"
@@ -483,6 +486,20 @@ if [ "$result" = "fail" ]; then
 fi
 [ "$result" = "pass" ] || die "no boot verification result after 3 minutes; check: journalctl -u jmdn --since '$since UTC'"
 ok "boot verification passed (canary checkpoint, pinned key)"
+# A recorded block-apply halt travels with the store (and its halt file), and a
+# node that boots halted logs only a WARN until its first block. Require the
+# node to report no halt (docs/block-apply-halt.md).
+halt_json=""
+for _ in $(seq 1 12); do
+  halt_json=$(curl -s -m 5 -H "Authorization: Bearer $(cat /root/jmdn-admin-token)" http://localhost:8545/consensus/apply-halt 2>/dev/null || true)
+  grep -q '"halted"' <<<"$halt_json" && break
+  sleep 5
+done
+case "$halt_json" in
+  *'"halted":false'*) ok "block apply not halted" ;;
+  *'"halted":true'*) die "block apply is HALTED on the restored store: $halt_json. The snapshot carries a recorded halt; restore a clean one (docs/block-apply-halt.md)" ;;
+  *) die "could not read the block-apply halt state from http://localhost:8545/consensus/apply-halt (got: ${halt_json:-nothing})" ;;
+esac
 grep -qs "$CANARY_PEER_ID" "$JMDN_DATA/config/peer.json" && die "running with the canary's peer ID"
 peer=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("peer_id",""))' "$JMDN_DATA/config/peer.json" 2>/dev/null || true)
 ok "own peer ID: ${peer:-see $JMDN_DATA/config/peer.json}"

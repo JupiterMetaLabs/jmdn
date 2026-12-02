@@ -72,6 +72,9 @@ ThebeDB latches the store when a KV commit fails after its SQL commit (a full di
   - The systemd unit written by `Scripts/install_services.sh` has `RestartPreventExitStatus=65`, so systemd leaves the node stopped instead of restarting it every 10 s.
   - A unit installed before that change restarts it in a loop; every attempt refuses again, so nothing is written either way.
 - **Do not roll back to an older binary.** A binary that predates this check opens the store and writes to it again. Rebuild the node (step 3 below).
+- **The upgrade scripts follow this.** `Scripts/deploy.sh` and `Scripts/docker-deploy.sh` roll back a release that fails to start, except on exit 65 (or the "store diverged" line in the node's log): then they stop the service or container, keep the new release, and exit 65 themselves.
+- **Docker:** Docker has no "do not restart on this exit code" policy, so a jmdn container with `restart: unless-stopped` restarts and exits 65 again in a loop until it is stopped. Nothing is written meanwhile (the store refuses every write), and `docker-deploy.sh` stops it.
+- **Existing systemd installs:** a unit installed before v3.0.0-beta.4 lacks `RestartPreventExitStatus=65`. `sudo ./Scripts/install_services.sh --unit-only` rewrites only the unit from the checkout's template (it backs up the old one as `jmdn.service.before-unit-only`, shows the diff, reloads systemd and restarts nothing). `deploy.sh` runs it before each restart.
 
 ## How to recover
 

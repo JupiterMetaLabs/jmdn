@@ -15,6 +15,17 @@
 #   - Maintained atomic swap, rollback, and health check logic
 #   - Preserved Ansible compatibility
 #
+# 2026-12-02: A diverged store is never rolled back
+#   - jmdn exits 65 when its store diverged (thebedb.ErrDiverged) and records
+#     a block-apply halt. A rollback would start the previous binary on that
+#     store, and a binary older than v3.0.0-beta.4 writes to it again. On exit
+#     65, or the "store diverged" line in the service log, this script stops
+#     the service, keeps the new binary, does NOT roll back, and exits 65.
+#     The node must be rebuilt (docs/block-apply-halt.md, "Store diverged").
+#   - Before the restart it updates the systemd unit from this checkout
+#     (install_services.sh --unit-only), so RestartPreventExitStatus=65 is in
+#     place on installs that predate it.
+#
 # Usage:
 #   sudo ./Scripts/deploy.sh
 #   (Ansible handles checking out the correct version before calling this)
@@ -107,8 +118,46 @@ if [ -f "./Scripts/start_jmdn_wrapper.sh" ]; then
     log_ok "Wrapper script updated at ${WRAPPER_DEST}"
 fi
 
-# 9. RESTART & HEALTH CHECK
+# 9. UNIT UPDATE (systemd): bring an existing install's unit to this release's
+# template (RestartPreventExitStatus=65 and the stop timeout). It changes the
+# unit only; nothing is restarted until step 10.
+if [ "${SVC_MANAGER}" = "systemd" ] && [ -f "/etc/systemd/system/${SERVICE_NAME}.service" ] && [ -f ./Scripts/install_services.sh ]; then
+    if bash ./Scripts/install_services.sh --unit-only </dev/null; then
+        log_ok "systemd unit up to date with this release"
+    else
+        log_warn "Could not update the systemd unit (install_services.sh --unit-only failed); continuing with the installed unit."
+    fi
+fi
+
+# A diverged store (jmdn exit 65, docs/block-apply-halt.md) must never be
+# rolled back: the previous binary would write to it again.
+DIVERGED_MARKER="store diverged and must be rebuilt"
+store_diverged() {
+    case "${SVC_MANAGER}" in
+    systemd)
+        [ "$(systemctl show -p ExecMainStatus --value "${SERVICE_NAME}" 2>/dev/null)" = "65" ] && return 0
+        journalctl -u "${SERVICE_NAME}" --since "${RESTART_AT} UTC" --no-pager 2>/dev/null | grep -qF "${DIVERGED_MARKER}" && return 0
+        ;;
+    *)
+        [ -f "${JMDN_LOG}/${SERVICE_NAME}.log" ] && tail -n 500 "${JMDN_LOG}/${SERVICE_NAME}.log" | grep -qF "${DIVERGED_MARKER}" && return 0
+        ;;
+    esac
+    return 1
+}
+stop_diverged() {
+    log_error "jmdn exited because the node's store diverged and must be rebuilt (exit 65)."
+    log_error "NOT rolling back: the previous binary would write to the diverged store."
+    svc_stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    log_error "Service stopped and left stopped. Rebuild the node's store: docs/block-apply-halt.md, \"Store diverged\"."
+    case "${SVC_MANAGER}" in
+    systemd) journalctl -u "${SERVICE_NAME}" --since "${RESTART_AT} UTC" --no-pager 2>/dev/null | grep -F "${DIVERGED_MARKER}" | tail -3 || true ;;
+    esac
+    exit 65
+}
+
+# 10. RESTART & HEALTH CHECK
 log_info "Restarting ${SERVICE_NAME}..."
+RESTART_AT="$(date -u '+%Y-%m-%d %H:%M:%S')"
 
 # Reload daemon config (platform-aware)
 svc_reload_daemon
@@ -129,6 +178,9 @@ log_info "Waiting for service to stabilize (${HEALTH_RETRIES} retries)..."
 SUCCESS=false
 for i in $(seq 1 $HEALTH_RETRIES); do
     sleep "$HEALTH_DELAY"
+    if store_diverged; then
+        stop_diverged
+    fi
     if svc_status "${SERVICE_NAME}" >/dev/null 2>&1; then
         log_ok "Deployment Complete! Service is RUNNING (attempt $i)."
         SUCCESS=true
@@ -136,6 +188,40 @@ for i in $(seq 1 $HEALTH_RETRIES); do
     fi
     log_warn "Health check attempt $i failed, retrying..."
 done
+
+# jmdn refuses a diverged store only once it has opened the store (after
+# config, KV open and the SQL schema, which the first boot after an upgrade can
+# take a while over), so "running" a few seconds after the restart does not
+# yet mean the store was accepted. On systemd, wait for jmdn's "thebedb: db
+# init OK" line (up to STORE_OPEN_TIMEOUT seconds) and keep watching for exit
+# 65 meanwhile. If the line never shows while the service stays up, warn and
+# keep the deploy: rolling back a running node is not safer.
+STORE_OPEN_TIMEOUT="${STORE_OPEN_TIMEOUT:-300}"
+if [ "$SUCCESS" = true ] && [ "${SVC_MANAGER}" = "systemd" ]; then
+    waited=0
+    until journalctl -u "${SERVICE_NAME}" --since "${RESTART_AT} UTC" --no-pager 2>/dev/null | grep -qF "thebedb: db init OK"; do
+        if store_diverged; then
+            stop_diverged
+        fi
+        if ! svc_status "${SERVICE_NAME}" >/dev/null 2>&1; then
+            log_error "jmdn stopped before opening its store."
+            SUCCESS=false
+            break
+        fi
+        if [ "$waited" -ge "$STORE_OPEN_TIMEOUT" ]; then
+            log_warn "jmdn is running but did not log \"thebedb: db init OK\" within ${STORE_OPEN_TIMEOUT}s; check its log before relying on this node."
+            break
+        fi
+        sleep "$HEALTH_DELAY"
+        waited=$((waited + HEALTH_DELAY))
+    done
+fi
+
+# A unit without RestartPreventExitStatus=65 restarts a diverged node in a
+# loop, which can look "running" for a moment: check once more.
+if store_diverged; then
+    stop_diverged
+fi
 
 if [ "$SUCCESS" = true ]; then
     log_ok "Service Stable."

@@ -847,7 +847,7 @@ git pull
 ./Scripts/docker-deploy.sh
 ```
 
-`docker-deploy.sh` snapshots the running image, pulls the new one, restarts, and **rolls back to the previous image** if the new one fails to start or fails its health check. It also refuses to run twice concurrently. Note it restores the *image* only — it doesn't touch volumes, so snapshot those ([§12](#12-volumes-and-data-management)) for anything past a routine point release.
+`docker-deploy.sh` snapshots the running image, pulls the new one, restarts, and **rolls back to the previous image** if the new one fails to start or fails its health check. It also refuses to run twice concurrently. The one case it does not roll back: jmdn exiting 65 because the node's store diverged. It then stops the container and exits 65, because the previous image would write to the diverged store; rebuild the node instead ([docs/block-apply-halt.md](./docs/block-apply-halt.md), "Store diverged"). Note it restores the *image* only — it doesn't touch volumes, so snapshot those ([§12](#12-volumes-and-data-management)) for anything past a routine point release.
 
 By hand instead (no automatic rollback):
 

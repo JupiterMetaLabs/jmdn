@@ -7,6 +7,48 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.0.0-beta.5]
+
+Scripts and docs only; the node binary is the same as v3.0.0-beta.4.
+
+### Fixed
+
+- **Upgrades never roll a diverged store back.** `Scripts/deploy.sh` and `Scripts/docker-deploy.sh` rolled back to the previous release whenever the new one failed to start. When jmdn exits 65 (the node's store diverged, see v3.0.0-beta.4), the previous release would write to that store again. Both scripts now stop the service or container, keep the new release, and exit 65; the node must be rebuilt.
+- **Existing systemd installs get the new unit.** `install_services.sh --unit-only` rewrites only the jmdn unit from the checkout's template (backup as `jmdn.service.before-unit-only`, diff shown, systemd reloaded, nothing restarted). `deploy.sh` runs it before each restart, so `RestartPreventExitStatus=65` reaches nodes installed before it existed.
+- **`deploy.sh` waits for the store to open.** On systemd it waits for jmdn's `thebedb: db init OK` line (up to `STORE_OPEN_TIMEOUT`, 300 s) before reporting success, so a store refused after a slow first boot is not reported as a good deploy.
+- **The v3 node bootstrap builds the current release and checks for a halt.** `Scripts/jmdn_v3base_node_bootstrap.sh` defaults to `JMDN_REF=v3.0.0-beta.5` (it was `v3.0.0-beta.2`, whose unit lacked `RestartPreventExitStatus=65`) and, after boot verification, requires `GET /consensus/apply-halt` to report `"halted":false`: a halt recorded in a snapshot is refused instead of booting a node that applies nothing.
+
+### Upgrade notes
+
+- **systemd (native) nodes:** upgrade with `sudo ./Scripts/deploy.sh` from a checkout of this tag; it updates the unit too. Upgrading by hand instead: `sudo ./Scripts/install_services.sh --unit-only`, then swap the binary and restart.
+- **Docker nodes:** set `JMDN_VERSION` and run `./Scripts/docker-deploy.sh` as usual (DOCKER.md §13).
+- **If an upgrade exits 65,** do not reinstall the previous release: rebuild the node's store (docs/block-apply-halt.md, "Store diverged").
+
+## [3.0.0-beta.4] - 2026-12-02
+
+Fixes from the 2026-11-30 mainnet incident (four nodes filled their disk and damaged their state), plus the committee locking rule, off by default.
+
+### Added
+
+- **Disk guard.** Block apply refuses a block before touching state while a data volume has less than `storage.min_free_mb` free (default 2048 MiB; 0 disables). Watched: `thebe.kv_path`, the CDC files when CDC is on, and `storage.watch_paths` (list the Postgres data directory there if it is on another volume). The sequencer does not propose while the guard trips. Refusals are retryable: the node falls behind and catches up. Alerts go through the existing `alerts:` flow (#321).
+- **Durable block-apply halt.** A halt is also recorded in a pre-allocated file (`storage.halt_file`, default `block-apply-halt` next to `thebe.kv_path`), so a full disk cannot lose it. A store wipe does not remove that file: remove it with the store when rebuilding (#321).
+- **Committee locking rule** for consensus, off by default (`locking_from_height: 0`); the node refuses to start with it on unless its prerequisites are configured (#320).
+
+### Changed
+
+- **A diverged store stops the node.** ThebeDB v0.2.0 latches the store when a KV commit fails after its SQL commit, and refuses to open such a store. jmdn then exits 65 after recording a block-apply halt; at runtime it halts block apply and refuses to propose. The systemd unit template adds `RestartPreventExitStatus=65`. Rebuild such a node; do not roll back to an older binary (#322, docs/block-apply-halt.md).
+- **RPC block parameters are honoured.** `eth_getTransactionCount` answers past blocks and `finalized`/`safe`; `eth_getStorageAt` and `eth_getCode` serve the latest block only and refuse a past one instead of answering with the latest state (fork tools such as anvil cannot fork this chain yet); block-hash objects get `-32602`. `eth_accounts` returns `[]` (#319).
+- **RPC logging:** one access line per call at INFO (method, client, duration, code); full request/response JSON only at DEBUG (#319).
+- **Dependencies:** ion v0.5.1, ThebeDB v0.2.0, avc v0.1.0 (#322).
+
+### Upgrade notes
+
+- **First boot builds a new index** (`idx_txn_from_block_nonce`) before the node serves: seconds on a table of a few hundred thousand transactions.
+- **Check the disk guard's volumes:** the boot log line `disk guard: threshold 2048 MiB; watching …` lists them; add the Postgres data directory to `storage.watch_paths` if it is on a separate volume.
+- **Existing systemd units** lack `RestartPreventExitStatus=65`; v3.0.0-beta.5 adds the tooling to update them (`install_services.sh --unit-only`, run by `deploy.sh`).
+
+## [3.0.0-beta.3]
+
 ### Fixed
 
 - **`eth_gasPrice` suggests the protocol base fee (35 gwei).** It returned
