@@ -190,6 +190,16 @@ sed -e 's/^After=.*/After=network.target postgresql.service/' \
     -e 's/^Requires=.*/Requires=postgresql.service/' \
     "${WORK}/old-local.service" > "${WORK}/old-local-no-redis.service"
 
+# A docker unit installed where docker was at another path (root's PATH vs
+# the caller's): same unit, docker at /usr/local/bin/docker.
+sed -e "s|${BIN}/docker |/usr/local/bin/docker |" \
+    "${WORK}/release-docker.service" > "${WORK}/release-docker-otherpath.service"
+grep -q '^ExecStartPre=/usr/local/bin/docker compose' "${WORK}/release-docker-otherpath.service" \
+    || { echo "could not build the other-path docker unit" >&2; exit 1; }
+# ... and the same from before RestartPreventExitStatus=65 / TimeoutStopSec.
+grep -v -e '^RestartPreventExitStatus=' -e '^TimeoutStopSec=' \
+    "${WORK}/release-docker-otherpath.service" > "${WORK}/old-docker-otherpath.service"
+
 install_unit() { reset_unitdir; cp "$1" "${UNIT}"; cp "$1" "${WORK}/installed.before"; }
 
 # ── Cases ─────────────────────────────────────────────────────────────────────
@@ -213,6 +223,51 @@ expect_same "${UNIT}" "${WORK}/installed.before"
 expect_no_systemctl
 expect_no_side_files
 expect_temp_only_in_tmpdir
+end
+
+begin "docker binary kept from the installed unit: exits 0 when only the caller's docker path differs"
+install_unit "${WORK}/release-docker-otherpath.service"
+run -- --unit-only --check
+expect_rc 0
+expect_not_out "starts jmdn differently"
+expect_same "${UNIT}" "${WORK}/installed.before"
+expect_no_systemctl
+expect_no_side_files
+expect_temp_only_in_tmpdir
+end
+
+begin "docker_bin exported in the caller's environment is ignored (unit has no docker path to keep)"
+# A local unit checked with --mode docker: there is no installed docker path,
+# so the docker binary comes from PATH, never from an exported docker_bin.
+install_unit "${WORK}/release-local.service"
+run docker_bin=/opt/elsewhere/docker -- --unit-only --check --mode docker
+expect_rc 6
+expect_out "> ExecStartPre=${BIN}/docker compose -f"
+expect_not_out "/opt/elsewhere/docker"
+expect_same "${UNIT}" "${WORK}/installed.before"
+expect_no_side_files
+end
+
+begin "docker unit at another docker path, missing settings: exits 10 (not 6), docker path not in the diff"
+install_unit "${WORK}/old-docker-otherpath.service"
+run -- --unit-only --check
+expect_rc 10
+expect_out "+RestartPreventExitStatus=65"
+expect_out "+TimeoutStopSec=150"
+expect_not_out "${BIN}/docker"
+expect_not_out "starts jmdn differently"
+expect_same "${UNIT}" "${WORK}/installed.before"
+expect_no_systemctl
+expect_no_side_files
+expect_temp_only_in_tmpdir
+end
+
+begin "plain --unit-only on that docker unit rewrites it and keeps its docker path"
+install_unit "${WORK}/old-docker-otherpath.service"
+run FAKE_UID=0 -- --unit-only
+expect_rc 0
+expect_same "${UNIT}" "${WORK}/release-docker-otherpath.service"
+grep -qx 'daemon-reload' "${SYSTEMCTL_LOG}" || fail "systemctl daemon-reload was not called"
 end
 
 begin "would update: exits 10, unit unchanged, diff shown"
@@ -294,6 +349,29 @@ else
     echo "== --unit-only --check, unit not readable: skipped (real root reads any file)"
 fi
 
+begin "--unit-only --check, unit removed after the existence check: exit 1, nothing written"
+install_unit "${WORK}/old-local.service"
+RACEBIN="${WORK}/racebin"
+mkdir -p "${RACEBIN}"
+# chmod runs right after the render, after the existence check: move the
+# unit away there, as if it were removed mid-check.
+cat > "${RACEBIN}/chmod" <<RACE
+#!/usr/bin/env bash
+[ -f "${UNIT}" ] && mv "${UNIT}" "${WORK}/vanished.service"
+exec "$(command -v chmod)" "\$@"
+RACE
+"$(command -v chmod)" +x "${RACEBIN}/chmod"
+run PATH="${RACEBIN}:${BIN}:${PATH}" -- --unit-only --check
+expect_rc 1
+expect_out "disappeared during the check; nothing was changed."
+[ ! -e "${UNIT}" ] || fail "${UNIT} was written by --check"
+[ -f "${WORK}/vanished.service" ] || fail "the race was not simulated (chmod fake not used)"
+expect_no_systemctl
+expect_no_side_files
+expect_temp_only_in_tmpdir
+mv "${WORK}/vanished.service" "${WORK}/vanished.service.done" 2>/dev/null || true
+end
+
 begin "--unit-only --check, not systemd: 'systemd only' message, exit 7"
 install_unit "${WORK}/old-local.service"
 run JMDN_SYSTEMD_RUN_DIR="${WORK}/no-such-dir" -- --unit-only --check
@@ -318,6 +396,7 @@ begin "SERVICE_USER overrides the installed User=: start lines differ, exit 6"
 install_unit "${WORK}/release-local-jmdn.service"
 run SERVICE_USER=root -- --unit-only --check
 expect_rc 6
+expect_out "using SERVICE_USER=root from your environment. sudo drops it"
 expect_out "< User=jmdn"
 expect_out "> User=root"
 expect_out "No lines to carry over besides the start lines above."

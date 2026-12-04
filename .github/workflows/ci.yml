@@ -77,6 +77,21 @@ jobs:
           # step hits its skip branch on every run and silently enforces nothing.
           fetch-depth: 0
 
+      # Shell tests for Scripts/ (no Go needed, so they run first). The runner
+      # user is not root, which these tests require: install_services.sh's
+      # test refuses real root, since a regressed script could then change
+      # the host. Its exit codes (0/10/6/7/1) are what the fleet console uses.
+      - name: Script tests (Scripts/tests)
+        run: |
+          shopt -s nullglob
+          tests=(Scripts/tests/*_test.sh)
+          if [ "${#tests[@]}" -eq 0 ]; then echo "::error::no Scripts/tests/*_test.sh found"; exit 1; fi
+          for t in "${tests[@]}"; do
+            echo "::group::${t}"
+            bash "${t}"
+            echo "::endgroup::"
+          done
+
       # Reads the version from go.mod, so there is no duplication here. Note
       # WHICH line it reads: setup-go v6 and later prefer the `toolchain`
       # directive and fall back to `go` only when it is absent. That matters —

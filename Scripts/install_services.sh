@@ -24,25 +24,28 @@
 # nothing and asks nothing, so an upgrade can bring an existing node's unit up
 # to date (for example RestartPreventExitStatus=65, docs/block-apply-halt.md).
 # The mode (local or docker) is taken from --mode, else from the current unit;
-# the User= from SERVICE_USER, else from the current unit. It refuses, changing
+# the User= from SERVICE_USER, else from the current unit; in docker mode the
+# docker binary from the current unit's ExecStartPre. It refuses, changing
 # nothing, when the new unit would start jmdn differently (ExecStart, User,
 # WorkingDirectory, Environment, ...); otherwise it keeps the old unit as
 # jmdn.service.before-unit-only-<UTC time> and prints the diff.
 # The change takes effect at the next (re)start of jmdn.
 #
 # --unit-only --check (read-only; root not needed): renders this release's unit
-# exactly as --unit-only does (same mode and User= rules), prints the unified
-# diff against the installed unit and, when the start lines differ, the same
-# start-line diff and carry-over advice as the refusal, plus the lines to carry
-# over by hand. It writes nothing but a temp file it removes, and runs no
-# daemon-reload or restart. --check without --unit-only is an error. Exit codes:
+# exactly as --unit-only does (same mode, User= and docker rules), prints the
+# unified diff against the installed unit and, when the start lines differ, the
+# same start-line diff and carry-over advice as the refusal, plus the lines to
+# carry over by hand. It writes nothing but a temp file it removes (a SIGKILL
+# can leave it in ${TMPDIR:-/tmp}), and runs no daemon-reload or restart.
+# --check without --unit-only is an error. A SERVICE_USER from the caller's
+# environment is used but warned about (sudo drops it). Exit codes:
 #    0  the installed unit already matches this release
 #   10  --unit-only would rewrite the unit (only non-start lines differ)
 #    6  --unit-only would refuse: the start lines differ (carry them by hand)
 #    7  the service manager is not systemd (--unit-only supports systemd only)
 #    1  error (no installed unit, unit not readable, unknown --mode, --check
-#       alone, ...); any
-#       other non-zero code is an unexpected failure of a command it ran
+#       alone, ...); any other non-zero code is an unexpected failure of a
+#       command it ran
 # Without --check, every error exits 1, as before. JMDN_UNIT_FILE overrides
 # the unit path (default /etc/systemd/system/jmdn.service; used by the tests
 # in Scripts/tests/).
@@ -109,6 +112,22 @@ fi
 if [ "${UNIT_ONLY}" = true ] && [ -z "${SERVICE_USER_GIVEN}" ] && [ -f "${UNIT_FILE}" ]; then
     installed_user="$(sed -n 's/^User=//p' "${UNIT_FILE}" | tail -1)"
     if [ -n "${installed_user}" ]; then SERVICE_USER="${installed_user}"; fi
+fi
+# --unit-only (docker mode): keep the docker binary the installed unit runs.
+# Otherwise it comes from the caller's PATH, which differs between root
+# (sudo's secure_path) and a non-root --check, and a different path in
+# ExecStartPre/ExecStopPost reads as a start-line change.
+# Never from the environment: sudo drops it, so a non-root --check would not
+# match the real --unit-only.
+docker_bin=""
+if [ "${UNIT_ONLY}" = true ] && [ -f "${UNIT_FILE}" ]; then
+    installed_docker="$(sed -n 's/^ExecStartPre=\([^ ]*\) compose -f .*/\1/p' "${UNIT_FILE}" | tail -1)"
+    if [ -n "${installed_docker}" ]; then docker_bin="${installed_docker}"; fi
+fi
+# A SERVICE_USER exported in the caller's shell is dropped by sudo, so the real
+# --unit-only (under sudo) would keep the installed User= instead.
+if [ "${UNIT_CHECK}" = true ] && [ -n "${SERVICE_USER_GIVEN}" ]; then
+    log_warn "--check: using SERVICE_USER=${SERVICE_USER} from your environment. sudo drops it: plain 'sudo ./install_services.sh --unit-only' keeps the installed User= unless you run 'sudo SERVICE_USER=${SERVICE_USER} ./install_services.sh --unit-only'."
 fi
 
 if [ -z "${INSTALL_MODE}" ]; then
@@ -803,6 +822,11 @@ if [ "${UNIT_ONLY}" = true ]; then
         *) log_die "Unknown mode '${INSTALL_MODE}'. Use --mode local or --mode docker." ;;
     esac
     chmod 0644 "${UNIT_OUT}"
+    # --check must never reach the write below, even if the unit vanished
+    # after the existence check above.
+    if [ "${UNIT_CHECK}" = true ] && [ ! -f "${UNIT_FILE}" ]; then
+        log_die "--unit-only --check: ${UNIT_FILE} disappeared during the check; nothing was changed."
+    fi
     if [ -f "${UNIT_FILE}" ]; then
         if cmp -s "${UNIT_FILE}" "${UNIT_OUT}"; then
             log_ok "Unit unchanged: ${UNIT_FILE} already matches this release."
@@ -848,6 +872,8 @@ if [ "${UNIT_ONLY}" = true ]; then
         log_info "Changes to ${UNIT_FILE} (previous copy: ${prev_unit}):"
         diff -u "${prev_unit}" "${UNIT_OUT}" || true
     fi
+    # Second guard: --check exits above on every path; never write with it.
+    [ "${UNIT_CHECK}" != true ] || log_die "--unit-only --check reached the write step; refusing (nothing was changed)."
     mv -f "${UNIT_OUT}" "${UNIT_FILE}"
     trap - EXIT
     svc_reload_daemon
