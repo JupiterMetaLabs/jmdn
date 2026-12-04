@@ -15,7 +15,7 @@ BUILD_TIME=$(shell date -u '+%Y-%m-%d_%H:%M:%S')
 # Linker flags
 LDFLAGS=-ldflags "-X 'gossipnode/config/version.gitCommit=${GIT_COMMIT}' -X 'gossipnode/config/version.gitBranch=${GIT_BRANCH}' -X 'gossipnode/config/version.gitTag=${GIT_TAG}' -X 'gossipnode/config/version.buildTime=${BUILD_TIME}' -linkmode=external -w -s"
 
-.PHONY: all build clean run test test-unit fmt fmt-check lint lint-new version deploy \
+.PHONY: all build clean run test test-unit test-scripts fmt fmt-check lint lint-new version deploy \
 	telemetry-lint telemetry-backlog telemetry-manifest \
         local-replace local-replace-undo build-local verify-pins
 
@@ -57,6 +57,11 @@ test:
 # Fast unit gate for CI / auto-release — skips integration tests (ImmuDB/seed) via testing.Short().
 test-unit:
 	go test -short ./...
+
+# Shell tests for Scripts/ (CI runs them in Quality Gate). Run as a normal
+# user: install_services_unit_check_test.sh refuses real root.
+test-scripts:
+	@set -e; for t in Scripts/tests/*_test.sh; do echo "== $$t"; bash "$$t"; done
 
 # Check formatting — exits non-zero if any file needs formatting.
 # Fix: run 'make fmt' then commit.
