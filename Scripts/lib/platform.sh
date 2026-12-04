@@ -148,8 +148,9 @@ detect_pkg_manager() {
 detect_svc_manager() {
 	if [[ "${PLATFORM}" == "linux" ]]; then
 		# Check both that systemctl exists AND systemd is actually running
-		# (containers may have the binary but no active systemd PID 1)
-		if command -v systemctl &>/dev/null && [[ -d /run/systemd/system ]]; then
+		# (containers may have the binary but no active systemd PID 1).
+		# JMDN_SYSTEMD_RUN_DIR overrides the runtime directory, for script tests.
+		if command -v systemctl &>/dev/null && [[ -d "${JMDN_SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]; then
 			SVC_MANAGER="systemd"
 		elif command -v rc-service &>/dev/null; then
 			SVC_MANAGER="openrc"
