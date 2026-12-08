@@ -111,6 +111,17 @@ storage:
   profile: full
   light_keep_blocks: 10000             # minimum 1000
   prune_interval: 10m
+  # Disk guard: block apply is refused (nothing written; the node falls behind
+  # and catches up later) while any watched volume has less free space than
+  # this. Watched: thebe.kv_path, thebe.cdc.log_path / dlq_path when CDC is
+  # enabled, and watch_paths. 0 disables.
+  min_free_mb: 2048
+  # Add the Postgres data directory if it is on another volume:
+  # watch_paths: ["/var/lib/postgresql"]
+  watch_paths: []
+  # Pre-allocated block-apply halt record, so a halt survives a restart even
+  # when the disk was full. "" = block-apply-halt next to thebe.kv_path.
+  halt_file: ""
 
 # ── 6. Logging ───────────────────────────────────────────────────────────────
 logging:
@@ -198,9 +209,17 @@ security:
   global_rate_limit: 150
   global_burst: 300
 
-  # Cloud / Load Balancer support
+  # Cloud Native / Load Balancer Support. Forwarded client IPs are believed
+  # only from these peers (empty lists = trust nobody: the direct peer is the
+  # client). X-Forwarded-For is read from the right, skipping trusted_proxies.
+  # Behind a Google Cloud load balancer, list Google's proxy ranges AND the
+  # load balancer's frontend IP(s): ["35.191.0.0/16", "130.211.0.0/22", "<frontend IP>"].
   trust_forwarded_headers: true
   trusted_proxies: []
+  # Cloudflare edge ranges (https://www.cloudflare.com/ips/). CF-Connecting-IP
+  # is honoured only when Cloudflare connects directly; behind another proxy the
+  # edge appears in X-Forwarded-For and is skipped like trusted_proxies.
+  cloudflare_proxies: []
 
   # Trusted clients (bypass rate limiting — not auth).
   # Add your internal monitoring IPs here if needed.

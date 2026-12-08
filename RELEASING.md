@@ -29,6 +29,13 @@ release/2.0.x    previous release line, receives cherry-picked patches only
 - Betas (`-beta.N`) are tagged on `main`; release candidates and final releases are
   tagged on their release branch
 
+## Before Every Tag
+
+In the PR that prepares the tag (it lands on `main`, or on the release branch, before tagging):
+
+- set `JMDN_REF` in `Scripts/jmdn_v3base_node_bootstrap.sh` to the tag being cut; the bootstrap builds that release and installs its unit template;
+- add the release's section to `CHANGELOG.md`, with upgrade notes.
+
 ## Creating a Beta
 
 Example: releasing `v3.0.0-beta.2`. CI must be green on the `main` commit being tagged.

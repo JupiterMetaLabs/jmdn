@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"gossipnode/config"
+	"gossipnode/pkg/diskguard"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -215,6 +216,16 @@ func ApplyBlockRecon(accountsConn *config.PooledConnection, blockNumber uint64, 
 	}
 	if len(blk.Transactions) == 0 {
 		return true, nil // nothing to apply
+	}
+	// A diverged store (ThebeDB ErrDiverged) accepts no writes; say so up
+	// front instead of failing on the first one.
+	if serr := StoreDiverged(); serr != nil {
+		return false, fmt.Errorf("recon block %d: %w", blockNumber, serr)
+	}
+	// Disk guard: same rule as live apply (pkg/diskguard). Retryable — the
+	// entry stays pending and is replayed once space is freed.
+	if derr := diskguard.Check(); derr != nil {
+		return false, fmt.Errorf("recon block %d: %w", blockNumber, derr)
 	}
 
 	// Serialize with the live executor: marker filter + base reads + commit

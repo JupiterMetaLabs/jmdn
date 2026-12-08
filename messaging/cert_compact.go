@@ -271,7 +271,7 @@ func strictRewardSigners(height uint64) (map[string]string, bool) {
 
 // verifyBlockVote checks one block-bound vote; a seam over the BLS verifier.
 var verifyBlockVote = func(r BLS_Signer.BLSresponse, chainID, height uint64, blockHashHex, consensusHashHex string) error {
-	msg, err := BLS_Signer.CanonicalVoteMessageV3(chainID, height, blockHashHex, consensusHashHex, 1)
+	msg, err := certAggregateMessage(chainID, height, blockHashHex, consensusHashHex)
 	if err != nil {
 		return err
 	}
@@ -360,7 +360,7 @@ func verifyCompactCertificate(block *config.ZKBlock, raw string) (CertificateRes
 	if err != nil {
 		return res, err
 	}
-	msg, err := BLS_Signer.CanonicalVoteMessageV3(BLS_Signer.DomainChainID(), block.BlockNumber, block.BlockHash.Hex(), block.ConsensusHashHex(), 1)
+	msg, err := certAggregateMessage(BLS_Signer.DomainChainID(), block.BlockNumber, block.BlockHash.Hex(), block.ConsensusHashHex())
 	if err != nil {
 		return res, err
 	}

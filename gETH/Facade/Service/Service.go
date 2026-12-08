@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -119,31 +120,17 @@ func (s *ServiceImpl) ClientVersion(ctx context.Context) (string, error) {
 	return clientVersion, nil
 }
 
+// Accounts implements eth_accounts / eth_requestAccounts: the addresses whose
+// keys this node holds and can sign with. A node holds no user keys, so the
+// answer is always the empty list (geth without unlocked accounts answers the
+// same).
+//
+// It used to return every account in the ledger (DB_OPs.ListAllAccounts, a full
+// table read: 4.4M rows on mainnet, Nov 2026) to any caller. That was a wrong
+// answer to the method and an unauthenticated way to make the node read its
+// whole account table per request.
 func (s *ServiceImpl) Accounts(ctx context.Context) ([]string, error) {
-	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	accounts, err := DB_OPs.ListAllAccounts(nil, 0)
-	if err != nil {
-		if logErr := Logger.LogData(opCtx, fmt.Sprintf("Accounts failed: %v", err), "Accounts", -1); logErr != nil {
-			logger().Error(opCtx, "Failed to log Accounts error", logErr)
-		}
-		return nil, err
-	}
-
-	addresses := make([]string, 0, len(accounts))
-	for _, account := range accounts {
-		if account == nil {
-			continue
-		}
-		addresses = append(addresses, account.Address.Hex())
-	}
-
-	if logErr := Logger.LogData(opCtx, fmt.Sprintf("Accounts returned to the client: %d", len(addresses)), "Accounts", 1); logErr != nil {
-		logger().Error(opCtx, "Failed to log Accounts success", logErr)
-	}
-
-	return addresses, nil
+	return []string{}, nil
 }
 
 func (s *ServiceImpl) BlockNumber(ctx context.Context) (*big.Int, error) {
@@ -169,37 +156,84 @@ func (s *ServiceImpl) BlockNumber(ctx context.Context) (*big.Int, error) {
 	return big.NewInt(int64(BlockNumber)), nil
 }
 
+// Seams for GetTransactionCount's current and historical reads.
+var (
+	currentTxNonceFn = func(addr common.Address) (uint64, error) {
+		// TxNonce on the Account record is the authoritative Ethereum nonce,
+		// maintained by block processing as account.TxNonce = tx.Nonce + 1.
+		// CountTransactionsByAccount is NOT used: it counts both FROM and TO
+		// transactions, which would inflate the nonce for recipient addresses.
+		account, err := DB_OPs.GetAccount(nil, addr)
+		if err != nil {
+			if DB_OPs.IsNotFound(err) {
+				// No transactions yet: nonce 0. IsNotFound also matches the
+				// SQL-backed "no rows in result set" shape.
+				return 0, nil
+			}
+			return 0, err
+		}
+		return account.TxNonce, nil
+	}
+	txNonceAtBlockFn = DB_OPs.GetTxNonceAtBlock
+)
+
+// GetTransactionCount implements eth_getTransactionCount. block is the raw
+// block parameter: "latest", "pending" or empty answer the current nonce;
+// "earliest" or a hex number answers the nonce as of that block, the same
+// contract as eth_getBalance: a block above the tip is an error, and any
+// other height is read from history (DB_OPs.GetTxNonceAtBlock). The handler
+// resolves "safe"/"finalized" to the finalized height before calling this.
+//
+// It used to ignore block and return the current nonce for every height, so
+// a caller asking about a past block got a wrong answer that looked right
+// (2026-11-30 incident review: the same nonce for "latest" and block 23783).
+//
+// "pending" answers the committed nonce; the mempool is not consulted. A
+// wallet sending several txs before the first is included must track its own
+// nonces (or wait), as with any node that does not serve a pending view.
 func (s *ServiceImpl) GetTransactionCount(ctx context.Context, addr string, block string) (*big.Int, error) {
-	// Create a new context with timeout for this operation
 	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	// Normalize the address (handles mixed-case / checksum addresses)
 	convertedAddr := Utils.ConvertAddressCaseInsensitive(addr)
 
-	// TxNonce on the Account record is the authoritative Ethereum nonce.
-	// It is maintained by block processing as: account.TxNonce = tx.Nonce + 1
-	// CountTransactionsByAccount is NOT used here because it counts both FROM and TO
-	// transactions, which would inflate the nonce for recipient addresses.
-	account, err := DB_OPs.GetAccount(nil, convertedAddr)
-	if err != nil {
-		if DB_OPs.IsNotFound(err) {
-			// Address has no transactions yet — nonce is 0. IsNotFound also matches
-			// the SQL-backed "no rows in result set" shape a never-seen address now
-			// returns (the old "not found"/"does not exist" check missed it).
-			return big.NewInt(0), nil
+	var (
+		nonce uint64
+		err   error
+	)
+	switch tag := strings.ToLower(strings.TrimSpace(block)); tag {
+	case "", "latest", "pending":
+		nonce, err = currentTxNonceFn(convertedAddr)
+	default:
+		requested, perr := blockNumberParam(tag)
+		if perr != nil {
+			return nil, perr
 		}
+		tip, tipErr := latestBlockNumberFn(opCtx)
+		if tipErr != nil {
+			return nil, fmt.Errorf("transaction count at block %d: read tip: %w", requested, tipErr)
+		}
+		if requested > tip {
+			return nil, fmt.Errorf("block %d not found (tip %d)", requested, tip)
+		}
+		// Every concrete height, the tip's included, is answered by history:
+		// it decides "sent after N" from the tx index, so a block landing
+		// after the tip read cannot turn the answer for N into N+1's nonce.
+		nonce, err = txNonceAtBlockFn(convertedAddr, requested)
+	}
+	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetTransactionCount failed: %v", err), "GetTransactionCount", -1); logErr != nil {
 			fmt.Printf("Failed to log GetTransactionCount error: %v\n", logErr)
 		}
 		return nil, err
 	}
 
-	if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetTransactionCount returned nonce %d for %s", account.TxNonce, addr), "GetTransactionCount", 1); logErr != nil {
+	if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetTransactionCount returned nonce %d for %s at %q", nonce, addr, block), "GetTransactionCount", 1); logErr != nil {
 		fmt.Printf("Failed to log GetTransactionCount: %v\n", logErr)
 	}
 
-	return new(big.Int).SetUint64(account.TxNonce), nil
+	return new(big.Int).SetUint64(nonce), nil
 }
 
 func (s *ServiceImpl) BlockByNumber(ctx context.Context, num *big.Int, fullTx bool) (*Types.Block, error) {
@@ -793,19 +827,45 @@ func (s *ServiceImpl) Call(ctx context.Context, msg Types.CallMsg, block *big.In
 		return nil, fmt.Errorf("SmartContract client not initialized")
 	}
 
+	if msg.To == "" {
+		return nil, fmt.Errorf("eth_call without a 'to' address (contract creation) is not supported")
+	}
 	caller := common.FromHex(msg.From)
 	contractAddr := common.FromHex(msg.To)
 
-	resp, err := s.scClient.CallContract(ctx, caller, contractAddr, msg.Data)
+	// Simulate with the call's value and gas, as go-ethereum does: a payable
+	// function previewed with value 0 fails its msg.value check. Nothing is
+	// committed (the SmartContract service discards the StateDB).
+	resp, err := s.scClient.ExecuteContract(ctx, caller, contractAddr, msg.Data, callOptions(msg, callGasLimit(msg.Gas)))
 	if err != nil {
 		return nil, fmt.Errorf("smart contract call failed: %v", err)
 	}
+	return callResult(resp.GetResult())
+}
 
-	if resp.Error != "" {
-		return nil, fmt.Errorf("smart contract execution error: %s", resp.Error)
+// callOptions are the execution options for simulating msg with gas: its
+// value travels with it.
+func callOptions(msg Types.CallMsg, gas uint64) *client.ExecuteOptions {
+	opts := &client.ExecuteOptions{GasLimit: gas}
+	if msg.Value != nil && msg.Value.Sign() > 0 {
+		opts.Value = msg.Value.Bytes()
 	}
+	return opts
+}
 
-	return common.FromHex(resp.ReturnData), nil
+// callGasDefault is the gas eth_call runs with when the call names none.
+const callGasDefault = uint64(10_000_000)
+
+// callGasLimit is the gas for an eth_call: the call's own, capped at the
+// per-transaction maximum, or callGasDefault.
+func callGasLimit(gas *big.Int) uint64 {
+	if gas == nil || gas.Sign() <= 0 {
+		return callGasDefault
+	}
+	if !gas.IsUint64() || gas.Uint64() > config.MaxTxGasLimit {
+		return config.MaxTxGasLimit
+	}
+	return gas.Uint64()
 }
 
 // EstimateGas UNITS!! implements the Service interface - estimates gas needed for a transaction
@@ -871,8 +931,24 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 	if resp.Error != "" {
 		// EVM reverted during estimation — surface it (standard eth_estimateGas
 		// behaviour) so MetaMask shows the failure instead of sending a tx that
-		// reverts on-chain and burns the fee.
-		return 0, fmt.Errorf("gas estimation reverted: %s", resp.Error)
+		// reverts on-chain and burns the fee. A revert is answered with its
+		// reason and data; the estimate response carries only a message, so
+		// the call is simulated once more to read the revert data.
+		if isRevertMessage(resp.Error) {
+			if isCreate {
+				return 0, &RevertError{}
+			}
+			if sim, serr := s.scClient.ExecuteContract(opCtx, caller, contractAddr, msg.Data, callOptions(msg, callGasDefault)); serr == nil {
+				if _, cerr := callResult(sim.GetResult()); cerr != nil {
+					var rerr *RevertError
+					if errors.As(cerr, &rerr) {
+						return 0, rerr
+					}
+				}
+			}
+			return 0, &RevertError{}
+		}
+		return 0, fmt.Errorf("gas estimation failed: %s", resp.Error)
 	}
 
 	// Total = intrinsic + executor estimate (execution gas + the router's 20%),
@@ -1071,15 +1147,36 @@ func (s *ServiceImpl) FeeHistory(ctx context.Context, blockCount uint64, newest 
 	return result, nil
 }
 
+// GetStorageAt implements eth_getStorageAt from head storage. The handler
+// admits only a block parameter that names the head (rpc.requireHeadBlock).
 func (s *ServiceImpl) GetStorageAt(ctx context.Context, address string, slot string, blockNum string) (string, error) {
 	if s.scClient == nil {
 		return "0x0000000000000000000000000000000000000000000000000000000000000000", nil
 	}
 	resp, err := s.scClient.GetStorage(ctx, common.HexToAddress(address).Bytes(), common.HexToHash(slot).Bytes())
 	if err != nil {
-		return "0x0000000000000000000000000000000000000000000000000000000000000000", nil
+		// An unreadable slot is an error, not zero: a zero would be
+		// indistinguishable from a slot that is really unset.
+		return "", fmt.Errorf("get storage: %w", err)
 	}
 	return resp.Value, nil
+}
+
+// blockNumberParam parses a lower-cased, trimmed block parameter that is
+// "earliest" (block 0) or a number, with the handler's parseBlockTag
+// acceptance: 0x-prefixed hex, leading zeros allowed, a uint64, never negative.
+func blockNumberParam(tag string) (uint64, error) {
+	if tag == "earliest" {
+		return 0, nil
+	}
+	n, ok := new(big.Int), false
+	if strings.HasPrefix(tag, "0x") {
+		n, ok = n.SetString(tag[2:], 16)
+	}
+	if !ok || n.Sign() < 0 || !n.IsUint64() {
+		return 0, fmt.Errorf("invalid block number %q", tag)
+	}
+	return n.Uint64(), nil
 }
 
 func (s *ServiceImpl) GetGasPrice(ctx context.Context) (string, error) {

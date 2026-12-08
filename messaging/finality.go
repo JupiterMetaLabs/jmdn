@@ -263,6 +263,17 @@ type CertifiedBlockReport struct {
 	Certified   bool               `json:"certified"`
 	VerifyError string             `json:"verifyError,omitempty"`
 	Finalized   bool               `json:"finalized"`
+	// Locked reports whether the committee locking rule governs this height
+	// (consensus.locking_from_height). When true, a verified certificate
+	// (Certified) is a COMMIT quorum over the seated committee, not a v3 vote
+	// quorum, so the sequencer cannot have obtained two certified blocks at this
+	// height. It is a property of the height, independent of whether this
+	// block's own certificate verified — read it with Certified.
+	// TODO(relayer): freeze the consumption contract with the relayer owner —
+	// whether it gates on `locked` alone or on `locked && certified` before
+	// treating a height as lock-finalized, and the field name — before relying
+	// on it. Not yet contract-frozen.
+	Locked bool `json:"locked"`
 }
 
 // CertSignerReport is one signer or committee seat.
@@ -297,13 +308,14 @@ func BuildCertifiedBlockReport(height uint64) (*CertifiedBlockReport, error) {
 		Threshold:       cb.Result.Threshold,
 		YesVotes:        cb.Result.YesVotes,
 		Certified:       cb.Certified,
+		Locked:          LockingActive(b.BlockNumber),
 		Signers:         []CertSignerReport{},
 		Committee:       []CertSignerReport{},
 	}
 	if cb.VerifyErr != nil {
 		rep.VerifyError = cb.VerifyErr.Error()
 	}
-	if msg, merr := BLS_Signer.CanonicalVoteMessageV3(rep.ChainID, b.BlockNumber, rep.BlockHash, rep.ConsensusHash, 1); merr == nil {
+	if msg, merr := certAggregateMessage(rep.ChainID, b.BlockNumber, rep.BlockHash, rep.ConsensusHash); merr == nil {
 		rep.VoteMessage = "0x" + hex.EncodeToString(msg)
 	}
 	switch {

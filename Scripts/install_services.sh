@@ -15,6 +15,40 @@
 #   sudo ./install_services.sh --mode local    # native install
 #   sudo ./install_services.sh --mode docker   # docker-compose install
 #   sudo ./install_services.sh                 # prompts for mode
+#   sudo ./install_services.sh --unit-only     # rewrite only the jmdn systemd unit
+#   ./install_services.sh --unit-only --check  # show what --unit-only would do; change nothing
+#
+# --unit-only (existing installs, systemd only): rewrites
+# /etc/systemd/system/jmdn.service from this checkout's template and reloads
+# systemd. It installs no packages, copies no binary, starts or restarts
+# nothing and asks nothing, so an upgrade can bring an existing node's unit up
+# to date (for example RestartPreventExitStatus=65, docs/block-apply-halt.md).
+# The mode (local or docker) is taken from --mode, else from the current unit;
+# the User= from SERVICE_USER, else from the current unit; in docker mode the
+# docker binary from the current unit's ExecStartPre. It refuses, changing
+# nothing, when the new unit would start jmdn differently (ExecStart, User,
+# WorkingDirectory, Environment, ...); otherwise it keeps the old unit as
+# jmdn.service.before-unit-only-<UTC time> and prints the diff.
+# The change takes effect at the next (re)start of jmdn.
+#
+# --unit-only --check (read-only; root not needed): renders this release's unit
+# exactly as --unit-only does (same mode, User= and docker rules), prints the
+# unified diff against the installed unit and, when the start lines differ, the
+# same start-line diff and carry-over advice as the refusal, plus the lines to
+# carry over by hand. It writes nothing but a temp file it removes (a SIGKILL
+# can leave it in ${TMPDIR:-/tmp}), and runs no daemon-reload or restart.
+# --check without --unit-only is an error. A SERVICE_USER from the caller's
+# environment is used but warned about (sudo drops it). Exit codes:
+#    0  the installed unit already matches this release
+#   10  --unit-only would rewrite the unit (only non-start lines differ)
+#    6  --unit-only would refuse: the start lines differ (carry them by hand)
+#    7  the service manager is not systemd (--unit-only supports systemd only)
+#    1  error (no installed unit, unit not readable, unknown --mode, --check
+#       alone, ...); any other non-zero code is an unexpected failure of a
+#       command it ran
+# Without --check, every error exits 1, as before. JMDN_UNIT_FILE overrides
+# the unit path (default /etc/systemd/system/jmdn.service; used by the tests
+# in Scripts/tests/).
 # ============================================================================
 
 set -euo pipefail
@@ -23,17 +57,78 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/platform.sh"
 
 APP_NAME="jmdn"
+SERVICE_USER_GIVEN="${SERVICE_USER:+yes}"   # --unit-only keeps the installed unit's User= unless SERVICE_USER is set
 SERVICE_USER="${SERVICE_USER:-root}"
 INSTALL_MODE=""
+UNIT_ONLY=false
+UNIT_CHECK=false
+UNIT_FILE="${JMDN_UNIT_FILE:-/etc/systemd/system/${APP_NAME}.service}"
+
+# --unit-only --check exit codes (see USAGE above; 1 stays the generic error).
+EXIT_CHECK_WOULD_REFUSE=6
+EXIT_CHECK_NOT_SYSTEMD=7
+EXIT_CHECK_WOULD_UPDATE=10
+# Shared by --unit-only and --unit-only --check, so both say the same thing.
+UNIT_ONLY_SYSTEMD_ONLY_MSG="--unit-only supports systemd only (found ${SVC_MANAGER}); carry the settings in docs/block-apply-halt.md over by hand."
+UNIT_ONLY_CARRY_OVER_MSG="Carry the lines in docs/block-apply-halt.md (\"Store diverged\") into your unit by hand, or set SERVICE_USER / reinstall if the difference is wrong."
+UNIT_ONLY_START_KEYS='^(Type|User|Group|WorkingDirectory|Environment|EnvironmentFile|ExecStartPre|ExecStart|ExecStop|ExecStopPost|Requires|After)='
 
 # ── Parse args ────────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --mode=local|--mode=docker) INSTALL_MODE="${1#--mode=}"; shift ;;
         --mode) INSTALL_MODE="${2:-}"; shift 2 ;;
+        --unit-only) UNIT_ONLY=true; shift ;;
+        --check) UNIT_CHECK=true; shift ;;
         *) shift ;;
     esac
 done
+
+if [ "${UNIT_CHECK}" = true ] && [ "${UNIT_ONLY}" != true ]; then
+    log_die "--check is only valid with --unit-only (--unit-only --check shows what --unit-only would change, and changes nothing)."
+fi
+if [ "${UNIT_CHECK}" = true ] && [ "${SVC_MANAGER}" != "systemd" ]; then
+    log_error "${UNIT_ONLY_SYSTEMD_ONLY_MSG}"
+    exit "${EXIT_CHECK_NOT_SYSTEMD}"
+fi
+
+# --unit-only: the installed unit must exist to take the mode from it (when
+# --mode is not given) and, with --check, to compare against.
+if [ "${UNIT_ONLY}" = true ] && { [ -z "${INSTALL_MODE}" ] || [ "${UNIT_CHECK}" = true ]; } && [ ! -f "${UNIT_FILE}" ]; then
+    log_die "--unit-only: ${UNIT_FILE} not found. This is for existing installs; run a full install (--mode local|docker) instead."
+fi
+# Without root (--check), an unreadable unit would otherwise be taken as local
+# mode and fail later with a raw read error.
+if [ "${UNIT_ONLY}" = true ] && [ -f "${UNIT_FILE}" ] && [ ! -r "${UNIT_FILE}" ]; then
+    log_die "--unit-only: cannot read ${UNIT_FILE}. Run as root, or as a user that can read it."
+fi
+# --unit-only: the mode comes from the installed unit when not given; never prompt.
+if [ "${UNIT_ONLY}" = true ] && [ -z "${INSTALL_MODE}" ]; then
+    if grep -q 'compose -f' "${UNIT_FILE}"; then INSTALL_MODE="docker"; else INSTALL_MODE="local"; fi
+    log_info "--unit-only: mode '${INSTALL_MODE}' taken from the installed ${UNIT_FILE}"
+fi
+# --unit-only: keep the user the node already runs as (a non-root install must
+# not become root on an upgrade).
+if [ "${UNIT_ONLY}" = true ] && [ -z "${SERVICE_USER_GIVEN}" ] && [ -f "${UNIT_FILE}" ]; then
+    installed_user="$(sed -n 's/^User=//p' "${UNIT_FILE}" | tail -1)"
+    if [ -n "${installed_user}" ]; then SERVICE_USER="${installed_user}"; fi
+fi
+# --unit-only (docker mode): keep the docker binary the installed unit runs.
+# Otherwise it comes from the caller's PATH, which differs between root
+# (sudo's secure_path) and a non-root --check, and a different path in
+# ExecStartPre/ExecStopPost reads as a start-line change.
+# Never from the environment: sudo drops it, so a non-root --check would not
+# match the real --unit-only.
+docker_bin=""
+if [ "${UNIT_ONLY}" = true ] && [ -f "${UNIT_FILE}" ]; then
+    installed_docker="$(sed -n 's/^ExecStartPre=\([^ ]*\) compose -f .*/\1/p' "${UNIT_FILE}" | tail -1)"
+    if [ -n "${installed_docker}" ]; then docker_bin="${installed_docker}"; fi
+fi
+# A SERVICE_USER exported in the caller's shell is dropped by sudo, so the real
+# --unit-only (under sudo) would keep the installed User= instead.
+if [ "${UNIT_CHECK}" = true ] && [ -n "${SERVICE_USER_GIVEN}" ]; then
+    log_warn "--check: using SERVICE_USER=${SERVICE_USER} from your environment. sudo drops it: plain 'sudo ./install_services.sh --unit-only' keeps the installed User= unless you run 'sudo SERVICE_USER=${SERVICE_USER} ./install_services.sh --unit-only'."
+fi
 
 if [ -z "${INSTALL_MODE}" ]; then
     echo ""
@@ -49,12 +144,18 @@ if [ -z "${INSTALL_MODE}" ]; then
     esac
 fi
 
-require_root
+# --unit-only --check only reads the installed unit (0644) and writes a temp
+# file under ${TMPDIR:-/tmp}, so it does not need root. Both flags are tested
+# here, not --check alone, so nothing else can ever run without the root check.
+if [ "${UNIT_ONLY}" != true ] || [ "${UNIT_CHECK}" != true ]; then
+    require_root
+fi
 
 ################################################################################
-# Common: directories + binary
+# Common: directories + binary (not with --unit-only)
 ################################################################################
 
+if [ "${UNIT_ONLY}" != true ]; then
 log_info "Creating directories..."
 ensure_dir "${JMDN_DATA}" "755"
 ensure_dir "${JMDN_DATA}/data" "755"
@@ -83,6 +184,85 @@ if [ -f "${APP_NAME}" ]; then
 else
     log_warn "${APP_NAME} binary not found — run 'make build' first."
 fi
+fi # UNIT_ONLY
+
+################################################################################
+# jmdn systemd units: one template per mode, used by the full install and by
+# --unit-only, so an existing node gets exactly the unit a new install gets.
+################################################################################
+
+write_jmdn_systemd_unit_local() {
+    cat > "${UNIT_OUT:-${UNIT_FILE}}" <<EOF
+[Unit]
+Description=JMDT Decentralized Network Node (jmdn)
+After=network.target postgresql.service redis.service
+Requires=postgresql.service redis.service
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+WorkingDirectory=${JMDN_DATA}
+Environment="WORK_DIR=${JMDN_DATA}"
+Environment="DATA_DIR=${JMDN_DATA}/data"
+ExecStart=${JMDN_BIN}/start_jmdn_wrapper.sh
+Restart=always
+RestartSec=10
+# 65: the store diverged (thebedb.ErrDiverged) and must be rebuilt; a
+# restart cannot fix it, so systemd leaves the node stopped (main.go
+# exitStoreDiverged, docs/block-apply-halt.md).
+RestartPreventExitStatus=65
+# jmdn bounds its own shutdown at 25s; give it 30s before SIGKILL (default 90s).
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=${APP_NAME}
+LimitNOFILE=65536
+LimitNPROC=32768
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+write_jmdn_systemd_unit_docker() {
+    local compose_file="${JMDN_DATA}/docker/docker-compose.yml"
+    local docker_bin="${docker_bin:-$(command -v docker || echo /usr/bin/docker)}"
+    cat > "${UNIT_OUT:-${UNIT_FILE}}" <<EOF
+[Unit]
+Description=JMDT Decentralized Network Node (jmdn)
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+WorkingDirectory=${JMDN_DATA}
+Environment="WORK_DIR=${JMDN_DATA}"
+Environment="DATA_DIR=${JMDN_DATA}/data"
+ExecStartPre=${docker_bin} compose -f ${compose_file} up -d
+ExecStart=${JMDN_BIN}/start_jmdn_wrapper.sh
+ExecStopPost=${docker_bin} compose -f ${compose_file} stop
+Restart=always
+RestartSec=10
+# 65: the store diverged (thebedb.ErrDiverged) and must be rebuilt; a
+# restart cannot fix it, so systemd leaves the node stopped (main.go
+# exitStoreDiverged, docs/block-apply-halt.md).
+RestartPreventExitStatus=65
+# TimeoutStopSec bounds the jmdn stop AND the ExecStopPost compose stop. jmdn
+# bounds its own shutdown at 25s; compose gives Postgres up to 120s
+# (stop_grace_period in docker-compose.yml) so it is never SIGKILLed mid-WAL
+# write. 150s covers both; 30s here would cut the compose stop short.
+TimeoutStopSec=150
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=${APP_NAME}
+LimitNOFILE=65536
+LimitNPROC=32768
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
 
 ################################################################################
 # MODE: DOCKER
@@ -270,37 +450,7 @@ install_jmdn_service_docker() {
 
     case "${SVC_MANAGER}" in
     systemd)
-        cat > /etc/systemd/system/${APP_NAME}.service <<EOF
-[Unit]
-Description=JMDT Decentralized Network Node (jmdn)
-After=network.target docker.service
-Requires=docker.service
-
-[Service]
-Type=simple
-User=${SERVICE_USER}
-WorkingDirectory=${JMDN_DATA}
-Environment="WORK_DIR=${JMDN_DATA}"
-Environment="DATA_DIR=${JMDN_DATA}/data"
-ExecStartPre=${docker_bin} compose -f ${compose_file} up -d
-ExecStart=${JMDN_BIN}/start_jmdn_wrapper.sh
-ExecStopPost=${docker_bin} compose -f ${compose_file} stop
-Restart=always
-RestartSec=10
-# TimeoutStopSec bounds the jmdn stop AND the ExecStopPost compose stop. jmdn
-# bounds its own shutdown at 25s; compose gives Postgres up to 120s
-# (stop_grace_period in docker-compose.yml) so it is never SIGKILLed mid-WAL
-# write. 150s covers both; 30s here would cut the compose stop short.
-TimeoutStopSec=150
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=${APP_NAME}
-LimitNOFILE=65536
-LimitNPROC=32768
-
-[Install]
-WantedBy=multi-user.target
-EOF
+        write_jmdn_systemd_unit_docker
         svc_reload_daemon
         svc_enable "${APP_NAME}"
         log_ok "Created systemd ${APP_NAME}.service (docker mode)"
@@ -439,32 +589,7 @@ install_local_systemd() {
     log_ok "Redis enabled (${redis_unit})"
 
     # JMDN service
-    cat > /etc/systemd/system/${APP_NAME}.service <<EOF
-[Unit]
-Description=JMDT Decentralized Network Node (jmdn)
-After=network.target postgresql.service redis.service
-Requires=postgresql.service redis.service
-
-[Service]
-Type=simple
-User=${SERVICE_USER}
-WorkingDirectory=${JMDN_DATA}
-Environment="WORK_DIR=${JMDN_DATA}"
-Environment="DATA_DIR=${JMDN_DATA}/data"
-ExecStart=${JMDN_BIN}/start_jmdn_wrapper.sh
-Restart=always
-RestartSec=10
-# jmdn bounds its own shutdown at 25s; give it 30s before SIGKILL (default 90s).
-TimeoutStopSec=30
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=${APP_NAME}
-LimitNOFILE=65536
-LimitNPROC=32768
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    write_jmdn_systemd_unit_local
     svc_reload_daemon
     svc_enable "${APP_NAME}"
     log_ok "Created systemd ${APP_NAME}.service"
@@ -673,6 +798,90 @@ RCD
 ################################################################################
 
 log_info "Detected platform: ${PLATFORM} (service manager: ${SVC_MANAGER})"
+if [ "${UNIT_ONLY}" = true ]; then
+    [ "${SVC_MANAGER}" = "systemd" ] || log_die "${UNIT_ONLY_SYSTEMD_ONLY_MSG}"
+    # Render this release's unit next to the installed one, then:
+    #   - refuse (nothing written) when it would start jmdn differently from the
+    #     installed unit: a local change to those lines is the operator's to
+    #     carry over (docs/block-apply-halt.md lists the lines this adds);
+    #   - otherwise keep the installed unit as <unit>.before-unit-only-<UTC
+    #     time> (not *.service, so systemd ignores it), show the diff, and move
+    #     the new unit into place in one rename (a full disk cannot leave a
+    #     truncated unit).
+    # With --check, render into a temp file outside the unit directory, report
+    # which of those three outcomes --unit-only would have, and stop.
+    if [ "${UNIT_CHECK}" = true ]; then
+        UNIT_OUT="$(mktemp "${TMPDIR:-/tmp}/${APP_NAME}.service.check.XXXXXX")"
+    else
+        UNIT_OUT="$(mktemp "${UNIT_FILE}.new.XXXXXX")"
+    fi
+    trap 'rm -f "${UNIT_OUT}"' EXIT
+    case "${INSTALL_MODE}" in
+        local)  write_jmdn_systemd_unit_local ;;
+        docker) write_jmdn_systemd_unit_docker ;;
+        *) log_die "Unknown mode '${INSTALL_MODE}'. Use --mode local or --mode docker." ;;
+    esac
+    chmod 0644 "${UNIT_OUT}"
+    # --check must never reach the write below, even if the unit vanished
+    # after the existence check above.
+    if [ "${UNIT_CHECK}" = true ] && [ ! -f "${UNIT_FILE}" ]; then
+        log_die "--unit-only --check: ${UNIT_FILE} disappeared during the check; nothing was changed."
+    fi
+    if [ -f "${UNIT_FILE}" ]; then
+        if cmp -s "${UNIT_FILE}" "${UNIT_OUT}"; then
+            log_ok "Unit unchanged: ${UNIT_FILE} already matches this release."
+            exit 0
+        fi
+        start_keys="${UNIT_ONLY_START_KEYS}"
+        if [ "${UNIT_CHECK}" = true ]; then
+            log_info "--unit-only --check: ${UNIT_FILE} differs from this release's unit (mode: ${INSTALL_MODE}); nothing is changed:"
+            diff -u --label "${UNIT_FILE} (installed)" --label "${UNIT_FILE} (this release)" "${UNIT_FILE}" "${UNIT_OUT}" || true
+        fi
+        if ! start_diff="$(diff <(grep -E "${start_keys}" "${UNIT_FILE}" || true) <(grep -E "${start_keys}" "${UNIT_OUT}" || true))"; then
+            log_error "${UNIT_FILE} starts jmdn differently from this release's unit (installed: <, release: >):"
+            printf '%s\n' "${start_diff}" >&2
+            if [ "${UNIT_CHECK}" = true ]; then
+                # The lines of this release's unit that the installed one lacks,
+                # other than the start lines (shown above), by section: what
+                # the operator carries over by hand.
+                carry_over="$(awk -v keys="${start_keys}" '
+                    FNR == 1 { sec = "" }
+                    /^\[.*\]$/ { sec = $0; next }
+                    /^[ \t]*([#;].*)?$/ { next }
+                    FILENAME == ARGV[1] { have[sec SUBSEP $0] = 1; next }
+                    ($0 ~ keys) || ((sec SUBSEP $0) in have) { next }
+                    { if (sec != last) { print sec; last = sec } print }
+                ' "${UNIT_FILE}" "${UNIT_OUT}")"
+                if [ -n "${carry_over}" ]; then
+                    log_error "Lines to carry over into ${UNIT_FILE} by hand (in this release's unit, not in yours; the start lines are above):"
+                    printf '%s\n' "${carry_over}" >&2
+                else
+                    log_error "No lines to carry over besides the start lines above."
+                fi
+                log_error "--unit-only would change nothing (it refuses). ${UNIT_ONLY_CARRY_OVER_MSG}"
+                exit "${EXIT_CHECK_WOULD_REFUSE}"
+            fi
+            log_die "--unit-only changed nothing. ${UNIT_ONLY_CARRY_OVER_MSG}"
+        fi
+        if [ "${UNIT_CHECK}" = true ]; then
+            log_info "--unit-only would rewrite ${UNIT_FILE} as shown above (the start lines match). Nothing was changed."
+            exit "${EXIT_CHECK_WOULD_UPDATE}"
+        fi
+        prev_unit="${UNIT_FILE}.before-unit-only-$(date -u +%Y%m%dT%H%M%SZ)"
+        cp -p "${UNIT_FILE}" "${prev_unit}"
+        log_info "Changes to ${UNIT_FILE} (previous copy: ${prev_unit}):"
+        diff -u "${prev_unit}" "${UNIT_OUT}" || true
+    fi
+    # Second guard: --check exits above on every path; never write with it.
+    [ "${UNIT_CHECK}" != true ] || log_die "--unit-only --check reached the write step; refusing (nothing was changed)."
+    mv -f "${UNIT_OUT}" "${UNIT_FILE}"
+    trap - EXIT
+    svc_reload_daemon
+    log_ok "Rewrote ${UNIT_FILE} (mode: ${INSTALL_MODE}) and reloaded systemd; jmdn was not restarted."
+    log_info "The new unit applies at jmdn's next (re)start. Check: systemctl show ${APP_NAME} -p RestartPreventExitStatus"
+    exit 0
+fi
+
 log_info "Install mode: ${INSTALL_MODE}"
 log_info "Note: DuckDB is embedded — no daemon required."
 

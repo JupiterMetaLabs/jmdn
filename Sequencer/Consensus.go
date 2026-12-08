@@ -29,6 +29,7 @@ import (
 	"gossipnode/messaging"
 	"gossipnode/messaging/BlockProcessing"
 	"gossipnode/metrics"
+	"gossipnode/pkg/diskguard"
 	"gossipnode/seednode"
 
 	"github.com/JupiterMetaLabs/goroutine-orchestrator/manager/local"
@@ -38,6 +39,10 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"go.opentelemetry.io/otel/attribute"
 )
+
+// startDiskCheck is the disk guard Start consults before proposing (a seam
+// for tests).
+var startDiskCheck = diskguard.Check
 
 // ConnectedNessCheck checks connectedness of candidates and returns connected peers
 // It stops checking once it has found enough peers (maxPeers), or after checking all candidates
@@ -109,6 +114,29 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) error {
 		return fmt.Errorf("CONSENSUSERROR.HALTED: cannot read the block-apply halt record, not proposing: %w", herr)
 	} else if reason != "" {
 		return fmt.Errorf("CONSENSUSERROR.HALTED: not proposing (%s): %w", reason, BlockProcessing.ErrApplyHalted)
+	}
+	// A store that latched as diverged accepts no writes, so this node could
+	// not apply what it proposes: halt (recorded) and refuse.
+	if serr := BlockProcessing.HaltIfStoreDiverged(context.Background()); serr != nil {
+		return fmt.Errorf("CONSENSUSERROR.HALTED: not proposing: %w", serr)
+	}
+	// Disk guard: with a data volume nearly full this node would refuse to
+	// apply the block (BlockProcessing's guard), so a round would only have
+	// the committee certify a block it then withholds, once per period for as
+	// long as the disk stays low. Refuse to propose instead; the guard in the
+	// apply path stays as the backstop. Retryable: the next submission
+	// proposes again once space is freed.
+	if derr := startDiskCheck(); derr != nil {
+		return fmt.Errorf("CONSENSUSERROR.DISKLOW: not proposing: %w", derr)
+	}
+
+	// Committee locking rule: a proposal above period 0 needs the timeout
+	// certificate of the period before, and must be the block it names, if
+	// it names one. Members refuse anything else; refuse it here first.
+	if messaging.LockingActive(zkblock.BlockNumber) {
+		if _, err := lockingJustification(zkblock); err != nil {
+			return fmt.Errorf("CONSENSUSERROR.LOCKING: not proposing: %w", err)
+		}
 	}
 
 	// Create root context for the entire consensus process
@@ -1624,6 +1652,20 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		collectCtx, collectSpan := tracer.Start(processCtx, "Consensus.ProcessVoteCollection.collectVoteResults")
 		collectStartTime := time.Now().UTC()
 		blsResults := consensus.CollectVoteResultsFromBuddies(listenerNode)
+		// The committee's actual vote responses this round. At a locked height
+		// blsResults is replaced below by the COMMIT responses, which drop every
+		// member who voted no in (or never reached) the prepare round — so the
+		// reputation step must classify against THESE, not the commits, or an
+		// honest prepare-round dissenter is seen as Absent (a fault) instead of
+		// a dissenter (zero/positive delta). Identical to blsResults on the
+		// non-locked path, where no replacement happens. (#1)
+		reputationResponses := blsResults
+		// Committee locking rule: those were PREPAREs. Form the prepare
+		// certificate and collect COMMITs on it; the COMMITs are the block
+		// certificate from here on.
+		if messaging.LockingActive(consensus.ZKBlockData.GetZKBlock().BlockNumber) {
+			blsResults = consensus.lockingCommitRound(collectCtx, blsResults)
+		}
 		collectDuration := time.Since(collectStartTime).Seconds()
 		collectSpan.SetAttributes(
 			attribute.Int("bls_results_count", len(blsResults)),
@@ -1675,8 +1717,12 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		// Absent; dissent against the outcome carries zero delta by design (see
 		// internal/reputation). Kill switch: JMDN_REPUTATION_OBSERVE=0.
 		if reputation.Enabled {
-			votes := make(map[string]bool, len(blsResults))
-			for _, r := range blsResults {
+			// Classify against the round's actual vote responses
+			// (reputationResponses), not the certificate responses: at a locked
+			// height the latter are the COMMITs, which omit honest no-voters and
+			// would misclassify them as Absent. (#1)
+			votes := make(map[string]bool, len(reputationResponses))
+			for _, r := range reputationResponses {
 				votes[r.PeerID] = r.Agree
 			}
 			var committee []string
@@ -1976,6 +2022,16 @@ func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) *BLS_Sign
 		// too. Empty (pre-consensus-binding block) => the buddy signs v3. Verifiers
 		// try v4 then fall back to v3, so an older buddy that ignores it is fine.
 		"consensus_hash": consensus.ZKBlockData.GetZKBlock().ConsensusHashHex(),
+	}
+	// Committee locking rule: the vote result is a PREPARE, justified above
+	// period 0 by the stored timeout certificate of the period before.
+	if blk := consensus.ZKBlockData.GetZKBlock(); messaging.LockingActive(blk.BlockNumber) {
+		requestPayload["phase"] = MessagePassing.PhasePrepare
+		if blk.Period > 0 {
+			if tc, terr := loadLockingTC(blk.BlockNumber, blk.Period-1); terr == nil && tc != nil {
+				requestPayload["tc"] = tc
+			}
+		}
 	}
 	requestPayloadBytes, err := json.Marshal(requestPayload)
 	if err != nil {
@@ -2359,7 +2415,11 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 		span.SetAttributes(attribute.String("status", "no_results"))
 		logger().Warn(trace_ctx, "No BLS results collected, skipping block processing",
 			ion.String("function", "Consensus.VerifyConsensusWithBLS"))
-		consensus.setRejectSummary("no BLS votes collected from committee (buddies returned no signature)", "check buddy logs: request rejected / parse error / abstain / signing failure")
+		// Don't clobber a specific reason already recorded this round. At a
+		// locked height lockingCommitRound sets "no prepare certificate" (plus
+		// the verify error) and returns no commits, landing here; that reason
+		// must reach the orchestrator, not this generic one. (#2)
+		consensus.setRejectSummaryIfUnset("no BLS votes collected from committee (buddies returned no signature)", "check buddy logs: request rejected / parse error / abstain / signing failure")
 		return false
 	}
 
@@ -2401,9 +2461,11 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 
 		// Prefer block-bound verification. A legacy (unbound) "vote:<v>"
 		// signature is detected separately so we can alert on it.
-		blockBoundOK := blockHashHex != "" && BLS_Verifier.VerifyForBlock(r, BLS_Signer.DomainChainID(), blockHeight, blockHashHex, consensusHashHex, vote) == nil
+		// At a locked height (consensus.locking_from_height) the responses are
+		// COMMIT signatures; messaging.VerifyCertResponse picks the domain.
+		blockBoundOK := blockHashHex != "" && messaging.VerifyCertResponse(r, BLS_Signer.DomainChainID(), blockHeight, blockHashHex, consensusHashHex, vote) == nil
 		legacyOK := false
-		if !blockBoundOK {
+		if !blockBoundOK && !messaging.LockingActive(blockHeight) {
 			legacyOK = BLS_Verifier.Verify(r, vote) == nil
 		}
 

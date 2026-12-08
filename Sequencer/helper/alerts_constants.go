@@ -28,4 +28,8 @@ const (
 	// peer ID in the alert labels/description.
 	Alert_Consensus_LegacyVoteReceived  = "SECURITY: Legacy (unbound) BLS vote received"
 	Alert_Consensus_UnauthorizedVoteKey = "SECURITY: Vote from unauthorized committee key"
+	// Raised when a locked height has a timeout certificate but its period
+	// cannot advance (period cap reached, or already ahead): the height can no
+	// longer commit and would otherwise stall silently.
+	Alert_Consensus_LockedHeightStalled = "Consensus: Locked height stalled (period cap)"
 )

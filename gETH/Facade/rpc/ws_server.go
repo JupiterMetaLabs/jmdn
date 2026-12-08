@@ -238,7 +238,7 @@ func (s *WSServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	// The upgrade request's Authorization header applies to every message on
 	// this connection (admin-only methods check it).
-	ctx, cancel := context.WithCancel(withAuthHeader(context.Background(), r.Header.Get("Authorization")))
+	ctx, cancel := context.WithCancel(withClientIP(withAuthHeader(context.Background(), r.Header.Get("Authorization")), ip))
 	defer cancel()
 
 	subs := map[string]*sub{}

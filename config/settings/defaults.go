@@ -254,6 +254,7 @@ func DefaultConfig() NodeConfig {
 			// Chain-anchored committee pool (W1). 0 = off. See config.go.
 			CommitteeAnchorActivationHeight: 0,
 			CompactCertificateFromHeight:    0,
+			LockingFromHeight:               0,
 			HeaderBindingFromHeight:         0,
 			BlockTimestampMaxFutureSeconds:  15,
 			VotePeriodMinRoundSeconds:       1,
@@ -392,6 +393,7 @@ func DefaultConfig() NodeConfig {
 			Profile:         StorageProfileFull,
 			LightKeepBlocks: 10000,
 			PruneInterval:   10 * time.Minute,
+			MinFreeMB:       2048,
 		},
 	}
 }
