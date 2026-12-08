@@ -38,7 +38,7 @@ var ErrThebeCloseSkipped = errors.New("thebedb close skipped: a write is still i
 // database is left open, which is how every stop ended before (SIGKILL), and
 // Badger recovers on the next start.
 //
-// ThebeDB's Close (v0.2.0-v3base.5) never acquires KVPool: the limiter has
+// ThebeDB's Close (v0.2.0) never acquires KVPool: the limiter has
 // only Acquire, no Close or drain, and its only users are ThebeDB.Append and
 // builder.Append. Holding the slot therefore cannot block Close.
 func CloseThebeDBGated(db *thebedb.ThebeDB, wait time.Duration) error {
