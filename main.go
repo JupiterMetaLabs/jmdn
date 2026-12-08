@@ -20,6 +20,7 @@ import (
 	"gossipnode/internal/saferun"
 
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1056,10 +1057,16 @@ func main() {
 		// CLI stopService, CLI failure). It used to be stopped by the signal
 		// handler only.
 		if srv := profilerServer; srv != nil {
-			shutdown.RegisterEarly("profiler", 3*time.Second, func() error {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			shutdown.RegisterEarly("profiler", 2*time.Second, func() error {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
-				return srv.Shutdown(ctx)
+				if err := srv.Shutdown(ctx); err != nil {
+					// A debug endpoint must not mark the node's stop as failed
+					// or hold it up: an in-flight capture (/debug/pprof/profile,
+					// /trace) is cut instead of waited for.
+					_ = srv.Close()
+				}
+				return nil
 			})
 		}
 		fmt.Printf(
@@ -1269,13 +1276,15 @@ func main() {
 		// close (from a writer the gate does not cover) is still enqueued
 		// there, durably, and retried on the next start. Closing it would turn
 		// that failure into a silent loss. The process exit releases the file.
-		var outboxCheckpoint func(context.Context) error
+		// Atomic: set during startup on this goroutine, read by the closer on
+		// the shutdown goroutine.
+		var outboxCheckpoint atomic.Pointer[func(context.Context) error]
 		shutdown.Register("thebedb", 10*time.Second, func() error {
 			closeErr := DB_OPs.CloseThebeDBGated(db, 3*time.Second)
-			if outboxCheckpoint != nil {
+			if cp := outboxCheckpoint.Load(); cp != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				// Best effort: SQLite replays an unmerged WAL on the next open.
-				_ = outboxCheckpoint(ctx)
+				_ = (*cp)(ctx)
 				cancel()
 			}
 			return closeErr
@@ -1409,7 +1418,8 @@ func main() {
 		if c, ok := outbox.(interface {
 			Checkpoint(context.Context) error
 		}); ok {
-			outboxCheckpoint = c.Checkpoint // run by the thebedb closer, after ThebeDB
+			checkpoint := c.Checkpoint
+			outboxCheckpoint.Store(&checkpoint) // run by the thebedb closer, after ThebeDB
 		}
 		gw := thebegateway.NewThebeGateway(builder.New(db), db.KV, nil, outbox)
 
