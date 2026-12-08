@@ -23,6 +23,7 @@ func resetClosersForTest() {
 	closersMu.Lock()
 	closers = nil
 	earlyClosers = nil
+	bestEffort = nil
 	closersMu.Unlock()
 	clearDeadlineForTest()
 	started.Store(false)
@@ -371,5 +372,53 @@ func TestClosePhase_StopAfterStartupCloses(t *testing.T) {
 	Begin()
 	if !closePhase("closers", RunClosers) || !ran {
 		t.Fatal("a stop after startup must close resources")
+	}
+}
+
+// pushproof PP-913521: a best-effort action (the profiler) is not an early
+// closer. A slow early phase that uses up its budget cannot skip it into a
+// failure, and RunEarlyClosers neither runs nor counts it.
+func TestBestEffort_NotPartOfEarlyPhase(t *testing.T) {
+	resetClosersForTest()
+	t.Cleanup(resetClosersForTest)
+
+	ran := make(chan struct{}, 1)
+	RegisterBestEffort("profiler", func() { ran <- struct{}{} })
+	RegisterEarly("host", time.Second, func() error { return nil })
+
+	if !RunEarlyClosers() {
+		t.Fatal("early phase reported failure")
+	}
+	select {
+	case <-ran:
+		t.Fatal("RunEarlyClosers ran a best-effort action")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// Best-effort actions start without being waited for, and a panic in one is
+// recovered.
+func TestRunBestEffort_DoesNotWaitAndRecovers(t *testing.T) {
+	resetClosersForTest()
+	t.Cleanup(resetClosersForTest)
+
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	started := make(chan struct{}, 2)
+	RegisterBestEffort("stuck", func() { started <- struct{}{}; <-block })
+	RegisterBestEffort("panics", func() { started <- struct{}{}; panic("boom") })
+	RegisterBestEffort("nil", nil)
+
+	start := time.Now()
+	runBestEffort()
+	if took := time.Since(start); took > 100*time.Millisecond {
+		t.Fatalf("runBestEffort waited %v", took)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("a best-effort action was not started")
+		}
 	}
 }

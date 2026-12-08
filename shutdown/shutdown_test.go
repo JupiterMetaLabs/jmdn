@@ -195,3 +195,32 @@ func TestShutdownAndExit_ExitCodes(t *testing.T) {
 		})
 	}
 }
+
+// Shutdown starts the best-effort actions but its result does not depend on
+// them, and a stuck one does not hold it up.
+func TestShutdown_BestEffortDoesNotAffectResult(t *testing.T) {
+	resetClosersForTest()
+	t.Cleanup(resetClosersForTest)
+	resetShutdownForTest(t, func() bool { return true })
+
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	started := make(chan struct{}, 1)
+	RegisterBestEffort("profiler", func() { started <- struct{}{}; <-block })
+
+	done := make(chan bool, 1)
+	go func() { done <- Shutdown() }()
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("a best-effort action changed the shutdown result")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Shutdown waited for a best-effort action")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("Shutdown did not start the best-effort action")
+	}
+}

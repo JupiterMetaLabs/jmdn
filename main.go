@@ -1053,21 +1053,13 @@ func main() {
 		// Fallback to the default pprof port if none specified.
 		profilerPortStr := fmt.Sprintf("%d", cfg.Ports.Profiler)
 		profilerServer = profiler.StartProfiler(cfg.Binds.Profiler, profilerPortStr)
-		// Stopped in the shutdown's early phase, on every stop path (signal,
-		// CLI stopService, CLI failure). It used to be stopped by the signal
-		// handler only.
+		// Closed at the start of every shutdown (signal, CLI stopService, CLI
+		// failure) as a best-effort action: concurrent and uncounted, so this
+		// debug endpoint can neither fail the stop (exit code) nor slow it, and
+		// an in-flight capture is simply cut. It used to be stopped by the
+		// signal handler only.
 		if srv := profilerServer; srv != nil {
-			shutdown.RegisterEarly("profiler", 2*time.Second, func() error {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				defer cancel()
-				if err := srv.Shutdown(ctx); err != nil {
-					// A debug endpoint must not mark the node's stop as failed
-					// or hold it up: an in-flight capture (/debug/pprof/profile,
-					// /trace) is cut instead of waited for.
-					_ = srv.Close()
-				}
-				return nil
-			})
+			shutdown.RegisterBestEffort("profiler", func() { _ = srv.Close() })
 		}
 		fmt.Printf(
 			config.ColorGreen+"\nProfiler available at "+config.ColorReset+"http://%s:%s/debug/pprof/\n",
@@ -1095,8 +1087,8 @@ func main() {
 
 	// shutdownSequenceBudget bounds the sequence below as a whole. Each step is
 	// already individually bounded (shutdown.Shutdown(): ~0.4s of flush sleeps
-	// + early closers 5s (host, RPC servers, profiler) + GRO ~10s + resource
-	// closers 13s, cut short by shutdown.SetDeadline), but no single bound otherwise
+	// + early closers 5s (host, RPC servers) + GRO ~10s + resource closers 13s,
+	// cut short by shutdown.SetDeadline), but no single bound otherwise
 	// caps the SEQUENCE — a stall anywhere in it could still run past Docker's
 	// `stop_grace_period: 30s` (docker-compose.yml) and get SIGKILLed with no
 	// log line explaining why. Kept under that 30s so this fires first, logs
@@ -1129,8 +1121,8 @@ func main() {
 			// 1. Cancel the main context to stop context-aware components (e.g., Yggdrasil, API)
 			cancel()
 
-			// 2. The profiler is stopped in the shutdown's early phase
-			// (registered where it starts), on every stop path.
+			// 2. The profiler is closed by shutdown.Shutdown as a best-effort
+			// action (registered where it starts), on every stop path.
 
 			// 3. Centralized shutdown (GRO, then resource closers, then logger),
 			// then ALWAYS exit: 0 if everything stopped cleanly, 1 otherwise.

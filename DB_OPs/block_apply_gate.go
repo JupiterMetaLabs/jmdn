@@ -50,9 +50,12 @@ var (
 // the running applies finish, and new applies keep waiting, which is what a
 // shutdown wants. A later call waits on the same request.
 //
-// No block apply nests a second EnterBlockApply (processBlockTransactions is
-// only entered from top-level callers: sync, propagation, legacy follow,
-// broadcast), so a pending writer cannot deadlock an apply.
+// No block apply nests a second EnterBlockApply, on the same goroutine or by
+// waiting for another one: processBlockTransactions is only entered from
+// top-level callers (sync, propagation, legacy follow, broadcast), and every
+// store callback they pass is DB_OPs.StoreZKBlock, which writes the block and
+// starts or waits for no other apply. So a pending writer cannot deadlock an
+// apply.
 func tryCloseBlockApplyWithin(wait time.Duration) bool {
 	gateRequest.Do(func() {
 		go func() {
