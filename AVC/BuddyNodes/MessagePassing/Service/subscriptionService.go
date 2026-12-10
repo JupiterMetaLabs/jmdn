@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gossipnode/AVC/BuddyNodes/MessagePassing/Structs"
@@ -24,6 +25,7 @@ import (
 	"github.com/JupiterMetaLabs/goroutine-orchestrator/manager/interfaces"
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var LocalGRO interfaces.LocalGoroutineManagerInterface
@@ -601,8 +603,15 @@ func (s *SubscriptionService) HandleStreamSubscriptionRequest(logger_ctx context
 	logger().Info(logger_ctx, "About to call Connector.SubscribeOnce for",
 		ion.String("channel", channelName),
 		ion.String("function", "SubscriptionService.HandleStreamSubscriptionRequest"))
+	// The handler outlives this request (SubscribeOnce keeps the first
+	// request's closure while the node runs), so it must not handle messages
+	// under this request's context; see messageRoutingContext.
+	routeCtx := messageRoutingContext(logger_ctx)
 	added, err := Connector.SubscribeOnce(logger_ctx, s.pubSub, channelName, routingHandlerKey(s.pubSub), func(msg *AVCStruct.GossipMessage) {
-		logger().Debug(logger_ctx, "Received message on channel",
+		if h := routeMessageHook.Load(); h != nil {
+			(*h)(routeCtx, msg)
+		}
+		logger().Debug(routeCtx, "Received message on channel",
 			ion.String("channel", channelName),
 			ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 			ion.String("sender", msg.Sender.String()),
@@ -610,8 +619,8 @@ func (s *SubscriptionService) HandleStreamSubscriptionRequest(logger_ctx context
 			ion.String("function", "SubscriptionService.HandleStreamSubscriptionRequest"))
 
 		// Handle the received message by processing it through the message router
-		if err := s.handleReceivedMessage(logger_ctx, msg); err != nil {
-			logger().Error(logger_ctx, "Failed to handle received message", err,
+		if err := s.handleReceivedMessage(routeCtx, msg); err != nil {
+			logger().Error(routeCtx, "Failed to handle received message", err,
 				ion.String("channel", channelName),
 				ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 				ion.String("sender", msg.Sender.String()),
@@ -634,6 +643,24 @@ func (s *SubscriptionService) HandleStreamSubscriptionRequest(logger_ctx context
 
 	return nil
 }
+
+// messageRoutingContext returns the context the routing handler registered by
+// HandleStreamSubscriptionRequest handles every message under. It keeps ctx's
+// values but drops its span and its cancellation: the request's span has ended
+// by the time messages arrive, so inheriting it would stamp every per-message
+// log with the first request's trace_id and hang every child span (BFT, votes,
+// verify replies) under it for the life of the node; and the request's
+// cancellation must not reach message handling. Spans started while handling
+// a message become new roots.
+func messageRoutingContext(ctx context.Context) context.Context {
+	return trace.ContextWithSpanContext(context.WithoutCancel(ctx), trace.SpanContext{})
+}
+
+// routeHook observes each message the routing handler takes, with the context
+// it handles the message under. Tests only; nil in production.
+type routeHook func(context.Context, *AVCStruct.GossipMessage)
+
+var routeMessageHook atomic.Pointer[routeHook]
 
 // routingHandlerKey is the SubscriptionManager handler key of the
 // message-routing handler HandleStreamSubscriptionRequest registers for gps.

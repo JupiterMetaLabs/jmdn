@@ -7,6 +7,10 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Consensus messages on validators are no longer logged and traced under the first subscription request.** The routing handler registered by `HandleStreamSubscriptionRequest` stays for the life of the node (#333), but it handled every message under the context of the request that registered it. That request's span had ended, so every per-message log line carried the first request's `trace_id`, and with tracing enabled every span started while handling a message (BFT, votes, verify replies) became a child of that ended span. Messages are now handled under a context that keeps the request's values but not its span or cancellation, so those spans start new traces. No behaviour change otherwise.
+
 ## [3.0.0-beta.7] - 2026-12-10
 
 A consensus-path fix for validators (one handler per consensus message instead of one per round since start), cleaner shutdowns, and a needrestart override in the node scripts. No consensus rule, protocol, schema, block format or configuration change.
