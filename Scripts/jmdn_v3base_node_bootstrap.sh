@@ -38,7 +38,7 @@ set -euo pipefail
 # phase 6, carries RestartPreventExitStatus=65. Schema since the canary build
 # (9031eeb5): additive only (the nonce index idx_txn_from_block_nonce, built
 # at the first boot), so a snapshot from an older build still restores.
-JMDN_REF="${JMDN_REF:-v3.0.0-beta.6}"
+JMDN_REF="${JMDN_REF:-v3.0.0-beta.7}"
 BUCKET="${BUCKET:-jmdt-v3-snapshots}"
 PREFIX="${PREFIX:-jmdn-transfer/canary-22454}"
 BUCKET_REGION="${BUCKET_REGION:-us-east-1}"
