@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"time"
 
 	"gossipnode/consensushash"
 )
@@ -45,18 +46,41 @@ import (
 // production it always includes contracts. O(N) over all accounts and
 // contracts per call; make it incremental if N grows large.
 func ComputeAccountStateFingerprintV1(ctx context.Context) (string, error) {
+	fp, _, err := ComputeAccountStateFingerprintV1WithStats(ctx)
+	return fp, err
+}
+
+// FingerprintStats is the cost breakdown of one fingerprint computation. It is
+// diagnostic only: it never feeds the digest.
+type FingerprintStats struct {
+	Accounts     int           // account leaves folded
+	Pages        int           // ListAccountsPaginatedFrom calls (SQL round trips)
+	AccountsRead time.Duration // time inside ListAccountsPaginatedFrom (query, scan, decode)
+	AccountsFold time.Duration // time hashing account leaves
+	Contracts    time.Duration // contract fold hook (zero when the hook is unset)
+}
+
+// ComputeAccountStateFingerprintV1WithStats is ComputeAccountStateFingerprintV1
+// plus where its time went. The digest is computed by exactly the same steps;
+// the timing reads the clock once per page and once per phase.
+func ComputeAccountStateFingerprintV1WithStats(ctx context.Context) (string, FingerprintStats, error) {
 	const pageSize = 1000
+	var st FingerprintStats
 	f := consensushash.NewStateFingerprinterV1()
 	var lastKey []byte
 	for {
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", st, ctx.Err()
 		default:
 		}
+		readStart := time.Now()
 		accs, nextKey, err := ListAccountsPaginatedFrom(nil, pageSize, lastKey, "")
+		foldStart := time.Now()
+		st.AccountsRead += foldStart.Sub(readStart)
+		st.Pages++
 		if err != nil {
-			return "", fmt.Errorf("state fingerprint v1: page after %q: %w", string(lastKey), err)
+			return "", st, fmt.Errorf("state fingerprint v1: page after %q: %w", string(lastKey), err)
 		}
 		if len(accs) == 0 {
 			break
@@ -71,7 +95,9 @@ func ComputeAccountStateFingerprintV1(ctx context.Context) (string, error) {
 				TxNonce:     acc.TxNonce,
 				TxCountSent: acc.TxCountSent,
 			})
+			st.Accounts++
 		}
+		st.AccountsFold += time.Since(foldStart)
 		if nextKey == nil || len(accs) < pageSize {
 			break
 		}
@@ -84,12 +110,15 @@ func ComputeAccountStateFingerprintV1(ctx context.Context) (string, error) {
 	// execution is enabled (evmexec.Register), keeping DB_OPs free of a contractDB
 	// import. Nil hook (contracts off) = accounts-only, unchanged.
 	if hook := contractFoldHook; hook != nil {
-		if err := hook(f); err != nil {
-			return "", fmt.Errorf("state fingerprint v1: contract fold: %w", err)
+		contractsStart := time.Now()
+		err := hook(f)
+		st.Contracts = time.Since(contractsStart)
+		if err != nil {
+			return "", st, fmt.Errorf("state fingerprint v1: contract fold: %w", err)
 		}
 	}
 
-	return f.Sum().Hex(), nil
+	return f.Sum().Hex(), st, nil
 }
 
 // contractFoldHook, when non-nil, folds every contract into the fingerprint after
