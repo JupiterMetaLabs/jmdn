@@ -56,6 +56,32 @@ func Subscribe(logger_ctx context.Context, gps *PubSubMessages.GossipPubSub, top
 	return nil
 }
 
+// SubscribeOnce subscribes handler to topic unless a handler registered under
+// key is already on the topic's subscription; see
+// SubscriptionManager.SubscribeOnce. It reports whether the handler was added.
+func SubscribeOnce(logger_ctx context.Context, gps *PubSubMessages.GossipPubSub, topic, key string, handler func(*PubSubMessages.GossipMessage)) (bool, error) {
+	tracer := logger().Tracer("Subscription")
+	trace_ctx, span := tracer.Start(logger_ctx, "Subscription.SubscribeOnce")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("topic", topic),
+		attribute.String("peer_id", gps.Host.ID().String()),
+	)
+
+	added, err := GetSubscriptionManager(gps).SubscribeOnce(trace_ctx, topic, key, handler)
+	if err != nil {
+		span.RecordError(err)
+		span.SetAttributes(attribute.String("status", "failed"))
+		logger().Error(trace_ctx, "Failed to subscribe to topic",
+			err,
+			ion.String("topic", topic),
+			ion.String("function", "Subscription.SubscribeOnce"))
+		return false, err
+	}
+	span.SetAttributes(attribute.Bool("handler_added", added), attribute.String("status", "success"))
+	return added, nil
+}
+
 // CanSubscribe checks if a peer can subscribe to a channel
 func CanSubscribe(gps *PubSubMessages.GossipPubSub, channelName string, peerID peer.ID) bool {
 	logger_ctx := context.Background()
