@@ -56,15 +56,19 @@ func TestLeafAddressMatchesFullRowForm(t *testing.T) {
 // than the lowercased cursor, ascending, at most limit).
 type leafHandle struct {
 	store.ThebeHandle
-	rows   []thebegateway.AccountLeafRecord // sorted by lowercased address
-	failAt int                              // call number that fails (0 = never)
-	calls  atomic.Int32
+	rows    []thebegateway.AccountLeafRecord // sorted by lowercased address
+	failAt  int                              // call number that fails (0 = never)
+	panicAt int                              // call number that panics (0 = never)
+	calls   atomic.Int32
 }
 
 func (h *leafHandle) ListAccountLeavesAfter(_ context.Context, after string, limit int) ([]thebegateway.AccountLeafRecord, error) {
 	n := int(h.calls.Add(1))
 	if h.failAt != 0 && n == h.failAt {
 		return nil, errors.New("injected read failure")
+	}
+	if h.panicAt != 0 && n == h.panicAt {
+		panic("injected read panic")
 	}
 	cur := strings.ToLower(after)
 	i := sort.Search(len(h.rows), func(i int) bool { return strings.ToLower(h.rows[i].Address) > cur })
@@ -127,6 +131,26 @@ func TestFingerprintLeafScanReadErrorFails(t *testing.T) {
 	}
 	if got := h.calls.Load(); got != 3 {
 		t.Fatalf("%d page reads, want 3 (no read after the failure)", got)
+	}
+	if after := runtime.NumGoroutine(); after > before {
+		t.Fatalf("goroutines %d -> %d: reader leaked", before, after)
+	}
+}
+
+// A panic in the database layer on the reader goroutine fails the fingerprint
+// with an error instead of crashing the process, and leaves no reader behind.
+func TestFingerprintLeafScanReadPanicFails(t *testing.T) {
+	rows, _ := leafTable(3500)
+	h := &leafHandle{rows: rows, panicAt: 2}
+	SetGlobalHandle(h)
+	defer SetGlobalHandle(nil)
+	before := runtime.NumGoroutine()
+	_, _, err := ComputeAccountStateFingerprintV1WithStats(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "injected read panic") {
+		t.Fatalf("err = %v, want the recovered read panic", err)
+	}
+	if got := h.calls.Load(); got != 2 {
+		t.Fatalf("%d page reads, want 2 (no read after the panic)", got)
 	}
 	if after := runtime.NumGoroutine(); after > before {
 		t.Fatalf("goroutines %d -> %d: reader leaked", before, after)

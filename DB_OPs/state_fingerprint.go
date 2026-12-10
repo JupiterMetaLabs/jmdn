@@ -167,7 +167,7 @@ func streamAccountLeafPages(ctx context.Context) (<-chan accountLeafPage, func()
 				p.err = err
 			} else {
 				readStart := time.Now()
-				p.leaves, p.err = listAccountLeavesAfter(after, leafPageSize)
+				p.leaves, p.err = readAccountLeafPage(after)
 				p.read = time.Since(readStart)
 				if p.err != nil {
 					p.err = fmt.Errorf("state fingerprint v1: page after %q: %w", after, p.err)
@@ -188,6 +188,19 @@ func streamAccountLeafPages(ctx context.Context) (<-chan accountLeafPage, func()
 		close(done)
 		wg.Wait()
 	}
+}
+
+// readAccountLeafPage reads one page on the reader goroutine. A panic in the
+// database layer there would otherwise crash the process (callers' recover()
+// wrappers run on the apply goroutine, not this one), so it is turned into an
+// error page that fails the fingerprint like any other read error.
+func readAccountLeafPage(after string) (leaves []thebegateway.AccountLeafRecord, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			leaves, err = nil, fmt.Errorf("panic while reading accounts: %v", r)
+		}
+	}()
+	return listAccountLeavesAfter(after, leafPageSize)
 }
 
 // listAccountLeavesAfter reads one fingerprint page: up to limit leaves after

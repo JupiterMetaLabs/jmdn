@@ -459,7 +459,10 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 	span_ctx, span := logger().Tracer("BlockProcessing").Start(logger_ctx, "BlockProcessing.ProcessBlockTransactions")
 	defer span.End()
 
-	startTime := time.Now().UTC()
+	// applyStart keeps Go's monotonic clock reading (UTC() strips it), so the
+	// phase timings cannot go negative or skew on a wall-clock step.
+	applyStart := time.Now()
+	startTime := applyStart.UTC()
 	span.SetAttributes(
 		attribute.Int64("block_number", int64(block.BlockNumber)),
 		attribute.String("block_hash", block.BlockHash.Hex()),
@@ -468,7 +471,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 
 	// One "Block apply phases" summary per applied block (success or failure);
 	// none for a block that was already applied.
-	phases := newApplyPhases(entryTime, startTime)
+	phases := newApplyPhases(entryTime, applyStart)
 	applyOutcome := "failed"
 	defer func() {
 		if phases != nil {
