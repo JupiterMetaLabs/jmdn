@@ -28,6 +28,7 @@ import (
 	"github.com/JupiterMetaLabs/ThebeDB/pkg/cache"
 
 	"gossipnode/DB_OPs/store"
+	"gossipnode/DB_OPs/thebegateway"
 )
 
 // cachedAccountStore wraps a store.AccountStore with a cache read-through / write-invalidation layer.
@@ -157,6 +158,11 @@ func (s *cachedAccountStore) ListAccountsPaginated(ctx context.Context, limit, o
 
 func (s *cachedAccountStore) ListAccountsAfter(ctx context.Context, after string, limit int) ([]*store.Account, error) {
 	return s.inner.ListAccountsAfter(ctx, after, limit)
+}
+
+// ListAccountLeavesAfter delegates directly — full-scan pages are not cached.
+func (s *cachedAccountStore) ListAccountLeavesAfter(ctx context.Context, after string, limit int) ([]thebegateway.AccountLeafRecord, error) {
+	return s.inner.ListAccountLeavesAfter(ctx, after, limit)
 }
 
 func (s *cachedAccountStore) CountAccounts(ctx context.Context) (uint64, error) {

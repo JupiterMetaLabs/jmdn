@@ -168,6 +168,16 @@ func (b *thebeBackend) ListAccountsAfter(ctx context.Context, after string, limi
 	return out, nil
 }
 
+// ListAccountLeavesAfter returns a keyset page of state-fingerprint leaves in
+// the same order and with the same cursor as ListAccountsAfter.
+func (b *thebeBackend) ListAccountLeavesAfter(ctx context.Context, after string, limit int) ([]thebegateway.AccountLeafRecord, error) {
+	recs, err := b.r.ListAccountLeavesAfter(ctx, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("backend.ListAccountLeavesAfter(%q,%d): %w", after, limit, err)
+	}
+	return recs, nil
+}
+
 // CountAccounts returns the total number of account rows.
 func (b *thebeBackend) CountAccounts(ctx context.Context) (uint64, error) {
 	return b.r.CountAccounts(ctx)

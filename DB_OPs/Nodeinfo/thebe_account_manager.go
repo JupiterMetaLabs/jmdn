@@ -337,7 +337,7 @@ func (am *account_manager) NewAccountNonceIterator(batchSize int) types.AccountN
 //
 // CORE DATA STRUCTURES:
 //   - after string: keyset cursor — the last address returned; "" = start.
-//     Each page is an index range scan (idx_accounts_address_lower), so a full
+//     Each page is an index range scan (idx_accounts_address_lower_leaf), so a full
 //     listing is O(N). The previous OFFSET cursor re-sorted the whole table on
 //     every page (O(N^2) per sync session) and could skip or repeat accounts
 //     inserted mid-listing; a keyset cursor cannot repeat a row.

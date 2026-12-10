@@ -66,6 +66,17 @@ type AccountRecord struct {
 	Deleted bool `json:"deleted,omitempty"`
 }
 
+// AccountLeafRecord is the part of an `accounts` row the P2.5 state
+// fingerprint folds (consensushash.AccountLeaf): the canonical address and the
+// three consensus fields. Listed by ListAccountLeavesAfter, which reads only
+// these columns so the per-block fingerprint scan is an index-only scan.
+type AccountLeafRecord struct {
+	Address     string // CHAR(42), as stored
+	BalanceWei  string // VARCHAR(30), as stored
+	TxNonce     uint64 // BIGINT
+	TxCountSent uint64 // BIGINT
+}
+
 // BlockRecord maps to the `blocks` SQL table.
 // Derived from config.ZKBlock fields.
 type BlockRecord struct {

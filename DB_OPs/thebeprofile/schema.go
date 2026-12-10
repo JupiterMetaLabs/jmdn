@@ -74,8 +74,26 @@ CREATE INDEX IF NOT EXISTS idx_accounts_did_address
 -- cannot serve, so without this each GetAccount was a sequential scan and each
 -- listing page sorted the whole table. Also serves the keyset cursor
 -- (LOWER(address), address) > (...) in sqlListAccountsAfter.
-CREATE INDEX IF NOT EXISTS idx_accounts_address_lower
-    ON accounts(LOWER(address), address);
+--
+-- It also carries the state-fingerprint leaf columns (INCLUDE), so the
+-- fingerprint scan that runs on every applied block (sqlListAccountLeavesAfter)
+-- is an index-only scan: it reads the index in key order instead of fetching
+-- one random heap page per account. With ~4.5M accounts the heap-fetching scan
+-- read ~3.9M buffers per block and took 16-90 s; index-only it reads ~90k.
+-- It replaces idx_accounts_address_lower (same key columns, so it serves every
+-- query that one served); both statements run in the one startup migration
+-- transaction, so the old index is dropped only once the new one is built. The
+-- first start on an existing database builds it (a one-time, write-blocking
+-- CREATE INDEX: roughly 20-60 s at 4.5M accounts).
+CREATE INDEX IF NOT EXISTS idx_accounts_address_lower_leaf
+    ON accounts(LOWER(address), address) INCLUDE (balance_wei, tx_nonce, tx_count_sent);
+DROP INDEX IF EXISTS idx_accounts_address_lower;
+
+-- Index-only scans skip the heap only for pages the visibility map marks
+-- all-visible; a page written since the last vacuum is fetched. Account rows
+-- change a few at a time, so the default trigger (20% of the table changed,
+-- ~900k rows) would let unvisited pages pile up for weeks. Vacuum after 1%.
+ALTER TABLE accounts SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
 
 -- FastSync AccountSync hydrates every 3,000-nonce page with
 -- WHERE nonce = ANY($1); without an index each page scanned the whole table.

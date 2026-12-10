@@ -42,8 +42,11 @@ CREATE INDEX IF NOT EXISTS idx_accounts_did_address
     ON accounts(did_address);
 
 -- Mirrors DB_OPs/thebeprofile/schema.go (the DDL actually executed at startup).
-CREATE INDEX IF NOT EXISTS idx_accounts_address_lower
-    ON accounts(LOWER(address), address);
+-- INCLUDE makes the per-block state-fingerprint scan index-only (see there).
+CREATE INDEX IF NOT EXISTS idx_accounts_address_lower_leaf
+    ON accounts(LOWER(address), address) INCLUDE (balance_wei, tx_nonce, tx_count_sent);
+DROP INDEX IF EXISTS idx_accounts_address_lower;
+ALTER TABLE accounts SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
 
 CREATE INDEX IF NOT EXISTS idx_accounts_nonce
     ON accounts(nonce);
