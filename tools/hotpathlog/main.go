@@ -135,13 +135,19 @@ func reportInfo(pass *analysis.Pass, body *ast.BlockStmt, allowed map[int]bool, 
 	})
 }
 
-// isLogger matches the receivers jmdn logs through: logger() and identifiers
-// or fields named like a logger.
+// isLogger matches the receivers jmdn logs through: calls to a function or
+// method named like a logger (logger(), broadcastLogger(), pkg.Logger()) and
+// identifiers or fields named like a logger.
 func isLogger(x ast.Expr) bool {
 	switch x := x.(type) {
 	case *ast.CallExpr:
-		id, ok := x.Fun.(*ast.Ident)
-		return ok && id.Name == "logger"
+		switch fn := x.Fun.(type) {
+		case *ast.Ident:
+			return strings.Contains(strings.ToLower(fn.Name), "logger")
+		case *ast.SelectorExpr:
+			return strings.Contains(strings.ToLower(fn.Sel.Name), "logger")
+		}
+		return false
 	case *ast.Ident:
 		return strings.Contains(strings.ToLower(x.Name), "logger")
 	case *ast.SelectorExpr:

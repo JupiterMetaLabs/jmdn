@@ -42,3 +42,19 @@ func handle() {
 func notMarked() {
 	logger().Info("lifecycle")
 }
+
+// Other logger constructors (messaging's broadcastLogger(), a package's
+// Logger()) are loggers too.
+func broadcastLogger() L { return L{} }
+
+type pkgT struct{}
+
+func (pkgT) Logger() L { return L{} }
+
+var pkg pkgT
+
+func otherConstructors() {
+	Subscribe(GPS{}, "t", func() { broadcastLogger().Info("per block") }) // want "Info-level log on a message hot path"
+	Subscribe(GPS{}, "t", func() { pkg.Logger().Info("per block") })      // want "Info-level log on a message hot path"
+	Subscribe(GPS{}, "t", func() { broadcastLogger().Debug("fine") })
+}
