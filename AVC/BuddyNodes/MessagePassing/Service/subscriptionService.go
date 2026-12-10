@@ -106,6 +106,8 @@ func NewSubscriptionService(pubSub *AVCStruct.GossipPubSub, optionalParams ...in
 }
 
 // handleReceivedMessage processes received pubsub messages
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	if LocalGRO == nil {
 		var err error
@@ -143,7 +145,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 			if err := json.Unmarshal([]byte(msg.Data.Message), &voteData); err == nil {
 				if _, isVote := voteData["vote"]; isVote {
 					ackStage = config.Type_SubmitVote
-					logger().Info(logger_ctx, "Detected vote message - setting ACK stage to Type_SubmitVote",
+					logger().Debug(logger_ctx, "Detected vote message - setting ACK stage to Type_SubmitVote",
 						ion.String("topic", config.PubSub_ConsensusChannel),
 						ion.String("function", "SubscriptionService.handleReceivedMessage"))
 				}
@@ -171,13 +173,13 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 
 	// ========== BFT CONSENSUS MESSAGES ==========
 	case config.Type_BFTRequest:
-		logger().Info(logger_ctx, "Processing BFT_REQUEST from pubsub",
+		logger().Info(logger_ctx, "Processing BFT_REQUEST from pubsub", //hotpath:ok once per round
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 		return s.handleBFTRequest(logger_ctx, msg)
 
 	case config.Type_StartPubSub:
-		logger().Info(logger_ctx, "Processing START_PUBSUB from pubsub",
+		logger().Info(logger_ctx, "Processing START_PUBSUB from pubsub", //hotpath:ok once per round
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("round_id", msg.Data.RoundID),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
@@ -188,7 +190,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		return nil
 
 	case config.Type_EndPubSub:
-		logger().Info(logger_ctx, "Processing END_PUBSUB from pubsub",
+		logger().Info(logger_ctx, "Processing END_PUBSUB from pubsub", //hotpath:ok once per round
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("round_id", msg.Data.RoundID),
 			ion.Bool("success", msg.Data.ConsensusSuccess),
@@ -203,7 +205,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 				ion.String("function", "SubscriptionService.handleReceivedMessage"))
 			// Don't return error - cleanup failure shouldn't stop processing
 		} else {
-			logger().Info(logger_ctx, "Successfully unsubscribed from consensus channel",
+			logger().Info(logger_ctx, "Successfully unsubscribed from consensus channel", //hotpath:ok once per round
 				ion.String("topic", config.PubSub_ConsensusChannel),
 				ion.String("round_id", msg.Data.RoundID),
 				ion.String("function", "SubscriptionService.handleReceivedMessage"))
@@ -215,7 +217,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		return nil
 
 	case config.Type_SubmitVote:
-		logger().Info(logger_ctx, "Processing SUBMIT_VOTE from pubsub",
+		logger().Debug(logger_ctx, "Processing SUBMIT_VOTE from pubsub",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("round_id", msg.Data.RoundID),
 			ion.String("phase", msg.Data.Phase),
@@ -253,14 +255,14 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 			// Skip BFT re-triggering (prevents infinite loops) but DO store
 			// in CRDT — SubmitVote() already stores it, this is a no-op upsert
 			// that keeps the CRDT consistent and doesn't cost anything.
-			logger().Info(logger_ctx, "Received own vote via pubsub — storing in CRDT, skipping BFT re-trigger",
+			logger().Debug(logger_ctx, "Received own vote via pubsub — storing in CRDT, skipping BFT re-trigger",
 				ion.String("topic", config.PubSub_ConsensusChannel),
 				ion.String("vote_from", msg.Sender.String()),
 				ion.String("function", "SubscriptionService.handleReceivedMessage"))
 			// Fall through to CRDT storage below; early return removed intentionally.
 		}
 
-		logger().Info(logger_ctx, "Received vote message via pubsub",
+		logger().Debug(logger_ctx, "Received vote message via pubsub",
 			ion.String("to_buddy_node", listenerNode.PeerID.String()),
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
@@ -397,7 +399,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 	case config.Type_Publish:
 		// Check if it's a BFT vote (has Phase and RoundID)
 		if msg.Data.Phase != "" && msg.Data.RoundID != "" {
-			logger().Info(logger_ctx, "Processing BFT vote via PUBLISH",
+			logger().Debug(logger_ctx, "Processing BFT vote via PUBLISH",
 				ion.String("topic", config.PubSub_ConsensusChannel),
 				ion.String("round_id", msg.Data.RoundID),
 				ion.String("phase", msg.Data.Phase),
@@ -407,21 +409,21 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		}
 
 		// Regular publish message
-		logger().Info(logger_ctx, "Processing publish message from pubsub",
+		logger().Debug(logger_ctx, "Processing publish message from pubsub",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 
 		return nil
 
 	case config.Type_AskForSubscription:
-		logger().Info(logger_ctx, "Processing subscription request from pubsub",
+		logger().Debug(logger_ctx, "Processing subscription request from pubsub",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 
 		return s.handleSubscriptionRequest(logger_ctx, msg)
 
 	case config.Type_ToBeProcessed:
-		logger().Info(logger_ctx, "Processing TO_BE_PROCESSED message",
+		logger().Debug(logger_ctx, "Processing TO_BE_PROCESSED message",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
@@ -441,7 +443,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 			return nil
 		}
 
-		logger().Info(logger_ctx, "Processing verify subscription request from pubsub",
+		logger().Info(logger_ctx, "Processing verify subscription request from pubsub", //hotpath:ok once per round (one VERIFY_SUBSCRIPTION per round)
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("sender", msg.Sender.String()),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
@@ -463,7 +465,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 
 	default:
 		// Debugging in the default case
-		logger().Info(logger_ctx, "Received message with unknown stage",
+		logger().Warn(logger_ctx, "Received message with unknown stage",
 			ion.String("stage", string(msg.Data.ACK.Stage)),
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
@@ -473,9 +475,10 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 
 // ========== BFT HANDLER METHODS ==========
 
+//jmdn:hotpath
 func (s *SubscriptionService) handleVoteSubmission(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	if s.bftAdapter == nil {
-		logger().Info(logger_ctx, "BFT adapter not set, ignoring vote",
+		logger().Debug(logger_ctx, "BFT adapter not set, ignoring vote",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleVoteSubmission"))
 		return nil
@@ -489,7 +492,7 @@ func (s *SubscriptionService) handleVoteSubmission(logger_ctx context.Context, m
 		return s.handleCommitVote(logger_ctx, msg)
 	}
 
-	logger().Info(logger_ctx, "Unknown vote phase",
+	logger().Warn(logger_ctx, "Unknown vote phase",
 		ion.String("phase", msg.Data.Phase),
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("function", "SubscriptionService.handleVoteSubmission"))
@@ -526,8 +529,10 @@ func (s *SubscriptionService) handleCommitVote(logger_ctx context.Context, msg *
 
 // ========== EXISTING METHODS ==========
 // handleSubscriptionRequest processes subscription requests from other nodes
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleSubscriptionRequest(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
-	logger().Info(logger_ctx, "Handling subscription request from pubsub",
+	logger().Debug(logger_ctx, "Handling subscription request from pubsub",
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("sender", msg.Sender.String()),
 		ion.String("function", "SubscriptionService.handleSubscriptionRequest"))
@@ -539,7 +544,7 @@ func (s *SubscriptionService) handleSubscriptionRequest(logger_ctx context.Conte
 	// 4. Send a response back to the requesting node
 
 	// For now, we'll just log the request
-	logger().Info(logger_ctx, "Subscription request received from",
+	logger().Debug(logger_ctx, "Subscription request received from",
 		ion.String("sender", msg.Sender.String()),
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("function", "SubscriptionService.handleSubscriptionRequest"))
@@ -679,10 +684,11 @@ func (s *SubscriptionService) GetMyBuddyID() string {
 	return s.pubSub.Host.ID().String()
 }
 
+//jmdn:hotpath
 func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	// If no factory is set, just log and return
 	if s.adapterFactory == nil {
-		logger().Info(logger_ctx, "BFT adapter factory not configured, ignoring BFT request",
+		logger().Info(logger_ctx, "BFT adapter factory not configured, ignoring BFT request", //hotpath:ok once per round (one BFT request per round)
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleBFTRequest"))
 		return nil
@@ -725,13 +731,13 @@ func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *
 	}
 
 	if !amIaBuddy {
-		logger().Info(logger_ctx, "Not in buddy list, skipping consensus",
+		logger().Info(logger_ctx, "Not in buddy list, skipping consensus", //hotpath:ok once per round
 			ion.Int64("round", int64(reqData.Round)),
 			ion.String("function", "SubscriptionService.handleBFTRequest"))
 		return nil
 	}
 
-	logger().Info(logger_ctx, "I'm a buddy! Starting consensus",
+	logger().Info(logger_ctx, "I'm a buddy! Starting consensus", //hotpath:ok once per round
 		ion.Int64("round", int64(reqData.Round)),
 		ion.String("function", "SubscriptionService.handleBFTRequest"))
 
@@ -763,7 +769,7 @@ func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *
 				ion.Int64("round", int64(reqData.Round)),
 				ion.String("function", "SubscriptionService.handleBFTRequest"))
 		} else {
-			logger().Info(logger_ctx, "Consensus completed successfully",
+			logger().Info(logger_ctx, "Consensus completed successfully", //hotpath:ok once per round
 				ion.Int64("round", int64(reqData.Round)),
 				ion.String("decision", string(result.Decision)),
 				ion.Bool("accepted", result.BlockAccepted),
@@ -985,8 +991,10 @@ func sendVoteResultToSequencer(logger_ctx context.Context, listenerNode *AVCStru
 }
 
 // handleVerifySubscriptionRequest processes verification requests from the sequencer
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleVerifySubscriptionRequest(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
-	logger().Info(logger_ctx, "Handling verify subscription request from sequencer",
+	logger().Info(logger_ctx, "Handling verify subscription request from sequencer", //hotpath:ok once per round (one VERIFY_SUBSCRIPTION per round)
 		ion.String("sender", msg.Sender.String()),
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("function", "SubscriptionService.handleVerifySubscriptionRequest"))
@@ -1007,7 +1015,7 @@ func (s *SubscriptionService) handleVerifySubscriptionRequest(logger_ctx context
 		SetACK(ack)
 
 	// Publish the response back to the channel
-	logger().Info(logger_ctx, "Sending verification response",
+	logger().Info(logger_ctx, "Sending verification response", //hotpath:ok once per round (one reply per VERIFY_SUBSCRIPTION)
 		ion.String("sender", s.pubSub.Host.ID().String()),
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("function", "SubscriptionService.handleVerifySubscriptionRequest"))
@@ -1025,6 +1033,8 @@ func (s *SubscriptionService) handleVerifySubscriptionRequest(logger_ctx context
 // It updates the local block record with L1 finality data (tx hash + L1 block number).
 // Apply logic is shared with the HTTP ingestion path and the PubSubConnector
 // package's identical handler via the l1finality package — see its doc comment.
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	var payload l1finality.CommitPayload
 	if err := json.Unmarshal([]byte(msg.Data.Message), &payload); err != nil {
@@ -1034,7 +1044,7 @@ func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AV
 	}
 
 	if err := payload.Validate(); err != nil {
-		logger().Info(logger_ctx, "Skipping L1 commit: "+err.Error(),
+		logger().Debug(logger_ctx, "Skipping L1 commit: "+err.Error(),
 			ion.String("function", "SubscriptionService.handleL1Commit"))
 		return nil
 	}
@@ -1074,13 +1084,13 @@ func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AV
 	}
 	if !found {
 		// Block may not exist on this peer yet; treat as non-fatal.
-		logger().Info(logger_ctx, "Block not found for L1 commit update (non-fatal)",
+		logger().Debug(logger_ctx, "Block not found for L1 commit update (non-fatal)",
 			ion.Int64("block_number", int64(payload.BlockNumber)),
 			ion.String("function", "SubscriptionService.handleL1Commit"))
 		return nil
 	}
 
-	logger().Info(logger_ctx, "L1 finality applied from peer broadcast",
+	logger().Info(logger_ctx, "L1 finality applied from peer broadcast", //hotpath:ok once per L1 commit
 		ion.Int64("block_number", int64(payload.BlockNumber)),
 		ion.String("l1_tx_hash", payload.L1TxHash),
 		ion.Int64("l1_block_number", int64(payload.L1BlockNumber)),
@@ -1092,6 +1102,8 @@ func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AV
 // handleL1CommitRange processes a Type_L1CommitRange gossip message, updating every
 // block in [start_block, end_block] with the shared L1 tx hash and L1 block number.
 // Apply logic is shared via the l1finality package (see handleL1Commit above).
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	var payload l1finality.RangePayload
 	if err := json.Unmarshal([]byte(msg.Data.Message), &payload); err != nil {
@@ -1101,7 +1113,7 @@ func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, ms
 	}
 
 	if err := payload.Validate(); err != nil {
-		logger().Info(logger_ctx, "Skipping L1 commit range: "+err.Error(),
+		logger().Debug(logger_ctx, "Skipping L1 commit range: "+err.Error(),
 			ion.String("function", "SubscriptionService.handleL1CommitRange"))
 		return nil
 	}
@@ -1141,7 +1153,7 @@ func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, ms
 		return applyErr
 	}
 
-	logger().Info(logger_ctx, "L1 range finality applied from peer broadcast",
+	logger().Info(logger_ctx, "L1 range finality applied from peer broadcast", //hotpath:ok once per L1 commit range
 		ion.Int64("start_block", int64(payload.StartBlock)),
 		ion.Int64("end_block", int64(payload.EndBlock)),
 		ion.String("l1_tx_hash", payload.L1TxHash),

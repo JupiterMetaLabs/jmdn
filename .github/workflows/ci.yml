@@ -268,12 +268,11 @@ jobs:
       # handler literals passed to Subscribe/SubscribeOnce/SetStreamHandler
       # and inside functions marked //jmdn:hotpath.
       #
-      # REPORT-ONLY until the sweep (docs/telemetry/HOTPATH-INFO-SWEEP.md)
-      # takes the tree to zero; then continue-on-error goes. Escape hatch for
-      # a bounded rate, reason required:
+      # BLOCKING, whole tree (the sweep took it to zero:
+      # docs/telemetry/HOTPATH-INFO-SWEEP.md). Escape hatch for a bounded
+      # rate, reason required:
       #     logger().Info(ctx, "...", //hotpath:ok once per round
-      - name: Hot-path logging (report-only)
-        continue-on-error: true
+      - name: Hot-path logging
         run: go run ./tools/hotpathlog ./...
 
   secrets:

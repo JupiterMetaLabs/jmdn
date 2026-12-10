@@ -102,7 +102,7 @@ func (s *SubscriptionService) HandleAskForSubscription(gossipMessage *AVCStruct.
 
 	// Subscribe to the consensus channel
 	err := Connector.Subscribe(trace_ctx, s.pubSub, config.PubSub_ConsensusChannel, func(msg *AVCStruct.GossipMessage) {
-		logger().Info(trace_ctx, "Received pubsub message on consensus channel:",
+		logger().Debug(trace_ctx, "Received pubsub message on consensus channel:",
 			ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 			ion.String("sender", msg.Sender.String()),
 			ion.String("topic", config.PubSub_ConsensusChannel),
@@ -161,8 +161,10 @@ func (s *SubscriptionService) HandleEndPubSub(gossipMessage *AVCStruct.GossipMes
 }
 
 // handleReceivedMessage processes received pubsub messages
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
-	logger().Info(logger_ctx, "Processing received pubsub message",
+	logger().Debug(logger_ctx, "Processing received pubsub message",
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 		ion.String("sender", msg.Sender.String()),
@@ -185,31 +187,31 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 	// Process the message based on its type
 	switch msg.Data.ACK.Stage {
 	case config.Type_Publish:
-		logger().Info(logger_ctx, "Processing publish message from pubsub",
+		logger().Debug(logger_ctx, "Processing publish message from pubsub",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 		return nil
 
 	case config.Type_AskForSubscription:
-		logger().Info(logger_ctx, "Processing subscription request from pubsub",
+		logger().Debug(logger_ctx, "Processing subscription request from pubsub",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 		return s.handleSubscriptionRequest(logger_ctx, msg)
 
 	case config.Type_BFTRequest:
-		logger().Info(logger_ctx, "Processing BFT request from pubsub",
+		logger().Info(logger_ctx, "Processing BFT request from pubsub", //hotpath:ok once per round
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 		return s.handleBFTRequest(logger_ctx, msg)
 
 	case config.Type_BFTPrepareVote:
-		logger().Info(logger_ctx, "Processing BFT prepare vote from pubsub",
+		logger().Debug(logger_ctx, "Processing BFT prepare vote from pubsub",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 		return s.handleBFTPrepareVote(logger_ctx, msg)
 
 	case config.Type_BFTCommitVote:
-		logger().Info(logger_ctx, "Processing BFT commit vote from pubsub",
+		logger().Debug(logger_ctx, "Processing BFT commit vote from pubsub",
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 		return s.handleBFTCommitVote(logger_ctx, msg)
@@ -227,7 +229,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		return s.handleL1CommitRange(logger_ctx, msg)
 
 	default:
-		logger().Info(logger_ctx, "Received message with unknown stage:",
+		logger().Warn(logger_ctx, "Received message with unknown stage:",
 			ion.String("stage", string(msg.Data.ACK.Stage)),
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
@@ -236,8 +238,10 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 }
 
 // handleSubscriptionRequest processes subscription requests from other nodes
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleSubscriptionRequest(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
-	logger().Info(logger_ctx, "Handling subscription request from pubsub",
+	logger().Debug(logger_ctx, "Handling subscription request from pubsub",
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("sender", msg.Sender.String()),
 		ion.String("function", "SubscriptionService.handleSubscriptionRequest"))
@@ -287,7 +291,7 @@ func (s *SubscriptionService) handleSubscriptionRequest(logger_ctx context.Conte
 		return fmt.Errorf("failed to send subscription response: %v", err)
 	}
 
-	logger().Info(logger_ctx, "Successfully processed subscription request from:",
+	logger().Debug(logger_ctx, "Successfully processed subscription request from:",
 		ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 		ion.String("sender", msg.Sender.String()),
 		ion.String("stage", string(msg.Data.ACK.Stage)),
@@ -631,8 +635,10 @@ func (s *SubscriptionService) getBFTHandler(logger_ctx context.Context, channelN
 }
 
 // handleBFTRequest handles incoming BFT consensus requests
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
-	logger().Info(logger_ctx, "Handling BFT request",
+	logger().Debug(logger_ctx, "Handling BFT request",
 		ion.String("topic", log.SubscriptionService),
 		ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 		ion.String("function", "SubscriptionService.handleBFTRequest"))
@@ -655,7 +661,7 @@ func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *
 		return err
 	}
 
-	logger().Info(logger_ctx, "BFT Request",
+	logger().Debug(logger_ctx, "BFT Request",
 		ion.String("round", fmt.Sprintf("%d", reqData.Round)),
 		ion.String("block_hash", reqData.BlockHash),
 		ion.String("buddies", fmt.Sprintf("%d", len(reqData.AllBuddies))),
@@ -713,7 +719,7 @@ func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *
 		ctxWithTimeout, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 
-		logger().Info(logger_ctx, "Starting consensus",
+		logger().Info(logger_ctx, "Starting consensus", //hotpath:ok once per round
 			ion.String("round", fmt.Sprintf("%d", reqData.Round)),
 			ion.String("block_hash", reqData.BlockHash),
 			ion.String("topic", log.SubscriptionService),
@@ -735,7 +741,7 @@ func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *
 			return err
 		}
 
-		logger().Info(logger_ctx, "Consensus completed",
+		logger().Info(logger_ctx, "Consensus completed", //hotpath:ok once per round
 			ion.String("success", fmt.Sprintf("%t", result.Success)),
 			ion.String("decision", string(result.Decision)),
 			ion.String("block_accepted", fmt.Sprintf("%t", result.BlockAccepted)),
@@ -753,6 +759,8 @@ func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *
 }
 
 // handleBFTPrepareVote handles prepare vote messages
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleBFTPrepareVote(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	handler, err := s.getBFTHandler(logger_ctx, msg.Topic)
 	if err != nil {
@@ -762,6 +770,8 @@ func (s *SubscriptionService) handleBFTPrepareVote(logger_ctx context.Context, m
 }
 
 // handleBFTCommitVote handles commit vote messages
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleBFTCommitVote(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	handler, err := s.getBFTHandler(logger_ctx, msg.Topic)
 	if err != nil {
@@ -773,6 +783,8 @@ func (s *SubscriptionService) handleBFTCommitVote(logger_ctx context.Context, ms
 // handleL1Commit updates the local block with L1 finality data received via gossip.
 // Apply logic is shared with the HTTP ingestion path and the Service package's
 // identical handler via the l1finality package — see its doc comment.
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	var p l1finality.CommitPayload
 	if err := json.Unmarshal([]byte(msg.Data.Message), &p); err != nil {
@@ -782,7 +794,7 @@ func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AV
 	}
 
 	if err := p.Validate(); err != nil {
-		logger().Info(logger_ctx, "Skipping L1 commit: "+err.Error(),
+		logger().Debug(logger_ctx, "Skipping L1 commit: "+err.Error(),
 			ion.String("function", "PubSubConnector.handleL1Commit"))
 		return nil
 	}
@@ -819,13 +831,13 @@ func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AV
 		return fmt.Errorf("handleL1Commit: update block %d: %w", p.BlockNumber, err)
 	}
 	if !found {
-		logger().Info(logger_ctx, "Block not found for L1 commit update (non-fatal)",
+		logger().Debug(logger_ctx, "Block not found for L1 commit update (non-fatal)",
 			ion.Int64("block_number", int64(p.BlockNumber)),
 			ion.String("function", "PubSubConnector.handleL1Commit"))
 		return nil // block not on this peer yet — non-fatal
 	}
 
-	logger().Info(logger_ctx, "L1 finality applied from gossip",
+	logger().Info(logger_ctx, "L1 finality applied from gossip", //hotpath:ok once per L1 commit
 		ion.Int64("block_number", int64(p.BlockNumber)),
 		ion.String("l1_tx_hash", p.L1TxHash),
 		ion.String("function", "PubSubConnector.handleL1Commit"))
@@ -834,6 +846,8 @@ func (s *SubscriptionService) handleL1Commit(logger_ctx context.Context, msg *AV
 
 // handleL1CommitRange updates a range of blocks with shared L1 finality data received
 // via gossip. Apply logic is shared via the l1finality package (see handleL1Commit above).
+//
+//jmdn:hotpath
 func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, msg *AVCStruct.GossipMessage) error {
 	var p l1finality.RangePayload
 	if err := json.Unmarshal([]byte(msg.Data.Message), &p); err != nil {
@@ -843,7 +857,7 @@ func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, ms
 	}
 
 	if err := p.Validate(); err != nil {
-		logger().Info(logger_ctx, "Skipping L1 commit range: "+err.Error(),
+		logger().Debug(logger_ctx, "Skipping L1 commit range: "+err.Error(),
 			ion.String("function", "PubSubConnector.handleL1CommitRange"))
 		return nil
 	}
@@ -883,7 +897,7 @@ func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, ms
 		return fmt.Errorf("handleL1CommitRange: apply: %w", applyErr)
 	}
 
-	logger().Info(logger_ctx, "L1 range finality applied from gossip",
+	logger().Info(logger_ctx, "L1 range finality applied from gossip", //hotpath:ok once per L1 commit range
 		ion.Int64("start_block", int64(p.StartBlock)),
 		ion.Int64("end_block", int64(p.EndBlock)),
 		ion.String("l1_tx_hash", p.L1TxHash),

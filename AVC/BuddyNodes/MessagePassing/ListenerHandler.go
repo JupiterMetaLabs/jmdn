@@ -77,6 +77,8 @@ func NewListenerHandler(responseHandler AVCStruct.ResponseHandler) *ListenerHand
 // HandleSubmitMessageStream processes incoming messages on the SubmitMessageProtocol
 // This is the main entry point for handling subscription requests, votes, and responses
 // Note: Stream is explicitly closed via defer to prevent resource leaks (MaxStream exhaustion).
+//
+//jmdn:hotpath
 func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context, s network.Stream) {
 	// Record trace span and close it
 	spanCtx, span := logger().Tracer("MessagePassing").Start(logger_ctx, "MessagePassing.HandleSubmitMessageStream")
@@ -90,7 +92,7 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 	// Ensure stream is closed to prevent resource leaks
 	defer s.Close()
 
-	logger().Info(spanCtx, "ListenerHandler.HandleSubmitMessageStream CALLED",
+	logger().Debug(spanCtx, "ListenerHandler.HandleSubmitMessageStream CALLED",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 		ion.String("log_file", LOG_FILE),
@@ -117,7 +119,7 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 
 	span.SetAttributes(attribute.String("message_received", "true"), attribute.Int("message_length", len(msg)))
 
-	logger().Info(spanCtx, "Raw message received",
+	logger().Debug(spanCtx, "Raw message received",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("message", msg),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -142,7 +144,7 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 		return
 	}
 
-	logger().Info(spanCtx, "Received submit message from peer",
+	logger().Debug(spanCtx, "Received submit message from peer",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("message", msg),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -170,7 +172,7 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 	ackStage := message.GetACK().GetStage()
 	span.SetAttributes(attribute.String("ack_stage", ackStage))
 
-	logger().Info(spanCtx, "ACK Stage",
+	logger().Debug(spanCtx, "ACK Stage",
 		ion.String("stage", ackStage),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 		ion.String("log_file", LOG_FILE),
@@ -180,7 +182,7 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 	// Route message based on ACK stage
 	switch ackStage {
 	case config.Type_BFTRequest:
-		logger().Info(spanCtx, "Handling Type_BFTRequest",
+		logger().Info(spanCtx, "Handling Type_BFTRequest", //hotpath:ok once per round
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
 			ion.String("topic", TOPIC),
@@ -188,7 +190,7 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 		lh.handleBFTRequest(spanCtx, s, message)
 		defer s.Close()
 	case config.Type_SubmitVote:
-		logger().Info(spanCtx, "Handling Type_SubmitVote",
+		logger().Debug(spanCtx, "Handling Type_SubmitVote",
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
 			ion.String("topic", TOPIC),
@@ -196,14 +198,14 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 		lh.handleSubmitVote(spanCtx, s, message)
 		defer s.Close()
 	case config.Type_AskForSubscription:
-		logger().Info(spanCtx, "Handling Type_AskForSubscription",
+		logger().Info(spanCtx, "Handling Type_AskForSubscription", //hotpath:ok once per round
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
 			ion.String("topic", TOPIC),
 			ion.String("function", "MessagePassing.HandleSubmitMessageStream"))
 		lh.handleAskForSubscription(spanCtx, s, message)
 	case config.Type_SubscriptionResponse:
-		logger().Info(spanCtx, "Handling Type_SubscriptionResponse",
+		logger().Debug(spanCtx, "Handling Type_SubscriptionResponse",
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
 			ion.String("topic", TOPIC),
@@ -211,7 +213,7 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 		lh.handleSubscriptionResponse(spanCtx, s, message)
 		defer s.Close()
 	case config.Type_VoteResult:
-		logger().Info(spanCtx, "Handling Type_VoteResult",
+		logger().Debug(spanCtx, "Handling Type_VoteResult",
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
 			ion.String("topic", TOPIC),
@@ -236,6 +238,8 @@ func (lh *ListenerHandler) HandleSubmitMessageStream(logger_ctx context.Context,
 }
 
 // handleBFTRequest processes BFT consensus request from Sequencer
+//
+//jmdn:hotpath
 func (lh *ListenerHandler) handleBFTRequest(logger_ctx context.Context, s network.Stream, message *AVCStruct.Message) {
 	// Record trace span and close it
 	bftRequestSpanCtx, bftRequestSpan := logger().Tracer("MessagePassing").Start(logger_ctx, "MessagePassing.handleBFTRequest")
@@ -274,7 +278,7 @@ func (lh *ListenerHandler) handleBFTRequest(logger_ctx context.Context, s networ
 		}
 	}
 
-	logger().Info(bftRequestSpanCtx, "Received BFT request from Sequencer",
+	logger().Info(bftRequestSpanCtx, "Received BFT request from Sequencer", //hotpath:ok once per round
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("message", message.Message),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -361,7 +365,7 @@ func (lh *ListenerHandler) handleBFTRequest(logger_ctx context.Context, s networ
 			amIaBuddy = true
 			buddyInput.PrivateKey = buddy.PrivateKey
 			bftRequestSpan.SetAttributes(attribute.String("my_decision", string(decision)))
-			logger().Info(bftRequestSpanCtx, "I am in the buddy list! My decision",
+			logger().Info(bftRequestSpanCtx, "I am in the buddy list! My decision", //hotpath:ok once per round
 				ion.String("decision", string(decision)),
 				ion.String("my_buddy_id", myBuddyID),
 				ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -401,7 +405,7 @@ func (lh *ListenerHandler) handleBFTRequest(logger_ctx context.Context, s networ
 	}
 	lh.bftContextMutex.Unlock()
 
-	logger().Info(bftRequestSpanCtx, "BFT context stored for round",
+	logger().Debug(bftRequestSpanCtx, "BFT context stored for round",
 		ion.Int64("round", int64(requestData.Round)),
 		ion.String("block_hash", requestData.BlockHash),
 		ion.String("context_key", contextKey),
@@ -930,6 +934,8 @@ func (lh *ListenerHandler) sendBFTResultToSequencer(
 }
 
 // handleSubmitVote processes vote submission messages
+//
+//jmdn:hotpath
 func (lh *ListenerHandler) handleSubmitVote(logger_ctx context.Context, s network.Stream, message *AVCStruct.Message) {
 	// Record trace span and close it
 	voteSpanCtx, voteSpan := logger().Tracer("MessagePassing").Start(logger_ctx, "MessagePassing.handleSubmitVote")
@@ -939,7 +945,7 @@ func (lh *ListenerHandler) handleSubmitVote(logger_ctx context.Context, s networ
 	remotePeer := s.Conn().RemotePeer()
 	voteSpan.SetAttributes(attribute.String("remote_peer_id", remotePeer.String()))
 
-	logger().Info(voteSpanCtx, "Received submit vote from peer",
+	logger().Debug(voteSpanCtx, "Received submit vote from peer",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("message", message.Message),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -953,7 +959,7 @@ func (lh *ListenerHandler) handleSubmitVote(logger_ctx context.Context, s networ
 
 	// Initialize PubSub node if not already done
 	if pubSubNode == nil || pubSubNode.PubSub == nil {
-		logger().Info(voteSpanCtx, "Initializing PubSub_BuddyNode for vote submission",
+		logger().Info(voteSpanCtx, "Initializing PubSub_BuddyNode for vote submission", //hotpath:ok once per process (first vote only)
 			ion.String("remote_peer_id", remotePeer.String()),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
@@ -985,7 +991,7 @@ func (lh *ListenerHandler) handleSubmitVote(logger_ctx context.Context, s networ
 		pubSubBuddyNode := NewBuddyNode(voteSpanCtx, listenerNode.Host, &listenerNode.BuddyNodes, nil, gps)
 		AVCStruct.NewGlobalVariables().Set_PubSubNode(pubSubBuddyNode)
 		pubSubNode = pubSubBuddyNode
-		logger().Info(voteSpanCtx, "PubSub_BuddyNode initialized successfully",
+		logger().Info(voteSpanCtx, "PubSub_BuddyNode initialized successfully", //hotpath:ok once per process (first vote only)
 			ion.String("remote_peer_id", remotePeer.String()),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
@@ -1164,7 +1170,7 @@ func (lh *ListenerHandler) handleSubmitVote(logger_ctx context.Context, s networ
 
 	duration := time.Since(startTime).Seconds()
 	voteSpan.SetAttributes(attribute.Float64("duration", duration), attribute.String("status", "success"))
-	logger().Info(voteSpanCtx, "Successfully processed vote from peer",
+	logger().Debug(voteSpanCtx, "Successfully processed vote from peer",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.Float64("duration", duration),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -1180,6 +1186,8 @@ func (lh *ListenerHandler) handleSubmitVote(logger_ctx context.Context, s networ
 // This function was kept for backward compatibility but is deprecated
 
 // handleAskForSubscription processes subscription request messages
+//
+//jmdn:hotpath
 func (lh *ListenerHandler) handleAskForSubscription(logger_ctx context.Context, s network.Stream, message *AVCStruct.Message) {
 	// Record trace span and close it
 	subSpanCtx, subSpan := logger().Tracer("MessagePassing").Start(logger_ctx, "MessagePassing.handleAskForSubscription")
@@ -1200,7 +1208,7 @@ func (lh *ListenerHandler) handleAskForSubscription(logger_ctx context.Context, 
 		return
 	}
 
-	logger().Info(subSpanCtx, "Received subscription request from peer",
+	logger().Info(subSpanCtx, "Received subscription request from peer", //hotpath:ok once per round
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("message", message.Message),
 		ion.String("ack_stage", message.GetACK().GetStage()),
@@ -1227,7 +1235,7 @@ func (lh *ListenerHandler) handleAskForSubscription(logger_ctx context.Context, 
 		return
 	}
 
-	logger().Info(subSpanCtx, "ForListner is initialized - processing subscription request",
+	logger().Debug(subSpanCtx, "ForListner is initialized - processing subscription request",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 		ion.String("log_file", LOG_FILE),
@@ -1238,7 +1246,7 @@ func (lh *ListenerHandler) handleAskForSubscription(logger_ctx context.Context, 
 	topicToSubscribe := config.PubSub_ConsensusChannel
 	subSpan.SetAttributes(attribute.String("topic_to_subscribe", topicToSubscribe))
 
-	logger().Info(subSpanCtx, "Subscribing to GossipSub topic",
+	logger().Debug(subSpanCtx, "Subscribing to GossipSub topic",
 		ion.String("topic", topicToSubscribe),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 		ion.String("log_file", LOG_FILE),
@@ -1252,14 +1260,14 @@ func (lh *ListenerHandler) handleAskForSubscription(logger_ctx context.Context, 
 	pubSubNode := AVCStruct.NewGlobalVariables().Get_PubSubNode()
 
 	if pubSubNode != nil && pubSubNode.PubSub != nil {
-		logger().Info(subSpanCtx, "Reusing existing GossipPubSub instance",
+		logger().Debug(subSpanCtx, "Reusing existing GossipPubSub instance",
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
 			ion.String("topic", TOPIC),
 			ion.String("function", "MessagePassing.handleAskForSubscription"))
 		gps = pubSubNode.PubSub
 	} else {
-		logger().Info(subSpanCtx, "Creating NEW GossipPubSub instance (First time initialization)",
+		logger().Info(subSpanCtx, "Creating NEW GossipPubSub instance (First time initialization)", //hotpath:ok once per process (first request only)
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
 			ion.String("topic", TOPIC),
@@ -1298,7 +1306,7 @@ func (lh *ListenerHandler) handleAskForSubscription(logger_ctx context.Context, 
 		return
 	}
 
-	logger().Info(subSpanCtx, "Successfully subscribed to consensus channel via SubscriptionService",
+	logger().Info(subSpanCtx, "Successfully subscribed to consensus channel via SubscriptionService", //hotpath:ok once per round
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("topic", topicToSubscribe),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
