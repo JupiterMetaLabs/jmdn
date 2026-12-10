@@ -221,6 +221,13 @@ TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=${APP_NAME}
+# journald rate limit, pinned at journald's default (10000 messages per 30s,
+# which journald scales up with free disk space) so a host journald.conf
+# change cannot silently remove it. jmdn stays far below this; hitting it
+# means a logging bug (the 2026-12-10 handler-leak flood), not a limit to
+# raise. Needs systemd >= 240; older versions warn and ignore the keys.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=10000
 LimitNOFILE=65536
 LimitNPROC=32768
 
@@ -261,6 +268,13 @@ TimeoutStopSec=150
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=${APP_NAME}
+# journald rate limit, pinned at journald's default (10000 messages per 30s,
+# which journald scales up with free disk space) so a host journald.conf
+# change cannot silently remove it. jmdn stays far below this; hitting it
+# means a logging bug (the 2026-12-10 handler-leak flood), not a limit to
+# raise. Needs systemd >= 240; older versions warn and ignore the keys.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=10000
 LimitNOFILE=65536
 LimitNPROC=32768
 
