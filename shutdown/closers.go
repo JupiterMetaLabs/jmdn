@@ -27,11 +27,14 @@ import (
 // DefaultCloserTimeout bounds one closer when Register is given timeout <= 0.
 const DefaultCloserTimeout = 3 * time.Second
 
-// closersBudget bounds RunClosers as a whole. Shutdown spends ~0.4s on flush
-// sleeps and up to gracefulShutdownTimeout (10s) on GRO first, and main.go's
-// watchdog caps the whole sequence at 25s: 0.4s + 10s + 13s leaves ~1.6s for
-// metrics printing and the logger. main.go runs the profiler shutdown
-// concurrently, so it does not eat into this.
+// closersBudget bounds RunClosers as a whole. Before the closers, Shutdown
+// spends ~0.4s on flush sleeps, up to earlyClosersBudget (5s) on the early
+// phase and up to gracefulShutdownTimeout (10s) on GRO. Every trigger sets a
+// deadline 2s inside its 25s watchdog (SetDeadline), so in the worst case the
+// closers get what is left of that deadline (at least ~7.6s) rather than the
+// full 13s; usually the early phase and GRO take far less. Best-effort actions
+// (RegisterBestEffort, e.g. the profiler) run concurrently and use none of
+// these budgets.
 //
 // The budget is also capped by SetDeadline: RunClosers never runs past the
 // deadline main sets when the signal arrives, so the watchdog's os.Exit cannot
@@ -116,6 +119,46 @@ func RegisterEarly(name string, timeout time.Duration, fn func() error) {
 	closersMu.Lock()
 	earlyClosers = append(earlyClosers, &closer{name: name, timeout: timeout, fn: fn})
 	closersMu.Unlock()
+}
+
+// RegisterBestEffort adds an action run at the start of every shutdown, on
+// its own goroutine, without waiting for it: it uses no closer budget and its
+// outcome never affects the shutdown's result or exit code. For things whose
+// stop does not matter to the node's state, such as a debug endpoint (the
+// profiler): it must not be able to fail or slow the stop. A nil fn is
+// ignored.
+func RegisterBestEffort(name string, fn func()) {
+	if fn == nil {
+		return
+	}
+	closersMu.Lock()
+	bestEffort = append(bestEffort, bestEffortAction{name: name, fn: fn})
+	closersMu.Unlock()
+}
+
+type bestEffortAction struct {
+	name string
+	fn   func()
+}
+
+var bestEffort []bestEffortAction
+
+// runBestEffort starts every best-effort action on its own goroutine and
+// returns at once. A panic in one is recovered and reported, never counted.
+func runBestEffort() {
+	closersMu.Lock()
+	list := append([]bestEffortAction(nil), bestEffort...)
+	closersMu.Unlock()
+	for _, a := range list {
+		go func(a bestEffortAction) {
+			defer func() {
+				if r := recover(); r != nil {
+					notice("shutdown: best-effort %q panicked: %v\n", a.name, r)
+				}
+			}()
+			a.fn()
+		}(a)
+	}
 }
 
 // RunEarlyClosers runs the early phase (see RegisterEarly) and reports

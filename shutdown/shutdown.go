@@ -64,6 +64,7 @@ func Shutdown() bool {
 	Begin()
 	shutdownOnce.Do(func() {
 		cancelMain()
+		runBestEffort() // concurrent, uncounted (RegisterBestEffort)
 		shutdownOK = shutdownBody()
 	})
 	return shutdownOK

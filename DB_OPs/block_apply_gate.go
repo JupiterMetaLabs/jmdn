@@ -22,26 +22,52 @@ import (
 var blockApplyGate sync.RWMutex
 
 // EnterBlockApply marks the start of a block apply. Pair with ExitBlockApply.
-// After CloseThebeDBGated has taken the gate it blocks until the process
-// exits, so no apply starts against a closed database.
+// Once shutdown has asked for the gate (CloseThebeDBGated) it blocks until
+// the process exits, so no apply starts against a closing database.
 func EnterBlockApply() { blockApplyGate.RLock() }
 
 // ExitBlockApply marks the end of a block apply.
 func ExitBlockApply() { blockApplyGate.RUnlock() }
 
-// tryCloseBlockApplyWithin tries to take the gate exclusively for up to wait.
-// TryLock, not Lock: a waiting writer would block new readers, and a block
-// apply that nests a second EnterBlockApply would then deadlock. Polling
-// never registers as a waiting writer.
+var (
+	// gateRequest starts the one exclusive acquisition of blockApplyGate made
+	// at shutdown; gateHeld is closed once it holds the gate.
+	gateRequest sync.Once
+	gateHeld    = make(chan struct{})
+)
+
+// tryCloseBlockApplyWithin asks for the gate exclusively and waits up to wait
+// for it. It reports whether the gate is held.
+//
+// The request is a blocking Lock on a goroutine, made once per process and
+// never cancelled. A pending writer makes NEW EnterBlockApply calls wait, so
+// applies that were already running finish and the gate is taken even when
+// block applies keep arriving (sync catch-up). Polling TryLock instead could
+// lose to a steady stream of overlapping applies for the whole wait, and the
+// close would always be skipped.
+//
+// If wait runs out the request stays pending: it takes the gate as soon as
+// the running applies finish, and new applies keep waiting, which is what a
+// shutdown wants. A later call waits on the same request.
+//
+// No block apply nests a second EnterBlockApply: processBlockTransactions is
+// only entered from top-level callers (sync, propagation, legacy follow,
+// broadcast), and every store callback they pass is DB_OPs.StoreZKBlock, which
+// writes the block and starts no other apply. An apply may wait for another
+// apply of the same block (acquireBlockApplyLock), but both already hold the
+// gate shared and neither takes it again, so a pending writer cannot deadlock
+// an apply.
 func tryCloseBlockApplyWithin(wait time.Duration) bool {
-	deadline := time.Now().Add(wait)
-	for {
-		if blockApplyGate.TryLock() {
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		time.Sleep(5 * time.Millisecond)
+	gateRequest.Do(func() {
+		go func() {
+			blockApplyGate.Lock() // never released: held until exit
+			close(gateHeld)
+		}()
+	})
+	select {
+	case <-gateHeld:
+		return true
+	case <-time.After(wait):
+		return false
 	}
 }
