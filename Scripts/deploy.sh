@@ -32,6 +32,12 @@
 #     (install_services.sh --unit-only), so RestartPreventExitStatus=65 is in
 #     place on installs that predate it.
 #
+# 2026-12-10: needrestart override (systemd)
+#   - Before the restart it installs /etc/needrestart/conf.d/50-jmdn-no-autorestart.conf
+#     (Scripts/setup_needrestart.sh), so the daily unattended upgrade no longer
+#     restarts jmdn, PostgreSQL and Redis on every node at once (2026-12-09).
+#     JMDN_NEEDRESTART_OVERRIDE=0 skips it.
+#
 # Usage:
 #   sudo ./Scripts/deploy.sh
 #   (Ansible handles checking out the correct version before calling this)
@@ -133,6 +139,15 @@ if [ "${SVC_MANAGER}" = "systemd" ] && [ -f "/etc/systemd/system/${SERVICE_NAME}
     else
         log_warn "Could not update the systemd unit (install_services.sh --unit-only failed); continuing with the installed unit."
     fi
+fi
+
+# 9b. NEEDRESTART (systemd): keep needrestart from restarting jmdn and its
+# databases after the daily unattended upgrade (Scripts/setup_needrestart.sh;
+# skipped without needrestart or with JMDN_NEEDRESTART_OVERRIDE=0). It restarts
+# nothing.
+if [ "${SVC_MANAGER}" = "systemd" ] && [ -f ./Scripts/setup_needrestart.sh ]; then
+    bash ./Scripts/setup_needrestart.sh </dev/null \
+        || log_warn "Could not install the needrestart override (above); continuing. Unattended upgrades may restart jmdn."
 fi
 
 # A diverged store (jmdn exit 65, docs/block-apply-halt.md) must never be

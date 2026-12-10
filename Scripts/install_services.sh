@@ -49,6 +49,11 @@
 # Without --check, every error exits 1, as before. JMDN_UNIT_FILE overrides
 # the unit path (default /etc/systemd/system/jmdn.service; used by the tests
 # in Scripts/tests/).
+#
+# A full install on systemd also runs Scripts/setup_needrestart.sh, which keeps
+# needrestart from restarting jmdn, PostgreSQL and Redis after unattended
+# upgrades (JMDN_NEEDRESTART_OVERRIDE=0 skips it). --unit-only and
+# --unit-only --check do not run it; run it, or its --check, on its own.
 # ============================================================================
 
 set -euo pipefail
@@ -892,6 +897,14 @@ case "${INSTALL_MODE}" in
 esac
 
 log_ok "Services installed (mode: ${INSTALL_MODE})"
+
+# needrestart must not restart jmdn or its databases after the daily unattended
+# upgrade (Scripts/setup_needrestart.sh; JMDN_NEEDRESTART_OVERRIDE=0 skips it).
+# Full install only: --unit-only and --unit-only --check exit above, untouched.
+if [ "${SVC_MANAGER}" = "systemd" ]; then
+    bash "${SCRIPT_DIR}/setup_needrestart.sh" </dev/null \
+        || log_warn "needrestart override not installed (above); unattended upgrades may restart jmdn. Retry: sudo ${SCRIPT_DIR}/setup_needrestart.sh"
+fi
 
 # ── Run Postgres DB setup ─────────────────────────────────────────────────────
 echo ""
