@@ -7,6 +7,10 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Metrics for pubsub handler counts and per-message fan-out, so a handler leak shows up on day one.** `jmdn_pubsub_handlers{topic}` is the number of handlers registered on pubsub topics; `jmdn_pubsub_messages_received_total{topic}` counts each message once; `jmdn_pubsub_handler_invocations_total{topic}` counts handler calls, so the ratio of the two rates is the fan-out. `topic` is a fixed enum (`consensus`, `l1_commit`, `crdt_sync`, `block_propagation`, `other`); topics sharing a value are summed, and there is no sender or peer label (docs/telemetry §11). Steady state on `consensus` is 1 handler per pubsub instance and a fan-out of 1; the 2026-12-10 leak would have shown as a gauge climbing to 459. A suggested alert: `max by (instance) (jmdn_pubsub_handlers{topic="consensus"}) > 2` for 15 m. Metrics are served only where `-metrics` is enabled.
+
 ### Fixed
 
 - **Consensus messages on validators are no longer logged and traced under the first subscription request.** The routing handler registered by `HandleStreamSubscriptionRequest` stays for the life of the node (#333), but it handled every message under the context of the request that registered it. That request's span had ended, so every per-message log line carried the first request's `trace_id`, and with tracing enabled every span started while handling a message (BFT, votes, verify replies) became a child of that ended span. Messages are now handled under a context that keeps the request's values but not its span or cancellation, so those spans start new traces. No behaviour change otherwise.
