@@ -251,3 +251,34 @@ func TestSubscribeOnce_Concurrent(t *testing.T) {
 		t.Fatalf("TopicStats = (%d, %d, %v), want (1, 1, true)", ref, handlers, ok)
 	}
 }
+
+// TestUnsubscribeKeepsKeyedHandler: a plain Subscribe registered before the
+// keyed routing handler, then that plain caller's Unsubscribe, must remove the
+// plain handler, not the keyed one (review PP-706c71). Otherwise the topic stays
+// live with no routing handler until the next SubscribeOnce.
+func TestUnsubscribeKeepsKeyedHandler(t *testing.T) {
+	const topic = "test-unsub-keeps-keyed"
+	gps := newManagerTestGPS(t, topic)
+	sm := GetSubscriptionManager(gps)
+	cleanupTopic(t, sm, topic)
+	var routed, plain atomic.Int64
+	ctx := context.Background()
+	if err := sm.Subscribe(ctx, topic, func(*PubSubMessages.GossipMessage) { plain.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := sm.SubscribeOnce(ctx, topic, "route", func(*PubSubMessages.GossipMessage) { routed.Add(1) }); err != nil || !added {
+		t.Fatalf("SubscribeOnce: added=%v err=%v", added, err)
+	}
+	if err := sm.Unsubscribe(topic); err != nil {
+		t.Fatal(err)
+	}
+	ref, h, ok := sm.TopicStats(topic)
+	if !ok || ref != 1 || h != 1 {
+		t.Fatalf("after the plain caller's Unsubscribe: ref=%d handlers=%d ok=%v, want 1/1/true", ref, h, ok)
+	}
+	publishOne(t, gps, topic)
+	waitDeliveries(&routed, 1)
+	if routed.Load() != 1 || plain.Load() != 0 {
+		t.Fatalf("routed=%d plain=%d, want 1/0: the keyed handler must survive", routed.Load(), plain.Load())
+	}
+}

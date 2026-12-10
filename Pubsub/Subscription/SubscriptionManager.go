@@ -93,9 +93,12 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 // once per topic. If a handler registered under key is already on the topic's
 // live subscription, it changes nothing (no handler is added and no reference
 // is taken) and returns false. Otherwise it behaves as Subscribe and returns
-// true. Once the handler is removed (Unsubscribe, or the subscription ending),
-// the next SubscribeOnce with the same key registers it again. key and handler
-// must not be empty.
+// true. Once the handler is removed (Unsubscribe drops plain handlers first,
+// then keyed ones; or the subscription loop exits on a read error and deletes
+// the entry), the next SubscribeOnce with the same key registers it again. A
+// subscription whose loop stopped by context cancellation keeps its entry, so
+// SubscribeOnce stays a no-op for it, as Subscribe's extra handler was before.
+// key and handler must not be empty.
 func (sm *SubscriptionManager) SubscribeOnce(logger_ctx context.Context, topic, key string, handler func(*PubSubMessages.GossipMessage)) (bool, error) {
 	if key == "" || handler == nil {
 		return false, fmt.Errorf("SubscribeOnce: empty handler key or nil handler for topic %s", topic)
@@ -414,9 +417,19 @@ func (sm *SubscriptionManager) Unsubscribe(topic string) error {
 	// Decrement reference count
 	managed.refCount--
 
-	// Remove the last handler if any exist
-	if len(managed.handlers) > 0 {
-		managed.handlers = managed.handlers[:len(managed.handlers)-1]
+	// Remove one handler: the last plain (unkeyed) one if any, else the last
+	// keyed one. Plain Subscribe/Unsubscribe callers pair LIFO, and a keyed
+	// handler (SubscribeOnce, one per caller) must not be popped by a plain
+	// caller's Unsubscribe: it may be the topic's only routing handler.
+	if n := len(managed.handlers); n > 0 {
+		drop := n - 1
+		for i := n - 1; i >= 0; i-- {
+			if managed.handlers[i].key == "" {
+				drop = i
+				break
+			}
+		}
+		managed.handlers = append(managed.handlers[:drop], managed.handlers[drop+1:]...)
 	}
 
 	span.SetAttributes(attribute.Int("ref_count_after", managed.refCount))
