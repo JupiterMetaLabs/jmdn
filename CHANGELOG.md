@@ -7,6 +7,10 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.0.0-beta.7] - 2026-12-10
+
+A consensus-path fix for validators (one handler per consensus message instead of one per round since start), cleaner shutdowns, and a needrestart override in the node scripts. No consensus rule, protocol, schema, block format or configuration change.
+
 ### Added
 
 - **`install_services.sh --unit-only --check` shows what `--unit-only` would do, and changes nothing.** It renders this release's unit the same way (mode and `User=` from the installed unit unless `--mode` / `SERVICE_USER` are given), prints the diff against the installed unit, and exits `0` (already up to date), `10` (`--unit-only` would update it) or `6` (`--unit-only` would refuse because the start lines differ; the start-line diff and the lines to carry over by hand are printed). `7` means the service manager is not systemd, `1` any other error. It writes only a temp file it removes, runs no `daemon-reload` or restart, and needs no root. `--check` without `--unit-only` is an error. `--unit-only` (with or without `--check`) now also keeps the docker binary path of an installed Docker-managed unit, as it keeps `User=`, so a caller whose PATH finds docker elsewhere (root's `secure_path`, a non-root check) no longer sees a start-line difference (an exported `docker_bin` is no longer read); otherwise plain `--unit-only` is unchanged. `--check` warns when `SERVICE_USER` comes from the caller's environment, since `sudo` drops it, and it can never reach the unit write, even if the unit is removed mid-check. On 2026-12-03 `--unit-only` refused on a node whose unit lacked `redis.service` in `After=`/`Requires=`, with no way to see that beforehand; the fleet console's plan step can now call the check. Tests: `Scripts/tests/install_services_unit_check_test.sh`, run by CI (Quality Gate, "Script tests") and `make test-scripts` (runs as a normal user and refuses real root; fakes `systemctl`; new `JMDN_UNIT_FILE` and `JMDN_SYSTEMD_RUN_DIR` overrides, defaults unchanged).
@@ -15,6 +19,14 @@ adhering to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **Validators handle each consensus message once again, not once per round since they started.** The sequencer asks every committee member to subscribe to the consensus channel at the start of every round, and each request added another handler for the channel; nothing removed them. Every message on the channel was then processed by every handler: on mainnet (v3.0.0-beta.6, 2026-12-10) one validator had 459 handlers after ~47 h of uptime and logged the same message ~117 times in one second, journald dropped millions of lines a day, and CPU grew with uptime until a restart. The handler is now registered once per pubsub instance and channel; a repeated request is still answered as accepted. The three per-message lines on this path ("Received message on channel", "Processing received pubsub message", "Message") are now Debug. After the upgrade, a validator logs `SubscriptionManager: Topic already subscribed, handler already registered` each round instead of `... added handler`, and `handlers_count` stays at 1. No protocol, consensus rule or config change.
+- **Shutdown is no longer held up by workers that ignored their stop signal.** Several goroutines started through GRO (pubsub cache cleanup, node heartbeat, the sequencer and buddy vote waits, the BFT prepare/commit loops) waited on another signal and ignored the context GRO hands them, so every stop waited GRO's full timeout. They now stop on that context, and a vote wait interrupted by shutdown returns without processing votes. goroutine-orchestrator is now v0.1.6 (#331).
+- **A shutdown during sync catch-up closes ThebeDB instead of skipping it.** The closer polled the block-apply gate with TryLock, which a steady stream of block applies could starve for the whole wait; it now makes one blocking request, so new applies wait and running ones finish. The outbox's SQLite store is checkpointed and closed after ThebeDB. A signal that arrives while a shutdown started by the CLI's `stopService` is already running exits at once, and the profiler is stopped on every stop path (#330).
+
+### Upgrade notes
+
+- **Upgrading:** as for v3.0.0-beta.6 (`sudo ./Scripts/deploy.sh` from a checkout of this tag on systemd nodes; `JMDN_VERSION` + `./Scripts/docker-deploy.sh` on Docker). Nodes on beta.6 and beta.7 can run side by side: the subscription fix changes only how many local handlers a validator registers, not what it sends or answers.
+- **`deploy.sh` and a full `install_services.sh` now install `/etc/needrestart/conf.d/50-jmdn-no-autorestart.conf`** where needrestart is installed. After the next unattended upgrade, `sudo needrestart -r l` lists jmdn, PostgreSQL and Redis as deferred: restart them yourself, one node at a time. Opt out with `JMDN_NEEDRESTART_OVERRIDE=0` on each run.
+- **Logs:** three per-message INFO lines on the consensus channel are now Debug, and a per-round INFO line reports `handlers_count` for the consensus topic; after the upgrade it should stay at 1 on validators.
 
 ## [3.0.0-beta.6] - 2026-12-02
 
