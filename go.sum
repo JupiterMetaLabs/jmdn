@@ -12,8 +12,8 @@ github.com/JupiterMetaLabs/ThebeDB v0.2.0 h1:cjGf7Lww4D0JsSumJ8oswMdVIE9h4iQUYLA
 github.com/JupiterMetaLabs/ThebeDB v0.2.0/go.mod h1:LYAlc5cTeE4aFaalDlLWhrbgnkuYdN7orc5pus44wug=
 github.com/JupiterMetaLabs/avc v0.1.0 h1:IvY46F2DxL9rUbYBUcUyjuCncEEH/mt97hau+AHHXt8=
 github.com/JupiterMetaLabs/avc v0.1.0/go.mod h1:6Ug31+DlR7+n21160td9eoA0O2aOXepesm4MKe5TrLI=
-github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.5 h1:S9+s6JeWSrGJ6ooYb4f8iRlJxwPUZ8X/EA4EgxKS3zc=
-github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.5/go.mod h1:SNkJRVlUwZM7Lt5ZhojWaimBljLg/pV6IKgn8oyViOA=
+github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.6 h1:2UVt6ImH2K4K+apR+GA76pwCAJR84Rypgt46ZJD+HfA=
+github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.6/go.mod h1:SNkJRVlUwZM7Lt5ZhojWaimBljLg/pV6IKgn8oyViOA=
 github.com/JupiterMetaLabs/ion v0.5.1 h1:tj4hCqS6/9VtxXgZLHGpde5Grfa6s7jtTpZ4XIi1obs=
 github.com/JupiterMetaLabs/ion v0.5.1/go.mod h1:6dnoVwqCYfApp51rm0tt7zaeHbGkx9QRqUXq+YS9c10=
 github.com/ProjectZKM/Ziren/crates/go-runtime/zkvm_runtime v0.0.0-20251001021608-1fe7b43fc4d6 h1:1zYrtlhrZ6/b6SAjLSfKzWtdgqK0U+HtH/VcBWh1BaU=

@@ -1193,7 +1193,15 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 		logger().Info(processCtx, "Waiting for vote collection",
 			ion.Float64("wait_time_seconds", waitTime.Seconds()),
 			ion.String("function", "Consensus.startEventDrivenFlow.processVotes.waitAndProcess"))
-		time.Sleep(waitTime)
+		// Wait, but stop at shutdown: GRO cancels ctx and waits for this
+		// goroutine, and votes must not be processed while the node shuts down.
+		select {
+		case <-ctx.Done():
+			logger().Info(processCtx, "Shutdown during vote collection wait; votes not processed",
+				ion.String("function", "Consensus.startEventDrivenFlow.processVotes.waitAndProcess"))
+			return nil
+		case <-time.After(waitTime):
+		}
 
 		// Print CRDT state
 		printCtx, printSpan := tracer.Start(processCtx, "Consensus.startEventDrivenFlow.processVotes.printCRDTState")

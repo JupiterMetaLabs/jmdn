@@ -227,11 +227,11 @@ func runShutdown() bool {
 		_, _ = fmt.Fprintf(os.Stderr, "\n==== goroutine dump (shutdown timeout) ====\n%s\n", buf.String())
 
 		GRO.GlobalGRO.Shutdown(false)
-		// Not counted as a failure. goroutine-orchestrator v0.1.5 waits its
-		// full timeout for any goroutine started without AddToWaitGroup, so
-		// this branch runs on EVERY stop; counting it made every stop exit 1
-		// and hid whether the closers below succeeded. The exit code reports
-		// the closers. The goroutine dump above stays for diagnosis.
+		// Not counted as a failure: the exit code reports the closers below.
+		// Before goroutine-orchestrator v0.1.6 this branch ran on every stop (a
+		// goroutine started without AddToWaitGroup cost the full timeout); now it
+		// means a goroutine really ignored its context. The goroutine dump above
+		// names it.
 	}
 
 	// Release the registered resources (outbox worker, ThebeDB / Badger,

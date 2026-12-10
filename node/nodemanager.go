@@ -347,6 +347,12 @@ func (nm *NodeManager) StartHeartbeat(intervalSeconds int) {
 		)
 		for {
 			select {
+			case <-ctx.Done():
+				// GRO's context, cancelled at shutdown. nm.ctx is cancelled
+				// only by NodeManager.Shutdown, which runs as a resource
+				// closer AFTER GRO's shutdown, so waiting on nm.ctx alone made
+				// GRO wait its full timeout for this goroutine on every stop.
+				return nil
 			case <-nm.ctx.Done():
 				return nil
 			case <-nm.heartbeatTicker.C:

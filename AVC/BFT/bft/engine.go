@@ -72,6 +72,8 @@ func (e *engine) runPrepare(ctx context.Context, messenger Messenger) (*PhaseRes
 	BFTLocal.Go(GRO.BFTPrepareThread, func(ctx context.Context) error {
 		for {
 			select {
+			case <-ctx.Done(): // GRO shutdown
+				return ctx.Err()
 			case <-timeoutCtx.Done():
 				return timeoutCtx.Err()
 			case msg := <-messenger.ReceivePrepare():
@@ -125,6 +127,8 @@ func (e *engine) runCommit(ctx context.Context, messenger Messenger, prepareDeci
 	BFTLocal.Go(GRO.BFTCommitThread, func(ctx context.Context) error {
 		for {
 			select {
+			case <-ctx.Done(): // GRO shutdown
+				return ctx.Err()
 			case <-timeoutCtx.Done():
 				return timeoutCtx.Err()
 			case msg := <-messenger.ReceiveCommit():
