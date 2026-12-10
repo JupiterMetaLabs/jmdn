@@ -10,7 +10,7 @@ Record of the sweep that took `tools/hotpathlog` to zero findings, so the CI ste
   journald dropped millions of lines a day. #333 moved three lines to Debug;
   this sweep covers the rest of the per-message paths.
 - Policy: docs/telemetry `§8 Levels`. Per-message detail is Debug; lifecycle
-  and infrequent state transitions are Info; unexpected input is Warn.
+  and infrequent state transitions are Info.
 
 ## Scope
 
@@ -39,7 +39,7 @@ telemetry gate already blocks in new code, and paths outside message handling.
 
 ## Result
 
-88 findings: 53 to Debug, 3 to Warn, and 32 kept at Info with a
+88 findings: 56 to Debug and 32 kept at Info with a
 `//hotpath:ok <reason>` naming a bounded rate. Message text is unchanged, so
 journal searches keep working at debug level.
 
@@ -50,10 +50,12 @@ handler count at 1 (#333) they appear once per round. "Sending verification
 response" in particular is the per-round count the beta.7 Gate A check
 compares with `handlers_count`.
 
-Changed to Warn: "Received message with unknown stage" (both services) and
-"Unknown vote phase". These are unexpected input, not detail. They are
-per-message, so a peer sending junk can still produce one Warn line per
-message, the same volume as before at Info.
+Kept at Debug, not Warn: "Received message with unknown stage" (both services)
+and "Unknown vote phase". They are unexpected input, but any peer that publishes
+to the consensus topic controls them, once per message. jmdn's compiled default
+level is warn (`config/settings/defaults.go`, `jmdn_default.yaml`), so Warn would
+make a peer-triggerable per-message line visible on default-configured nodes
+(review PP-86188b). A rate-limited Warn or a counter metric can follow if needed.
 
 ## Decisions
 
@@ -72,9 +74,9 @@ message, the same volume as before at Info.
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Processing subscription request | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Processing TO_BE_PROCESSED | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Processing verify subscription request | Info, `//hotpath:ok once per round (one VERIFY_SUBSCRIPTION per round)` |
-| `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Received message with unknown stage | Warn |
+| `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Received message with unknown stage | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleVoteSubmission` | BFT adapter not set, ignoring vote | Debug |
-| `MessagePassing/Service/subscriptionService.go` | `handleVoteSubmission` | Unknown vote phase | Warn |
+| `MessagePassing/Service/subscriptionService.go` | `handleVoteSubmission` | Unknown vote phase | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleSubscriptionRequest` | Handling subscription request from pubsub | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleSubscriptionRequest` | Subscription request received from | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleBFTRequest` | BFT adapter factory not configured | Info, `//hotpath:ok once per round (one BFT request per round)` |
@@ -95,7 +97,7 @@ message, the same volume as before at Info.
 | `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleReceivedMessage` | Processing BFT request from pubsub | Info, `//hotpath:ok once per round` |
 | `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleReceivedMessage` | Processing BFT prepare vote | Debug |
 | `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleReceivedMessage` | Processing BFT commit vote | Debug |
-| `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleReceivedMessage` | Received message with unknown stage | Warn |
+| `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleReceivedMessage` | Received message with unknown stage | Debug |
 | `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleSubscriptionRequest` | Handling subscription request from pubsub | Debug |
 | `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleSubscriptionRequest` | Successfully processed subscription request | Debug |
 | `MessagePassing/Service/PubSubConnector/subscriptionService.go` | `handleBFTRequest` | Handling BFT request | Debug |

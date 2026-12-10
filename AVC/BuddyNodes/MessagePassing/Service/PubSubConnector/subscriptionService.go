@@ -229,7 +229,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		return s.handleL1CommitRange(logger_ctx, msg)
 
 	default:
-		logger().Warn(logger_ctx, "Received message with unknown stage:",
+		logger().Debug(logger_ctx, "Received message with unknown stage:",
 			ion.String("stage", string(msg.Data.ACK.Stage)),
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))

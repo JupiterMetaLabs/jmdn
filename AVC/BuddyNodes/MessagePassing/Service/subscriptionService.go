@@ -465,7 +465,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 
 	default:
 		// Debugging in the default case
-		logger().Warn(logger_ctx, "Received message with unknown stage",
+		logger().Debug(logger_ctx, "Received message with unknown stage",
 			ion.String("stage", string(msg.Data.ACK.Stage)),
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
@@ -492,7 +492,7 @@ func (s *SubscriptionService) handleVoteSubmission(logger_ctx context.Context, m
 		return s.handleCommitVote(logger_ctx, msg)
 	}
 
-	logger().Warn(logger_ctx, "Unknown vote phase",
+	logger().Debug(logger_ctx, "Unknown vote phase",
 		ion.String("phase", msg.Data.Phase),
 		ion.String("topic", config.PubSub_ConsensusChannel),
 		ion.String("function", "SubscriptionService.handleVoteSubmission"))
