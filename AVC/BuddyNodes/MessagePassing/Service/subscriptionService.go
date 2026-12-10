@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -112,7 +113,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		}
 	}
 
-	logger().Info(logger_ctx, "Processing received pubsub message",
+	logger().Debug(logger_ctx, "Processing received pubsub message",
 		ion.String("topic", msg.Topic),
 		ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 		ion.String("sender", msg.Sender.String()),
@@ -122,7 +123,7 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 	if msg.Data == nil {
 		return errors.New("received message has no data")
 	}
-	logger().Info(logger_ctx, "Message",
+	logger().Debug(logger_ctx, "Message",
 		ion.String("message", string(msg.Data.Message)),
 		ion.String("function", "SubscriptionService.handleReceivedMessage"))
 
@@ -586,13 +587,22 @@ func (s *SubscriptionService) HandleStreamSubscriptionRequest(logger_ctx context
 	}
 	s.pubSub.Mutex.Unlock()
 
-	// Use the Connector.Subscribe to handle the subscription properly with GossipSub
-	// This ensures messages are received via GossipSub
-	logger().Info(logger_ctx, "About to call Connector.Subscribe for",
+	// Subscribe through GossipSub, registering the message-routing handler at
+	// most once per (pubsub instance, channel). The sequencer asks every
+	// committee member to subscribe at the start of every round
+	// (Sequencer/Communication.go askPeersForSubscription ->
+	// ListenerHandler.handleAskForSubscription), and a validator does not
+	// unsubscribe between rounds, so Connector.Subscribe here added one more
+	// handler per round and every consensus message was then handled once per
+	// round since boot (2026-12-10 mainnet: 459 handlers after ~47 h). A
+	// repeat request now finds the handler registered and succeeds without
+	// adding another; once the handler is gone (Unsubscribe, subscription
+	// ended), the next request registers it again.
+	logger().Info(logger_ctx, "About to call Connector.SubscribeOnce for",
 		ion.String("channel", channelName),
 		ion.String("function", "SubscriptionService.HandleStreamSubscriptionRequest"))
-	err := Connector.Subscribe(logger_ctx, s.pubSub, channelName, func(msg *AVCStruct.GossipMessage) {
-		logger().Info(logger_ctx, "Received message on channel",
+	added, err := Connector.SubscribeOnce(logger_ctx, s.pubSub, channelName, routingHandlerKey(s.pubSub), func(msg *AVCStruct.GossipMessage) {
+		logger().Debug(logger_ctx, "Received message on channel",
 			ion.String("channel", channelName),
 			ion.String("message_id", hex.EncodeToString([]byte(msg.ID))),
 			ion.String("sender", msg.Sender.String()),
@@ -619,9 +629,20 @@ func (s *SubscriptionService) HandleStreamSubscriptionRequest(logger_ctx context
 
 	logger().Info(logger_ctx, "Successfully subscribed to channel",
 		ion.String("channel", channelName),
+		ion.Bool("handler_added", added),
 		ion.String("function", "SubscriptionService.HandleStreamSubscriptionRequest"))
 
 	return nil
+}
+
+// routingHandlerKey is the SubscriptionManager handler key of the
+// message-routing handler HandleStreamSubscriptionRequest registers for gps.
+// The manager keeps handlers per topic, so with the topic this identifies one
+// (pubsub instance, channel) pair. A registered handler holds its
+// SubscriptionService and so gps, which therefore cannot be freed and its
+// address reused while the key is in use.
+func routingHandlerKey(gps *AVCStruct.GossipPubSub) string {
+	return fmt.Sprintf("SubscriptionService.route/%p", gps)
 }
 
 func (s *SubscriptionService) GetMyBuddyID() string {

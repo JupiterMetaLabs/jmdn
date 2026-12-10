@@ -22,9 +22,28 @@ type ManagedSubscription struct {
 	pubsubTopic *pubsub.Topic // Track the topic for cleanup
 	sub         *pubsub.Subscription
 	cancel      context.CancelFunc
-	handlers    []func(*PubSubMessages.GossipMessage) // Support multiple handlers
-	refCount    int                                   // Track how many times this topic was subscribed
+	handlers    []registeredHandler // Support multiple handlers
+	refCount    int                 // Track how many times this topic was subscribed
 	createdAt   time.Time
+}
+
+// registeredHandler is one handler on a ManagedSubscription. key is empty for
+// handlers added by Subscribe; SubscribeOnce sets it so a second registration
+// under the same key can be recognised and skipped.
+type registeredHandler struct {
+	key string
+	fn  func(*PubSubMessages.GossipMessage)
+}
+
+// hasHandlerKey reports whether a handler registered under key is still on
+// this subscription. Callers hold sm.mutex.
+func (m *ManagedSubscription) hasHandlerKey(key string) bool {
+	for _, h := range m.handlers {
+		if h.key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // SubscriptionManager manages all active subscriptions globally
@@ -61,8 +80,35 @@ func GetSubscriptionManager(gps *PubSubMessages.GossipPubSub) *SubscriptionManag
 	return globalSubManager
 }
 
-// Subscribe subscribes to a topic with duplicate prevention
+// Subscribe subscribes to a topic. If the topic is already subscribed, it
+// takes another reference and adds handler to the topic's handler list: every
+// call adds a handler, and each message is delivered to every handler. Pair
+// each call with an Unsubscribe.
 func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic string, handler func(*PubSubMessages.GossipMessage)) error {
+	_, err := sm.subscribe(logger_ctx, topic, "", handler)
+	return err
+}
+
+// SubscribeOnce is Subscribe for a handler that must be registered at most
+// once per topic. If a handler registered under key is already on the topic's
+// live subscription, it changes nothing (no handler is added and no reference
+// is taken) and returns false. Otherwise it behaves as Subscribe and returns
+// true. Once the handler is removed (Unsubscribe drops plain handlers first,
+// then keyed ones; or the subscription loop exits on a read error and deletes
+// the entry), the next SubscribeOnce with the same key registers it again. A
+// subscription whose loop stopped by context cancellation keeps its entry, so
+// SubscribeOnce stays a no-op for it, as Subscribe's extra handler was before.
+// key and handler must not be empty.
+func (sm *SubscriptionManager) SubscribeOnce(logger_ctx context.Context, topic, key string, handler func(*PubSubMessages.GossipMessage)) (bool, error) {
+	if key == "" || handler == nil {
+		return false, fmt.Errorf("SubscribeOnce: empty handler key or nil handler for topic %s", topic)
+	}
+	return sm.subscribe(logger_ctx, topic, key, handler)
+}
+
+// subscribe implements Subscribe (key == "") and SubscribeOnce. It reports
+// whether a handler was added.
+func (sm *SubscriptionManager) subscribe(logger_ctx context.Context, topic, key string, handler func(*PubSubMessages.GossipMessage)) (bool, error) {
 	tracer := logger().Tracer("Subscription")
 	trace_ctx, span := tracer.Start(logger_ctx, "SubscriptionManager.Subscribe")
 	defer span.End()
@@ -82,10 +128,30 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 
 	// Check if subscription already exists
 	if existing, exists := sm.subscriptions[topic]; exists {
+		// SubscribeOnce: this handler is already registered. Adding it again
+		// would deliver every message to it once more (the 2026-12-10 consensus
+		// handler leak), so leave the subscription as it is.
+		if key != "" && existing.hasHandlerKey(key) {
+			span.SetAttributes(
+				attribute.Bool("already_subscribed", true),
+				attribute.Bool("handler_already_registered", true),
+				attribute.Int("ref_count", existing.refCount),
+				attribute.Int("handlers_count", len(existing.handlers)),
+			)
+			logger().Info(trace_ctx, "SubscriptionManager: Topic already subscribed, handler already registered",
+				ion.String("topic", topic),
+				ion.Int("ref_count", existing.refCount),
+				ion.Int("handlers_count", len(existing.handlers)),
+				ion.String("function", "SubscriptionManager.Subscribe"))
+			duration := time.Since(startTime).Seconds()
+			span.SetAttributes(attribute.Float64("duration", duration), attribute.String("status", "reused_handler_registered"))
+			return false, nil
+		}
+
 		existing.refCount++
 		// Add the new handler to the list
 		if handler != nil {
-			existing.handlers = append(existing.handlers, handler)
+			existing.handlers = append(existing.handlers, registeredHandler{key: key, fn: handler})
 		}
 
 		span.SetAttributes(
@@ -101,7 +167,7 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration), attribute.String("status", "reused_added_handler"))
-		return nil
+		return handler != nil, nil
 	}
 
 	// Check access control
@@ -113,7 +179,7 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 			err,
 			ion.String("topic", topic),
 			ion.String("function", "SubscriptionManager.Subscribe"))
-		return err
+		return false, err
 	}
 
 	// Create new subscription
@@ -138,7 +204,7 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 			err,
 			ion.String("topic", topic),
 			ion.String("function", "SubscriptionManager.Subscribe"))
-		return fmt.Errorf("failed to get or join topic %s: %w", topic, err)
+		return false, fmt.Errorf("failed to get or join topic %s: %w", topic, err)
 	}
 
 	// Subscribe to the topic
@@ -150,16 +216,16 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 			err,
 			ion.String("topic", topic),
 			ion.String("function", "SubscriptionManager.Subscribe"))
-		return fmt.Errorf("failed to subscribe to topic %s: %w", topic, err)
+		return false, fmt.Errorf("failed to subscribe to topic %s: %w", topic, err)
 	}
 
 	// Create context for this subscription
 	subCtx, cancel := context.WithCancel(context.Background())
 
 	// Init handlers slice
-	handlers := make([]func(*PubSubMessages.GossipMessage), 0)
+	handlers := make([]registeredHandler, 0)
 	if handler != nil {
-		handlers = append(handlers, handler)
+		handlers = append(handlers, registeredHandler{key: key, fn: handler})
 	}
 
 	// Create managed subscription
@@ -272,7 +338,9 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 			// To be safe, let's grab a copy of handlers under lock.
 			sm.mutex.RLock()
 			currentHandlers := make([]func(*PubSubMessages.GossipMessage), len(managed.handlers))
-			copy(currentHandlers, managed.handlers)
+			for i, rh := range managed.handlers {
+				currentHandlers[i] = rh.fn
+			}
 			sm.mutex.RUnlock()
 
 			for _, h := range currentHandlers {
@@ -317,7 +385,7 @@ func (sm *SubscriptionManager) Subscribe(logger_ctx context.Context, topic strin
 		ion.Float64("duration", duration),
 		ion.String("function", "SubscriptionManager.Subscribe"))
 
-	return nil
+	return handler != nil, nil
 }
 
 // Unsubscribe unsubscribes from a topic with reference counting
@@ -349,9 +417,19 @@ func (sm *SubscriptionManager) Unsubscribe(topic string) error {
 	// Decrement reference count
 	managed.refCount--
 
-	// Remove the last handler if any exist
-	if len(managed.handlers) > 0 {
-		managed.handlers = managed.handlers[:len(managed.handlers)-1]
+	// Remove one handler: the last plain (unkeyed) one if any, else the last
+	// keyed one. Plain Subscribe/Unsubscribe callers pair LIFO, and a keyed
+	// handler (SubscribeOnce, one per caller) must not be popped by a plain
+	// caller's Unsubscribe: it may be the topic's only routing handler.
+	if n := len(managed.handlers); n > 0 {
+		drop := n - 1
+		for i := n - 1; i >= 0; i-- {
+			if managed.handlers[i].key == "" {
+				drop = i
+				break
+			}
+		}
+		managed.handlers = append(managed.handlers[:drop], managed.handlers[drop+1:]...)
 	}
 
 	span.SetAttributes(attribute.Int("ref_count_after", managed.refCount))
@@ -404,6 +482,18 @@ func (sm *SubscriptionManager) Unsubscribe(topic string) error {
 		ion.String("function", "SubscriptionManager.Unsubscribe"))
 
 	return nil
+}
+
+// TopicStats returns the reference count and handler count of topic's
+// subscription, and false if topic is not subscribed.
+func (sm *SubscriptionManager) TopicStats(topic string) (refCount, handlers int, ok bool) {
+	sm.mutex.RLock()
+	defer sm.mutex.RUnlock()
+	managed, exists := sm.subscriptions[topic]
+	if !exists {
+		return 0, 0, false
+	}
+	return managed.refCount, len(managed.handlers), true
 }
 
 // GetStats returns statistics about active subscriptions
