@@ -139,6 +139,8 @@ Without a flag the script asks.
 sudo ./Scripts/install_services.sh --mode local
 ```
 
+On systemd hosts with `needrestart` (Ubuntu, Debian) this also installs a needrestart override so the daily unattended upgrade does not restart jmdn and its databases; see [Automatic restarts after package upgrades](#automatic-restarts-after-package-upgrades).
+
 > Before opening firewall rules, review **[PORTS.md](./PORTS.md)** for the full security posture of each port and recommended cloud firewall rules.
 
 ### Optional (recommended) — Bootstrap from a chain snapshot
@@ -283,7 +285,41 @@ To update a running node to the latest code, use the deploy script (Ansible call
 sudo ./Scripts/deploy.sh
 ```
 
-This script builds a new binary, performs an atomic swap, updates the systemd unit to this release's template (`install_services.sh --unit-only`), restarts the service, and automatically rolls back to the previous version if the health check fails. One exception: if jmdn exits 65 because the node's store diverged, the script stops the service and does **not** roll back, because the previous version would write to the diverged store; rebuild the node instead ([docs/block-apply-halt.md](./docs/block-apply-halt.md), "Store diverged"). Automatic rollback is done on systemd only: on launchd, OpenRC and FreeBSD rc.d a failed start stops the service and the script prints what to check.
+This script builds a new binary, performs an atomic swap, updates the systemd unit to this release's template (`install_services.sh --unit-only`), restarts the service, and automatically rolls back to the previous version if the health check fails. One exception: if jmdn exits 65 because the node's store diverged, the script stops the service and does **not** roll back, because the previous version would write to the diverged store; rebuild the node instead ([docs/block-apply-halt.md](./docs/block-apply-halt.md), "Store diverged"). Automatic rollback is done on systemd only: on launchd, OpenRC and FreeBSD rc.d a failed start stops the service and the script prints what to check. On systemd it also installs or updates the needrestart override (next section).
+
+---
+
+## Automatic restarts after package upgrades
+
+On Ubuntu and Debian, `unattended-upgrades` installs package updates every day, and `needrestart` then restarts every service that still uses an upgraded library. All nodes upgrade in the same morning window, so jmdn, PostgreSQL and Redis restart on many nodes within minutes of each other; on 2026-12-09 this restarted jmdn on most validators and the sequencer of one network at nearly the same time.
+
+`Scripts/install_services.sh` (full install) and `Scripts/deploy.sh` therefore install, on systemd hosts that have needrestart, `/etc/needrestart/conf.d/50-jmdn-no-autorestart.conf` (0644, root:root). It sets needrestart's `override_rc` to `0` for `jmdn.service`, `jmdt-orchestrator.service`, `postgresql.service` / `postgresql@*.service` and `redis.service` / `redis-server.service`: needrestart never restarts them and lists them as deferred instead. Packages are still upgraded; only the restart is left to you. Nothing is installed where needrestart is not (no `/etc/needrestart`), and the scripts never restart a service to apply it. The managed fleet gets the same file from jmdt-ops.
+
+Run it on its own (for example on a node installed before this release):
+
+```bash
+sudo ./Scripts/setup_needrestart.sh          # install or update; restarts nothing
+./Scripts/setup_needrestart.sh --check       # read-only: 0 present, 10 absent, 11 differs, 3 skipped (no needrestart, or opted out)
+```
+
+**Restarting after upgrades, in a controlled way.** See what is pending, then restart jmdn yourself, one node at a time, and wait for each node to be back in sync before the next:
+
+```bash
+sudo needrestart -r l                 # list mode: shows pending restarts, including the deferred ones; restarts nothing
+sudo systemctl restart jmdn
+sudo journalctl -u jmdn -f            # wait for block sync before moving to the next node
+```
+
+Restart PostgreSQL or Redis only with jmdn stopped (`sudo systemctl stop jmdn`, restart the database, `sudo systemctl start jmdn`). A pending kernel upgrade still needs a reboot, which you also schedule yourself.
+
+**Removing it (opting out).** Delete the file, and run the scripts with `JMDN_NEEDRESTART_OVERRIDE=0` (also `false`, `no`, `off`) so they do not put it back. `sudo` drops variables from your shell, so set it on the `sudo` line, on every deploy:
+
+```bash
+sudo rm /etc/needrestart/conf.d/50-jmdn-no-autorestart.conf
+sudo JMDN_NEEDRESTART_OVERRIDE=0 ./Scripts/deploy.sh
+```
+
+With the opt-out set, an existing file is left in place (the scripts never delete it). Edits to the file's comments are kept; edits to its four override lines are reverted at the next install or deploy.
 
 ---
 

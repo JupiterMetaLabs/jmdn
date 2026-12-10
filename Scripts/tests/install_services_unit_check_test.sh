@@ -13,7 +13,9 @@
 #     ...) are fakes that only record the call, and any such call, or a full
 #     install starting, fails the case;
 #   - JMDN_SYSTEMD_RUN_DIR stands in for /run/systemd/system;
-#   - TMPDIR is a temp directory, so a leftover --check temp file is caught.
+#   - TMPDIR is a temp directory, so a leftover --check temp file is caught;
+#   - JMDN_NEEDRESTART_DIR is an empty temp directory: --unit-only must never
+#     install the needrestart override (only a full install runs it).
 # The fakes detect a host command; only running as a normal user prevents one.
 # Run as real root, a regressed script that falls through to the full install
 # would write /opt/jmdn, /etc/jmdn and postgresql.conf before a tripwire fires.
@@ -48,11 +50,12 @@ UNITDIR="${WORK}/systemd-system"
 UNIT="${UNITDIR}/jmdn.service"
 RUNDIR="${WORK}/run-systemd-system"
 TMPD="${WORK}/tmp"
+NRDIR="${WORK}/etc-needrestart"
 SYSTEMCTL_LOG="${WORK}/systemctl.log"
 MKTEMP_LOG="${WORK}/mktemp.log"
 GUARD_LOG="${WORK}/guard.log"
 OUT="${WORK}/out"
-mkdir -p "${BIN}" "${UNITDIR}" "${RUNDIR}" "${TMPD}"
+mkdir -p "${BIN}" "${UNITDIR}" "${RUNDIR}" "${TMPD}" "${NRDIR}"
 
 REAL_ID="$(command -v id)"
 REAL_UNAME="$(command -v uname)"
@@ -116,6 +119,7 @@ run() {
             JMDN_UNIT_FILE="${UNIT}" \
             JMDN_SYSTEMD_RUN_DIR="${RUNDIR}" \
             TMPDIR="${TMPD}" \
+            JMDN_NEEDRESTART_DIR="${NRDIR}" \
             FAKE_UID=1000 \
             ${envs[@]+"${envs[@]}"} \
             bash "${SCRIPT}" "$@"
@@ -130,6 +134,7 @@ begin() { CASE="$1"; CASE_OK=true; echo "== ${CASE}"; }
 end() {
     if [ -s "${GUARD_LOG}" ]; then fail "host commands were called: $(tr '\n' ';' < "${GUARD_LOG}")"; fi
     if grep -qF "Install mode:" "${OUT}"; then fail "a full install started"; fi
+    if [ -n "$(find "${NRDIR}" -mindepth 1 -print)" ]; then fail "the needrestart override step ran: $(find "${NRDIR}" -mindepth 1 -print)"; fi
     if [ "${CASE_OK}" = true ]; then
         PASSES=$((PASSES + 1)); echo "  ok"
     else
