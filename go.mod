@@ -8,7 +8,7 @@ require (
 	github.com/JupiterMetaLabs/JMDN-FastSync v0.1.0-v3base.6
 	github.com/JupiterMetaLabs/ThebeDB v0.2.0
 	github.com/JupiterMetaLabs/avc v0.1.0
-	github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.5
+	github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.6
 	github.com/JupiterMetaLabs/ion v0.5.1
 	github.com/bits-and-blooms/bloom/v3 v3.7.1
 	github.com/dgraph-io/badger/v4 v4.9.6
