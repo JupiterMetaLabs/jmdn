@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -800,6 +801,42 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 		resp, _ := finish(req, result, err)
 		return resp, err
 
+	case "jmdt_getBlockHashes":
+		// params: [from, to] (each a hex quantity, a JSON number or a decimal
+		// string), inclusive, at most DB_OPs.MaxBlockHashRange heights. Result:
+		// [{"number","hash"}] ascending, heights without a block omitted. Reads
+		// only block_number and block_hash (one range scan), never the proof,
+		// transactions or L1 finality that eth_getBlockByNumber reads.
+		if len(req.Params) < 2 {
+			resp, _ := invalidParams(req, "need from and to block heights")
+			return resp, nil
+		}
+		from, perr := parseRangeHeightParam(req.Params[0])
+		if perr != nil {
+			resp, _ := invalidParams(req, "from: "+perr.Error())
+			return resp, nil
+		}
+		to, perr := parseRangeHeightParam(req.Params[1])
+		if perr != nil {
+			resp, _ := invalidParams(req, "to: "+perr.Error())
+			return resp, nil
+		}
+		if from > to {
+			resp, _ := invalidParams(req, fmt.Sprintf("from (%d) is above to (%d)", from, to))
+			return resp, nil
+		}
+		if to-from >= DB_OPs.MaxBlockHashRange {
+			resp, _ := invalidParams(req, fmt.Sprintf("range %d..%d spans more than %d heights", from, to, DB_OPs.MaxBlockHashRange))
+			return resp, nil
+		}
+		entries, err := handler.service.BlockHashes(ctx, from, to)
+		if err != nil {
+			resp, _ := finish(req, nil, err)
+			return resp, err
+		}
+		resp, _ := finish(req, marshalBlockHashes(entries), nil)
+		return resp, nil
+
 	case "eth_maxPriorityFeePerGas":
 		result, err := handler.service.GetMaxPriorityFeePerGas(ctx)
 		resp, _ := finish(req, result, err)
@@ -1421,6 +1458,46 @@ func parseHeightParam(v any) (uint64, error) {
 	default:
 		return 0, errors.New("height must be a hex quantity or a number")
 	}
+}
+
+// parseRangeHeightParam is parseHeightParam that also accepts a decimal
+// string ("31"), for jmdt_getBlockHashes. jmdt_getCertifiedBlock keeps
+// parseHeightParam unchanged.
+func parseRangeHeightParam(v any) (uint64, error) {
+	if x, ok := v.(string); ok && x != "" && !strings.HasPrefix(x, "0x") {
+		for _, c := range x {
+			if c < '0' || c > '9' {
+				return 0, errors.New("height must be a hex quantity, a number or a decimal string")
+			}
+		}
+		// bitSize 63: a decimal height must fit in blocks.block_number (BIGINT),
+		// so it converts to int64 without loss further down.
+		n, err := strconv.ParseUint(x, 10, 63)
+		if err != nil {
+			return 0, errors.New("invalid block height")
+		}
+		return n, nil
+	}
+	return parseHeightParam(v)
+}
+
+// blockHashJSON is one jmdt_getBlockHashes result element.
+type blockHashJSON struct {
+	Number string `json:"number"`
+	Hash   string `json:"hash"`
+}
+
+// marshalBlockHashes renders jmdt_getBlockHashes' result with the same
+// encodings as marshalBlock's "number" and "hash". Never null: no blocks is [].
+func marshalBlockHashes(entries []Types.BlockHashEntry) []blockHashJSON {
+	out := make([]blockHashJSON, len(entries))
+	for i, e := range entries {
+		out[i] = blockHashJSON{
+			Number: "0x" + new(big.Int).SetUint64(e.Number).Text(16),
+			Hash:   "0x" + hex.EncodeToString(e.Hash),
+		}
+	}
+	return out
 }
 
 // blockParamString reads a block parameter: a tag or hex number string, or an

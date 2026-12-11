@@ -81,6 +81,16 @@ func (b *thebeBackend) GetBlockHashes(ctx context.Context, numbers []uint64) (ma
 	return m, nil
 }
 
+// GetBlockHashRange returns (height, stored BlockHash) of every block in
+// [from, to], ascending. Not cached.
+func (b *thebeBackend) GetBlockHashRange(ctx context.Context, from, to uint64) ([]thebegateway.BlockHashRef, error) {
+	refs, err := b.r.GetBlockHashRange(ctx, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("backend.GetBlockHashRange(%d,%d): %w", from, to, err)
+	}
+	return refs, nil
+}
+
 // toBlockRecord converts a config.ZKBlock to thebegateway.BlockRecord.
 // Field-by-field mapping documented inline.
 func toBlockRecord(b *config.ZKBlock) *thebegateway.BlockRecord {

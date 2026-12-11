@@ -7,6 +7,10 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **New RPC method `jmdt_getBlockHashes(from, to)` returns the hashes of up to 64 heights.** It reads only the height and hash of the blocks in the range, in one range scan of the `blocks` primary key (`SELECT block_number, block_hash FROM blocks WHERE block_number BETWEEN $1 AND $2 ORDER BY block_number`). It does not read the ZK proof, the transactions or the L1 finality, and is not cached. Fleet status compared the last 16 heights of each node with a batch of `eth_getBlockByNumber`, which reads all of those for every block. Params are hex quantities, JSON numbers or decimal strings, inclusive; the result is `[{"number","hash"}]` in ascending order, with heights the node has no block for left out (`[]` if none). `hash` is the value `eth_getBlockByNumber` returns. Fewer than two params, a height that does not parse, `from` above `to` or more than 64 heights is `-32602`. Same rate limit and access line as other methods; no other log line on success (a database failure is logged at ERROR, as for other methods). Docs: `docs/rpc-jmdt.md`. Tests: `gETH/Facade/rpc/block_hashes_test.go` (params, limits, order, and the same hash as `eth_getBlockByNumber` through the real service with no proof, transaction or L1 finality read), `DB_OPs/block_hash_range_test.go`, `DB_OPs/thebegateway/blockhashes_pg_test.go` (`pgtest`).
+
 ## [3.0.0-beta.7] - 2026-12-10
 
 A consensus-path fix for validators (one handler per consensus message instead of one per round since start), cleaner shutdowns, and a needrestart override in the node scripts. No consensus rule, protocol, schema, block format or configuration change.

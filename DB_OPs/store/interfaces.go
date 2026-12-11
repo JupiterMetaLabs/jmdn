@@ -46,6 +46,10 @@ type BlockStore interface {
 	// GetBlockHashes returns the stored BlockHash of each listed height that
 	// has a block; heights without one are absent. Reads only those rows.
 	GetBlockHashes(ctx context.Context, numbers []uint64) (map[uint64]string, error)
+	// GetBlockHashRange returns (height, stored BlockHash) of every block in
+	// [from, to], ascending; heights without a block are absent. One range
+	// read of two columns; not cached.
+	GetBlockHashRange(ctx context.Context, from, to uint64) ([]thebegateway.BlockHashRef, error)
 	StoreL1Finality(ctx context.Context, rec *thebegateway.L1FinalityRecord) error
 	PutSyncKV(key string, value []byte) error
 	GetSyncKV(key string) ([]byte, error)
