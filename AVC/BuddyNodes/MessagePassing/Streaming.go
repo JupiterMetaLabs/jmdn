@@ -114,7 +114,7 @@ func NewListenerNode(logger_ctx context.Context, h host.Host, responseHandler AV
 
 	// Set up the stream handler for the listener nodes message protocol
 	h.SetStreamHandler(config.SubmitMessageProtocol, saferun.Stream(string(config.SubmitMessageProtocol), func(stream network.Stream) {
-		logger().Info(spanCtx, "New submit message connection received",
+		logger().Debug(spanCtx, "New submit message connection received",
 			ion.String("remote_peer_id", stream.Conn().RemotePeer().String()),
 			ion.String("protocol", string(config.SubmitMessageProtocol)),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -254,7 +254,7 @@ func NewBuddyNode(logger_ctx context.Context, h host.Host, buddies *AVCStruct.Bu
 	// formats through one handler before relying on either path.
 	// Set up the stream handler for the buddy nodes message protocol
 	h.SetStreamHandler(config.BuddyNodesMessageProtocol, saferun.Stream(string(config.BuddyNodesMessageProtocol), func(stream network.Stream) {
-		logger().Info(spanCtx, "New buddy nodes connection received",
+		logger().Debug(spanCtx, "New buddy nodes connection received",
 			ion.String("remote_peer_id", stream.Conn().RemotePeer().String()),
 			ion.String("protocol", string(config.BuddyNodesMessageProtocol)),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
