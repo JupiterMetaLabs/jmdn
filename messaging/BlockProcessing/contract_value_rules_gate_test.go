@@ -16,10 +16,13 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"gossipnode/config"
 	"gossipnode/config/settings"
+	"gossipnode/execbridge"
 	"gossipnode/messaging/BlockProcessing"
+	"gossipnode/metrics"
 )
 
 func setValueRulesHeight(t *testing.T, h uint64) {
@@ -148,8 +151,12 @@ func TestContractValueRules_FoldFailureRevertsTx(t *testing.T) {
 	b2 := sequencerBlock(t, 2, b1.BlockHash, []config.Transaction{
 		callTx(acctA, fwd, 1, calldata("pay(address)", acctB.Bytes()), all),
 	}, true)
+	insolventBefore := foldReverts(metrics.ContractFoldRevertInsolvent)
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b2, nil); err != nil {
 		t.Fatalf("from the height the block must apply, got %v", err)
+	}
+	if got := foldReverts(metrics.ContractFoldRevertInsolvent) - insolventBefore; got != 1 {
+		t.Fatalf("jmdn_contract_fold_reverts_total{reason=insolvent} rose by %v, want 1", got)
 	}
 	after := view(t, acctA)
 	if after.txNonce != 2 {
@@ -209,3 +216,87 @@ func TestContractValueRules_ArmThenTrigger(t *testing.T) {
 		}
 	})
 }
+
+func foldReverts(reason string) float64 {
+	return testutil.ToFloat64(metrics.ContractFoldRevertsTotal.WithLabelValues(reason))
+}
+
+// mintingExecutor wraps the registered executor and, for one transaction,
+// reports a value recipient 1 wei richer than the EVM left it: an execution
+// that creates value, the accounting defect the fold's conservation check
+// exists for.
+type mintingExecutor struct {
+	execbridge.ContractExecutor
+	tx common.Hash
+	to common.Address
+}
+
+func (m mintingExecutor) ExecuteTx(ctx context.Context, tx *config.Transaction, bctx execbridge.BlockExecContext) (*execbridge.ExecResult, error) {
+	res, err := m.ContractExecutor.ExecuteTx(ctx, tx, bctx)
+	if err == nil && res != nil && res.Success && tx.Hash == m.tx {
+		if v := res.BalanceChanges[m.to]; v != nil {
+			res.BalanceChanges[m.to] = new(big.Int).Add(v, big.NewInt(1))
+		}
+	}
+	return res, err
+}
+
+// A contract tx whose execution creates value. Below the height it fails its
+// block, as before. From the height it is applied as a revert (unchanged
+// rule), and the revert is counted as value_not_conserved, not insolvent.
+func TestContractValueRules_NonConservingFoldReverts(t *testing.T) {
+	setRevertHeight(t, 0)
+	fwd := contractAddr(acctA, 0)
+	dst := freshAddr("non-conserving-fold")
+	pay := callTx(acctA, fwd, 1, calldata("pay(address)", dst.Bytes()), big.NewInt(10))
+
+	run := func(t *testing.T, height uint64) (sender, recipient acctView, err error) {
+		setValueRulesHeight(t, height)
+		cleanup := buildHandle(t, t.TempDir())
+		defer cleanup()
+		seedGenesis(t)
+		b1 := sequencerBlock(t, 1, common.Hash{}, []config.Transaction{deployTx(acctA, 0, mustHex(t, binForward))}, true)
+		if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil); err != nil {
+			t.Fatalf("block 1: %v", err)
+		}
+		inner := execbridge.Get()
+		execbridge.SetExecutor(mintingExecutor{ContractExecutor: inner, tx: pay.Hash, to: dst})
+		defer execbridge.SetExecutor(inner)
+		b2 := sequencerBlock(t, 2, b1.BlockHash, []config.Transaction{pay}, true)
+		err = BlockProcessing.ProcessBlockTransactions(context.Background(), b2, nil)
+		return view(t, acctA), view(t, dst), err
+	}
+
+	t.Run("below the height the block fails", func(t *testing.T) {
+		before := foldReverts(metrics.ContractFoldRevertValueNotConserved)
+		_, _, err := run(t, 0)
+		if err == nil || !errors.Is(err, config.ErrValueNotConserved) {
+			t.Fatalf("below the height the block must fail on the fold, got %v", err)
+		}
+		if got := foldReverts(metrics.ContractFoldRevertValueNotConserved) - before; got != 0 {
+			t.Fatalf("below the height nothing reverts, counter rose by %v", got)
+		}
+	})
+
+	t.Run("from the height the tx reverts", func(t *testing.T) {
+		nc := foldReverts(metrics.ContractFoldRevertValueNotConserved)
+		ins := foldReverts(metrics.ContractFoldRevertInsolvent)
+		sender, recipient, err := run(t, 1)
+		if err != nil {
+			t.Fatalf("from the height the block must apply, got %v", err)
+		}
+		if sender.txNonce != 2 {
+			t.Fatalf("sender nonce %d, want 2 (the reverted tx still bumps it)", sender.txNonce)
+		}
+		if recipient.exists && recipient.balance != "0" {
+			t.Fatalf("recipient balance %s: a reverted tx moves no value", recipient.balance)
+		}
+		if got := foldReverts(metrics.ContractFoldRevertValueNotConserved) - nc; got != 1 {
+			t.Fatalf("counter{reason=value_not_conserved} rose by %v, want 1", got)
+		}
+		if got := foldReverts(metrics.ContractFoldRevertInsolvent) - ins; got != 0 {
+			t.Fatalf("counter{reason=insolvent} rose by %v, want 0", got)
+		}
+	})
+}
+

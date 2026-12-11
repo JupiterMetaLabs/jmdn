@@ -21,6 +21,7 @@ import (
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/execbridge"
+	"gossipnode/metrics"
 )
 
 // contractBlockGasLimit is the block gas limit exposed to the EVM (GASLIMIT
@@ -58,8 +59,67 @@ func unstampedAccountRevertActive(blockNumber uint64) bool {
 }
 
 // ErrContractValueSettlement marks a contract tx applied as REVERTED because its
-// native value could not be settled (contractValueRulesActive).
+// native value could not be settled (contractValueRulesActive). The revert's
+// error wraps both this and the fold error, whose class (config.ErrValueNotConserved,
+// config.ErrFoldInsolvent, config.ErrFoldInvalidInput) errors.Is matches.
 var ErrContractValueSettlement = errors.New("contract value settlement failed")
+
+// settlementRevertReason maps a fold error to its
+// metrics.ContractFoldRevertsTotal reason label (a fixed set).
+func settlementRevertReason(ferr error) string {
+	switch {
+	case errors.Is(ferr, config.ErrValueNotConserved):
+		return metrics.ContractFoldRevertValueNotConserved
+	case errors.Is(ferr, config.ErrFoldInsolvent):
+		return metrics.ContractFoldRevertInsolvent
+	default:
+		return metrics.ContractFoldRevertOther
+	}
+}
+
+// noteSettlementRevert logs a successful contract execution that block apply
+// turns into a status-0 revert because its native value could not be settled
+// (contractValueRulesActive). It returns the revert's
+// metrics.ContractFoldRevertsTotal reason, which the caller counts once the
+// reverted tx is committed, and the error the revert carries:
+// ErrContractValueSettlement wrapping the fold error, so both match errors.Is.
+// It does not decide anything; the revert happens whatever it logs.
+//
+// A value-not-conserved fold is logged at ERROR with the delta and the burn:
+// the execution created value or removed more than it recorded, which is an
+// accounting defect in the executor or the contract state DB, not something
+// the sender did. Every other class is logged at WARN.
+func noteSettlementRevert(ctx context.Context, txHash common.Hash, blockNumber uint64, valueAccounts int, ferr error) (string, error) {
+	reason := settlementRevertReason(ferr)
+	fields := []ion.Field{
+		ion.String("tx_hash", txHash.Hex()),
+		ion.Uint64("block_number", blockNumber),
+		ion.String("reason", reason),
+		ion.Int("value_accounts", valueAccounts),
+		ion.String("function", "BlockProcessing.applyContractTx"),
+	}
+	var fe *config.FoldError
+	hasDetail := errors.As(ferr, &fe)
+	switch reason {
+	case metrics.ContractFoldRevertValueNotConserved:
+		if hasDetail {
+			fields = append(fields,
+				ion.String("delta_sum", fe.DeltaSum.String()),
+				ion.String("recorded_burn", fe.Burned.String()))
+		}
+		logger().Error(ctx, "Contract tx native value NOT CONSERVED — applying as REVERTED; the executor or contract state DB mis-accounted value, investigate", ferr, fields...)
+	case metrics.ContractFoldRevertInsolvent:
+		if hasDetail {
+			fields = append(fields,
+				ion.String("account", fe.Account.Hex()),
+				ion.String("balance", fe.Balance.String()))
+		}
+		logger().Warn(ctx, "Contract tx value settlement failed — applying as REVERTED", append(fields, ion.String("error", ferr.Error()))...)
+	default:
+		logger().Warn(ctx, "Contract tx value settlement failed — applying as REVERTED", append(fields, ion.String("error", ferr.Error()))...)
+	}
+	return reason, fmt.Errorf("%w: %w", ErrContractValueSettlement, ferr)
+}
 
 // contractValueRulesActive reports whether a contract tx at blockNumber settles
 // its native value under the newer rules (consensus.contract_value_rules_height;
@@ -305,24 +365,23 @@ func applyContractTx(
 	//    the tx as a status-0 revert instead of failing the block: gas is
 	//    charged, nothing else moves, and no contract state is committed (the
 	//    commit below runs only for a successful tx). Below the height, both
-	//    fail the whole block, as before.
+	//    fail the whole block, as before. noteSettlementRevert logs and counts
+	//    each such revert by class; it does not change which txs revert.
 	valueRules := contractValueRulesActive(blockNumber)
 	var burned *big.Int
 	if valueRules && res.Success && res.BurnedValue != nil {
 		burned = res.BurnedValue
 	}
 	final, ferr := config.FoldContractExecutionWithBurn(pre, evmAbs, burned, sender, zkvmAddr, coinbaseAddr, gasFee, feeRecipients)
+	settlementRevert := "" // metrics.ContractFoldRevertsTotal reason, counted after the commit
 	if ferr != nil && valueRules && res.Success {
-		logger().Warn(span_ctx, "Contract tx value settlement failed — applying as REVERTED",
-			ion.String("tx_hash", tx.Hash.Hex()),
-			ion.String("error", ferr.Error()),
-			ion.Uint64("block_number", blockNumber),
-			ion.String("function", "BlockProcessing.applyContractTx"))
+		reason, revertErr := noteSettlementRevert(span_ctx, tx.Hash, blockNumber, len(evmAbs), ferr)
+		settlementRevert = reason
 		res = &execbridge.ExecResult{
 			Handled: true,
 			Success: false,
 			GasUsed: res.GasUsed,
-			Err:     fmt.Errorf("%w: %v", ErrContractValueSettlement, ferr),
+			Err:     revertErr,
 		}
 		evmAbs = map[common.Address]*big.Int{}
 		stage, pre, unstamped, lerr = loadContractTouched(newTxStage(accountsClient), base, accountNonces, isDeploy, common.Address{}, ts)
@@ -396,6 +455,12 @@ func applyContractTx(
 		return fail("contract tx %s atomic commit failed: %w", tx.Hash.Hex(), err)
 	}
 	cleanupProcessingMarkers(span_ctx, accountsClient, tx.Hash.String())
+	// Counted only once the reverted tx is committed, so a block that fails
+	// before this point does not count a revert that never landed. A block
+	// rolled back after it and applied again counts it again.
+	if settlementRevert != "" {
+		metrics.ContractFoldRevertsTotal.WithLabelValues(settlementRevert).Inc()
+	}
 
 	// 9. Persist the contract receipt through the gateway 2PC path (→ SQL
 	//    contract_receipts) — the same synchronous path WriteTransaction uses, so it
