@@ -123,10 +123,12 @@ func resetApplyHaltForTest(t *testing.T) *string {
 	return &recorded
 }
 
-// simulateRestart drops the in-memory halt state, as a process restart does.
+// simulateRestart drops the in-memory halt state, as a process restart does
+// (jmdn_block_apply_halted starts at 0 again).
 func simulateRestart() {
 	haltState.Lock()
 	haltState.reason, haltState.recorded, haltState.loaded = "", false, false
+	publishHaltLocked()
 	haltState.Unlock()
 }
 

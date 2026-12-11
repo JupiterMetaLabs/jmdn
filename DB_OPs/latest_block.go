@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"gossipnode/DB_OPs/thebegateway"
+	"gossipnode/metrics"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -49,8 +50,11 @@ func CachedCommittedTip() (tip uint64, known bool) {
 	return v, v != 0
 }
 
-// noteTip raises cachedTip monotonically.
+// noteTip raises cachedTip monotonically, and jmdn_block_height with it: the
+// marker covers the paths that commit blocks without the live apply (FastSync
+// session end, DataSync, tip repair).
 func noteTip(v uint64) {
+	metrics.NoteBlockHeight(v)
 	for {
 		cur := cachedTip.Load()
 		if v <= cur || cachedTip.CompareAndSwap(cur, v) {
@@ -130,6 +134,29 @@ func UpdateLatestBlockMonotonic(blockNumber uint64) (uint64, bool, error) {
 		onAdvance(next)
 	}
 	return next, true, nil
+}
+
+// LatestBlockMarker returns the stored latest_block marker (0 when unset) with
+// one sync-KV read: no SQL, no tip repair, no write, and cachedTip is left
+// alone. For the boot seed of the jmdn_block_height metric; consensus paths use
+// GetLatestDataCompleteBlock.
+func LatestBlockMarker() (uint64, error) {
+	h, err := getHandle(nil)
+	if err != nil {
+		return 0, fmt.Errorf("LatestBlockMarker: %w", err)
+	}
+	raw, err := h.GetSyncKV(LatestBlockMarkerKey)
+	if err != nil {
+		return 0, fmt.Errorf("LatestBlockMarker: %w", err)
+	}
+	if len(raw) == 0 {
+		return 0, nil
+	}
+	v, err := strconv.ParseUint(string(raw), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("LatestBlockMarker: parse marker %q: %w", string(raw), err)
+	}
+	return v, nil
 }
 
 // GetLatestDataCompleteBlock returns the DATA-COMPLETE tip: the latest_block

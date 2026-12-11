@@ -32,6 +32,7 @@ The halt is recorded in the node's store (sync KV key `block_apply_halt`) and in
   ```
 
   It returns `{"halted": true, "reason": "...", "recorded": true}`. `recorded: false` means the halt is not yet in the node's store (the store was failing when it happened); the node retries on every block, and until it succeeds a restart would lift the halt. Do not restart a halted node in that state.
+- **Metric**, on the metrics port when it is enabled (no token, nothing written): `jmdn_block_apply_halted` is `1` while halted, `0` otherwise ([metrics.md](metrics.md)).
 
 The reason gives the block number, the block hash and the error that failed it.
 

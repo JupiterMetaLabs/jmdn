@@ -41,6 +41,7 @@ import (
 
 	"gossipnode/DB_OPs"
 	"gossipnode/config"
+	"gossipnode/metrics"
 )
 
 // snapshotAccount reads addr's stored state as a rollback snapshot. A missing
@@ -175,6 +176,17 @@ var haltState struct {
 	recorded bool   // reason is in the record, so a restart keeps it
 }
 
+// publishHaltLocked sets jmdn_block_apply_halted from haltState. Called with
+// haltState held, after every change to haltState.reason, so the gauge follows
+// the halt's transitions in order and a scrape never touches the halt record.
+func publishHaltLocked() {
+	if haltState.reason != "" {
+		metrics.BlockApplyHaltedGauge.Set(1)
+	} else {
+		metrics.BlockApplyHaltedGauge.Set(0)
+	}
+}
+
 // The halt is recorded in the node's store so a restart does not lift it.
 // Seams for tests.
 var (
@@ -192,6 +204,7 @@ func haltApply(ctx context.Context, reason string) {
 		return
 	}
 	haltState.reason, haltState.recorded = reason, false
+	publishHaltLocked()
 	logger().Error(ctx, "BLOCK APPLY HALTED — this node holds a partially applied block and must be resynced",
 		ErrApplyHalted, ion.String("reason", reason),
 		ion.String("function", "BlockProcessing.haltApply"))
@@ -249,6 +262,7 @@ func ApplyHaltStatus() (reason string, recorded bool, err error) {
 		haltState.loaded = true
 		if r != "" && haltState.reason == "" {
 			haltState.reason, haltState.recorded = r, true
+			publishHaltLocked()
 			logger().Error(context.Background(), "BLOCK APPLY HALTED — loaded the halt recorded before this start; this node must be resynced",
 				ErrApplyHalted, ion.String("reason", r),
 				ion.String("function", "BlockProcessing.ApplyHaltStatus"))
@@ -289,6 +303,7 @@ func ClearApplyHalt() (string, error) {
 		return "", err
 	}
 	haltState.reason, haltState.recorded, haltState.loaded = "", false, false
+	publishHaltLocked()
 	return prev, nil
 }
 

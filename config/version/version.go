@@ -61,6 +61,10 @@ func ClientVersion() string {
 		ClientName, tag, runtime.GOOS, runtime.GOARCH, runtime.Version())
 }
 
+// Tag returns the version identifier ClientVersion uses: the git tag, else
+// "dev-<commit>", else "unknown".
+func Tag() string { return versionTag() }
+
 // versionTag returns the best available version identifier.
 // Prefers gitTag (set by `git describe` via ldflags), falls back to
 // "dev-<commit>" for untagged builds, and "unknown" as last resort.
