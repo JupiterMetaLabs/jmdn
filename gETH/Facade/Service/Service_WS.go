@@ -209,13 +209,17 @@ func pollForNewBlocks(ctx context.Context) {
 func getBlockForSubscription(ctx context.Context, blockNumber uint64) (*Types.Block, error) {
 	// Get the block without its ZK proof: newHeads sends the eth_getBlockByNumber
 	// view (marshalBlock), which does not use it.
-	zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(blockNumber)
+	zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(ctx, blockNumber)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get ZK block %d: %w", blockNumber, err)
 	}
 
-	// Convert to Types.Block format
-	block := Utils.ConvertZKBlockToBlock(zkBlock)
+	// Convert to Types.Block format. A persisted-receipt read error is an
+	// error, as a block read error is (DB_OPs.ReceiptsOfStoredBlock).
+	block, err := Utils.ConvertZKBlockToBlock(zkBlock)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert block %d: %w", blockNumber, err)
+	}
 
 	return block, nil
 }

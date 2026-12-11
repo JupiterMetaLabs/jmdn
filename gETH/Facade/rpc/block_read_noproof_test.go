@@ -25,6 +25,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"gossipnode/DB_OPs"
 	"gossipnode/config"
@@ -40,7 +41,11 @@ const legacyEmptyReceiptsRoot = "0x000000000000000000000000000000000000000000000
 
 func blockJSON(t *testing.T, zk *config.ZKBlock, full bool) []byte {
 	t.Helper()
-	out, err := json.Marshal(marshalBlock(Utils.ConvertZKBlockToBlock(zk), full, testChainID))
+	b, err := Utils.ConvertZKBlockToBlock(zk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(marshalBlock(b, full, testChainID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,11 +332,11 @@ func TestRPCBlockRead_NeverReadsProof(t *testing.T) {
 	f := newFixtureStore()
 	useStore(t, f)
 	for n := uint64(100); n <= 107; n++ {
-		a, err := DB_OPs.GetZKBlockByNumberForRPC(n)
+		a, err := DB_OPs.GetZKBlockByNumberForRPC(context.Background(), n)
 		if err != nil {
 			t.Fatalf("block %d: %v", n, err)
 		}
-		b, err := DB_OPs.GetZKBlockByHashForRPC(f.blocks[n].block.BlockHash)
+		b, err := DB_OPs.GetZKBlockByHashForRPC(context.Background(), f.blocks[n].block.BlockHash)
 		if err != nil {
 			t.Fatalf("block %d by hash: %v", n, err)
 		}
@@ -351,7 +356,9 @@ func TestRPCBlockRead_NeverReadsProof(t *testing.T) {
 
 // eth_getBlockByNumber("latest", _, wantL1Commit=true) with a cold cache scans
 // back from the tip (107 has txs and no L1, 106 neither, 105 has L1); it
-// answers as the full read does and reads no proof.
+// answers as the full read does and reads no proof. Each scanned block costs
+// one L1 finality read; only the hit (105) is read as a block, so its
+// transactions are the only ones read (105 has none, so 107's would show).
 func TestLatestL1CommitBlock_ColdScanReadsNoProof(t *testing.T) {
 	f := newFixtureStore()
 	useStore(t, f)
@@ -360,6 +367,8 @@ func TestLatestL1CommitBlock_ColdScanReadsNoProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.proofReads.Store(0)
+	f.txReads.Store(0)
+	f.l1Reads.Store(0)
 	b, err := (&Service.ServiceImpl{}).LatestL1CommitBlock(context.Background())
 	if err != nil || b == nil {
 		t.Fatalf("LatestL1CommitBlock: %v, %v", b, err)
@@ -374,6 +383,87 @@ func TestLatestL1CommitBlock_ColdScanReadsNoProof(t *testing.T) {
 	if r := f.proofReads.Load(); r != 0 {
 		t.Fatalf("%d proof reads", r)
 	}
+	if r := f.txReads.Load(); r != 1 {
+		t.Fatalf("%d GetTransactionsByBlock calls, want 1 (the hit only)", r)
+	}
+	// 107, 106, 105 tested by the scan, plus the hit's own block read.
+	if r := f.l1Reads.Load(); r != 4 {
+		t.Fatalf("%d L1 finality reads, want 4", r)
+	}
+}
+
+// The cold scan is bounded by the request: a cancelled or expired context
+// stops it with the context's error instead of reading on through up to
+// 10 000 blocks.
+func TestLatestL1CommitBlock_ColdScanStopsWithContext(t *testing.T) {
+	// 5000 blocks above the only committed one: the scan would reach it.
+	newDeepStore := func() *fakeBlockStore {
+		f := newFakeBlockStore(5000)
+		f.blocks[1] = &blockFixture{block: fixtureBlock(1), l1: fixtureL1(1)}
+		return f
+	}
+
+	t.Run("already cancelled", func(t *testing.T) {
+		f := newDeepStore()
+		useStore(t, f)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		b, err := (&Service.ServiceImpl{}).LatestL1CommitBlock(ctx)
+		if !errors.Is(err, context.Canceled) || b != nil {
+			t.Fatalf("got %v, %v; want context.Canceled", b, err)
+		}
+		if r := f.l1Reads.Load() + f.txReads.Load(); r != 0 {
+			t.Fatalf("%d reads after cancellation", r)
+		}
+	})
+
+	t.Run("already expired", func(t *testing.T) {
+		f := newDeepStore()
+		useStore(t, f)
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		b, err := (&Service.ServiceImpl{}).LatestL1CommitBlock(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) || b != nil {
+			t.Fatalf("got %v, %v; want context.DeadlineExceeded", b, err)
+		}
+		if r := f.l1Reads.Load() + f.txReads.Load(); r != 0 {
+			t.Fatalf("%d reads after the deadline", r)
+		}
+	})
+
+	t.Run("cancelled mid-scan", func(t *testing.T) {
+		f := newDeepStore()
+		useStore(t, f)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.onL1Read = func(uint64) {
+			if f.l1Reads.Load() == 3 {
+				cancel()
+			}
+		}
+		b, err := (&Service.ServiceImpl{}).LatestL1CommitBlock(ctx)
+		if !errors.Is(err, context.Canceled) || b != nil {
+			t.Fatalf("got %v, %v; want context.Canceled", b, err)
+		}
+		if r := f.l1Reads.Load(); r != 3 {
+			t.Fatalf("%d L1 finality reads, want the scan to stop after the 3rd", r)
+		}
+		if r := f.txReads.Load(); r != 0 {
+			t.Fatalf("%d transaction reads, want 0 (no hit)", r)
+		}
+	})
+
+	t.Run("control: uncancelled scan reaches the hit", func(t *testing.T) {
+		f := newDeepStore()
+		useStore(t, f)
+		b, err := (&Service.ServiceImpl{}).LatestL1CommitBlock(context.Background())
+		if err != nil || b == nil || b.Header.Number != 1 {
+			t.Fatalf("got %+v, %v; want block 1", b, err)
+		}
+		if r := f.txReads.Load(); r != 1 {
+			t.Fatalf("%d transaction reads, want 1", r)
+		}
+	})
 }
 
 // Error semantics are the full read's, except that a proof read error no

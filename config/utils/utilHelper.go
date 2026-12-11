@@ -36,7 +36,9 @@ import (
 // returns for it (type, status, cumulativeGasUsed, logsBloom, and each log's
 // address, topics and data), so a client can recompute the root from those
 // responses with go-ethereum, ethers, viem or similar and compare it with the
-// block's receiptsRoot.
+// block's receiptsRoot. The logs bloom is JMDN's own (GenerateLogsBloom), not
+// go-ethereum's types.CreateBloom, so recompute the root with the logsBloom
+// each receipt response carries, not a bloom derived from its logs.
 //
 // The receipts root is a read-time RPC value only: it is not part of the
 // block hash, the consensus hash or the state fingerprint, and no stored or

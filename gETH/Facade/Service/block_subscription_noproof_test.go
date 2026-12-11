@@ -67,7 +67,10 @@ func TestGetBlockForSubscription_ReadsNoProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Utils.ConvertZKBlockToBlock(full)
+	want, err := Utils.ConvertZKBlockToBlock(full)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	s.proofReads.Store(0)
 	got, err := getBlockForSubscription(context.Background(), 7)

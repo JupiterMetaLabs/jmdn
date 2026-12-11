@@ -44,18 +44,25 @@ type blockFixture struct {
 
 type fakeBlockStore struct {
 	store.ThebeHandle
-	blocks   map[uint64]*blockFixture
-	tip      uint64
-	proofErr map[uint64]error // a real (not not-found) proof read error
-	txErr    map[uint64]error
-	l1Err    map[uint64]error
+	blocks     map[uint64]*blockFixture
+	tip        uint64
+	proofErr   map[uint64]error // a real (not not-found) proof read error
+	txErr      map[uint64]error
+	l1Err      map[uint64]error
+	receiptErr map[string]error // a real GetContractReceipt read error, by tx hash
+
+	// onL1Read, if set, runs at the start of every GetL1FinalityForBlock.
+	onL1Read func(n uint64)
 
 	proofReads atomic.Int64
+	txReads    atomic.Int64
+	l1Reads    atomic.Int64
 }
 
 func newFakeBlockStore(tip uint64) *fakeBlockStore {
 	return &fakeBlockStore{blocks: map[uint64]*blockFixture{}, tip: tip,
-		proofErr: map[uint64]error{}, txErr: map[uint64]error{}, l1Err: map[uint64]error{}}
+		proofErr: map[uint64]error{}, txErr: map[uint64]error{}, l1Err: map[uint64]error{},
+		receiptErr: map[string]error{}}
 }
 
 func (f *fakeBlockStore) GetBlock(_ context.Context, n uint64) (*thebegateway.BlockRecord, error) {
@@ -95,6 +102,7 @@ func (f *fakeBlockStore) GetZKProof(_ context.Context, n uint64) (*thebegateway.
 }
 
 func (f *fakeBlockStore) GetTransactionsByBlock(_ context.Context, n uint64) ([]*thebegateway.TransactionRecord, error) {
+	f.txReads.Add(1)
 	if err := f.txErr[n]; err != nil {
 		return nil, err
 	}
@@ -123,6 +131,10 @@ func (f *fakeBlockStore) GetTransaction(_ context.Context, hash string) (*thebeg
 }
 
 func (f *fakeBlockStore) GetL1FinalityForBlock(_ context.Context, n uint64) (*thebegateway.L1FinalityRecord, error) {
+	f.l1Reads.Add(1)
+	if f.onL1Read != nil {
+		f.onL1Read(n)
+	}
 	if err := f.l1Err[n]; err != nil {
 		return nil, err
 	}
@@ -137,6 +149,9 @@ func (f *fakeBlockStore) GetL1FinalityForBlock(_ context.Context, n uint64) (*th
 // GetContractReceipt returns a deep copy: the receipt builder stamps block
 // context into the logs it is handed.
 func (f *fakeBlockStore) GetContractReceipt(_ context.Context, txHash string) (*store.ContractReceipt, error) {
+	if err := f.receiptErr[txHash]; err != nil {
+		return nil, err
+	}
 	for _, fx := range f.blocks {
 		if r, ok := fx.receipts[txHash]; ok {
 			cp := *r

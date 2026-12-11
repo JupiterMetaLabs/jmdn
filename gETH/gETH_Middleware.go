@@ -34,7 +34,7 @@ type ServiceInterface interface {
 func _GetBlockByNumber(ctx context.Context, req *proto.GetBlockByNumberReq) (*proto.Block, error) {
 	// Read the block without its ZK proof: ConvertZKBlockToETHBlock uses no
 	// proof (or L1) field.
-	zkblock, err := DB_OPs.GetZKBlockByNumberForRPC(req.Number)
+	zkblock, err := DB_OPs.GetZKBlockByNumberForRPC(ctx, req.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func _GetBlockByHash(ctx context.Context, req *proto.GetBlockByHashReq) (*proto.
 
 	// Read the block without its ZK proof: ConvertZKBlockToETHBlock uses no
 	// proof field.
-	zkblock, err := DB_OPs.GetZKBlockByHashForRPC(reqHash)
+	zkblock, err := DB_OPs.GetZKBlockByHashForRPC(ctx, reqHash)
 	if err != nil {
 		return nil, err
 	}

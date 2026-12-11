@@ -18,6 +18,7 @@ package DB_OPs
 // proportional to the block rather than to the index asked for.
 
 import (
+	"errors"
 	"math/big"
 	"testing"
 
@@ -42,15 +43,25 @@ func transferTx(n int64) config.Transaction {
 }
 
 // countingLookup answers from a fixture and records what was asked for.
-func countingLookup(real map[string]uint64, asked *[]string) func(string) *store.ContractReceipt {
-	return func(h string) *store.ContractReceipt {
+func countingLookup(real map[string]uint64, asked *[]string) func(string) (*store.ContractReceipt, error) {
+	return func(h string) (*store.ContractReceipt, error) {
 		*asked = append(*asked, h)
 		g, ok := real[h]
 		if !ok {
-			return nil
+			return nil, nil
 		}
-		return &store.ContractReceipt{Found: true, Status: 1, GasUsed: g}
+		return &store.ContractReceipt{Found: true, Status: 1, GasUsed: g}, nil
 	}
+}
+
+// mustResolveReceipts is resolveReceipts for lookups that cannot fail.
+func mustResolveReceipts(t *testing.T, blk *config.ZKBlock, upTo uint64, lookup func(string) (*store.ContractReceipt, error)) []*store.ContractReceipt {
+	t.Helper()
+	crs, err := resolveReceipts(blk, upTo, lookup)
+	if err != nil {
+		t.Fatalf("resolveReceipts: %v", err)
+	}
+	return crs
 }
 
 // An earlier contract call's REAL gas must be in the total, not its floor.
@@ -66,7 +77,7 @@ func TestResolveReceipts_UsesRealGasForContractCalls(t *testing.T) {
 	}
 	var asked []string
 
-	crs := resolveReceipts(blk, 2, countingLookup(real, &asked))
+	crs := mustResolveReceipts(t, blk, 2, countingLookup(real, &asked))
 	used := gasUsedFrom(blk, crs)
 
 	if used[0] != 500_000 || used[2] != 300_000 {
@@ -88,7 +99,7 @@ func TestResolveReceipts_NoCalldataTransferToContractIsLookedUp(t *testing.T) {
 	real := map[string]uint64{blk.Transactions[0].Hash.Hex(): 40_000}
 	var asked []string
 
-	crs := resolveReceipts(blk, 1, countingLookup(real, &asked))
+	crs := mustResolveReceipts(t, blk, 1, countingLookup(real, &asked))
 	used := gasUsedFrom(blk, crs)
 
 	if len(asked) != 2 {
@@ -117,7 +128,7 @@ func TestResolveReceipts_StopsAtTheRequestedIndex(t *testing.T) {
 	blk := &config.ZKBlock{Transactions: txs}
 
 	var asked []string
-	crs := resolveReceipts(blk, 0, countingLookup(map[string]uint64{}, &asked))
+	crs := mustResolveReceipts(t, blk, 0, countingLookup(map[string]uint64{}, &asked))
 
 	if len(asked) != 1 {
 		t.Fatalf("a receipt for index 0 of a 10-tx block must cost 1 lookup, got %d", len(asked))
@@ -132,13 +143,13 @@ func TestResolveReceipts_StopsAtTheRequestedIndex(t *testing.T) {
 func TestResolveReceipts_BoundsAreSafe(t *testing.T) {
 	blk := &config.ZKBlock{Transactions: []config.Transaction{transferTx(1)}}
 	var asked []string
-	if got := len(resolveReceipts(blk, 99, countingLookup(nil, &asked))); got != 1 {
+	if got := len(mustResolveReceipts(t, blk, 99, countingLookup(nil, &asked))); got != 1 {
 		t.Fatalf("out-of-range upTo must clamp to the block, got %d entries", got)
 	}
-	if got := resolveReceipts(&config.ZKBlock{}, 0, countingLookup(nil, &asked)); got != nil {
+	if got := mustResolveReceipts(t, &config.ZKBlock{}, 0, countingLookup(nil, &asked)); got != nil {
 		t.Fatalf("an empty block resolves to nothing, got %v", got)
 	}
-	if got := len(resolveReceipts(blk, 0, nil)); got != 1 {
+	if got := len(mustResolveReceipts(t, blk, 0, nil)); got != 1 {
 		t.Fatalf("a nil lookup still yields one nil entry, got %d", got)
 	}
 	if got := receiptAt(nil, 3); got != nil {
@@ -159,8 +170,8 @@ func TestCumulativeGas_EstimateOnlyUnderstatesAndInverts(t *testing.T) {
 	}
 	var asked []string
 
-	estimateOnly := cumulativeGasUpTo(gasUsedFrom(blk, resolveReceipts(blk, 1, nil)), 1)
-	withRealGas := cumulativeGasUpTo(gasUsedFrom(blk, resolveReceipts(blk, 1, countingLookup(real, &asked))), 1)
+	estimateOnly := cumulativeGasUpTo(gasUsedFrom(blk, mustResolveReceipts(t, blk, 1, nil)), 1)
+	withRealGas := cumulativeGasUpTo(gasUsedFrom(blk, mustResolveReceipts(t, blk, 1, countingLookup(real, &asked))), 1)
 
 	if estimateOnly >= withRealGas {
 		t.Fatalf("estimate-only total %d should understate the real %d", estimateOnly, withRealGas)
@@ -172,5 +183,28 @@ func TestCumulativeGas_EstimateOnlyUnderstatesAndInverts(t *testing.T) {
 	}
 	if withRealGas < ownGasUsed {
 		t.Fatalf("cumulative %d must never be below this tx's own gas", withRealGas)
+	}
+}
+
+// PP-c5e394. A persisted-receipt read error is not a missing receipt: it is
+// returned, nothing is resolved, and no later transaction is looked up.
+// Substituting the reconstruction would change that receipt's status, gas and
+// logs, and the block's receiptsRoot and logsBloom, for that one response.
+func TestResolveReceipts_ReadErrorIsReturnedNotReconstructed(t *testing.T) {
+	blk := &config.ZKBlock{Transactions: []config.Transaction{contractTx(1, []byte{1}), contractTx(2, []byte{2}), contractTx(3, []byte{3})}}
+	readErr := errors.New("read contract_receipts: connection reset by peer")
+	var asked []string
+	crs, err := resolveReceipts(blk, 2, func(h string) (*store.ContractReceipt, error) {
+		asked = append(asked, h)
+		if h == blk.Transactions[1].Hash.Hex() {
+			return nil, readErr
+		}
+		return nil, nil
+	})
+	if !errors.Is(err, readErr) || crs != nil {
+		t.Fatalf("got %v, %v; want nil and the read error", crs, err)
+	}
+	if len(asked) != 2 {
+		t.Fatalf("lookups after the error: asked %d, want 2", len(asked))
 	}
 }

@@ -57,7 +57,10 @@ func blockWithTxs(n int, proof []byte) *config.ZKBlock {
 func TestReceiptsFromOneBlockRead_IndexAndCumulativeGas(t *testing.T) {
 	blk := blockWithTxs(3, []byte("proof"))
 
-	crs := resolveReceipts(blk, uint64(len(blk.Transactions)-1), nil)
+	crs, err := resolveReceipts(blk, uint64(len(blk.Transactions)-1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	used := gasUsedFrom(blk, crs)
 	var running uint64
 	for i := range blk.Transactions {
@@ -85,8 +88,14 @@ func TestReceiptsFromOneBlockRead_IndexAndCumulativeGas(t *testing.T) {
 // RPC block reads (GetZKBlockByNumberForRPC / GetZKBlockByHashForRPC) rely on
 // this to skip the proof read.
 func TestReceiptsFromOneBlockRead_IndependentOfProof(t *testing.T) {
-	with := ReceiptsOfStoredBlock(nil, blockWithTxs(4, []byte("a-stark-proof-stands-in-for-megabytes")))
-	without := ReceiptsOfStoredBlock(nil, blockWithTxs(4, nil))
+	with, err := ReceiptsOfStoredBlock(nil, blockWithTxs(4, []byte("a-stark-proof-stands-in-for-megabytes")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := ReceiptsOfStoredBlock(nil, blockWithTxs(4, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !reflect.DeepEqual(with, without) {
 		t.Fatal("receipts depend on the block's proof")
 	}
@@ -106,7 +115,10 @@ func TestReceiptsOfStoredBlock(t *testing.T) {
 	proof := []byte("a-stark-proof-stands-in-for-megabytes")
 	blk := blockWithTxs(3, proof)
 
-	got := ReceiptsOfStoredBlock(nil, blk)
+	got, err := ReceiptsOfStoredBlock(nil, blk)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 3 {
 		t.Fatalf("want one receipt per transaction, got %d", len(got))
 	}
@@ -132,15 +144,15 @@ func TestReceiptsOfStoredBlock(t *testing.T) {
 // An empty block yields no receipts — asserted through the function, not
 // through a slice the test built.
 func TestReceiptsOfStoredBlock_EmptyBlock(t *testing.T) {
-	if got := ReceiptsOfStoredBlock(nil, blockWithTxs(0, nil)); len(got) != 0 {
-		t.Fatalf("want no receipts for an empty block, got %d", len(got))
+	if got, err := ReceiptsOfStoredBlock(nil, blockWithTxs(0, nil)); err != nil || len(got) != 0 {
+		t.Fatalf("want no receipts and no error for an empty block, got %d, %v", len(got), err)
 	}
 }
 
 // A nil block must not panic: GetReceiptsofBlock returns an error before
 // reaching here, but the function is exported and callers can get this wrong.
 func TestReceiptsOfStoredBlock_NilBlock(t *testing.T) {
-	if got := ReceiptsOfStoredBlock(nil, nil); got != nil {
-		t.Fatalf("want nil for a nil block, got %d receipts", len(got))
+	if got, err := ReceiptsOfStoredBlock(nil, nil); got != nil || err != nil {
+		t.Fatalf("want nil for a nil block, got %d receipts, %v", len(got), err)
 	}
 }

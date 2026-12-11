@@ -165,7 +165,18 @@ func StoreL1CommitRange(l1TxHash string, l1BlockNumber, fromBlock, toBlock uint6
 // GetL1CommitForBlock returns the L1 tx hash and L1 block number for an L2
 // block, or ("", 0, nil) when the block is not yet committed to L1.
 func GetL1CommitForBlock(blockNumber uint64) (string, uint64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return GetL1CommitForBlockContext(context.Background(), blockNumber)
+}
+
+// GetL1CommitForBlockContext is GetL1CommitForBlock bounded by ctx as well as
+// its own 10 s read timeout: one l1_finality read, nothing else. The
+// latest-L1-commit scan (Service.LatestL1CommitBlock) uses it to test each
+// block, so a cancelled or expired request stops the scan.
+func GetL1CommitForBlockContext(ctx context.Context, blockNumber uint64) (string, uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	h, err := getHandle(nil)
 	if err != nil {
@@ -311,10 +322,17 @@ func hydrateBlockL1Finality(ctx context.Context, h store.ThebeHandle, blk *confi
 // GetZKBlockByNumber, a proof read error cannot fail this read, because the
 // proof is not read.
 //
+// ctx bounds the reads (a cancelled or expired request stops them); each call
+// is also capped at 5 s, as GetZKBlockByNumber is. A nil ctx means
+// context.Background().
+//
 // ProofHash, StarkProof and Commitment are EMPTY. Anything that hashes,
 // re-serves, re-verifies or fingerprints a block MUST use GetZKBlockByNumber.
-func GetZKBlockByNumberForRPC(blockNumber uint64) (*config.ZKBlock, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func GetZKBlockByNumberForRPC(ctx context.Context, blockNumber uint64) (*config.ZKBlock, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	h, err := getHandle(nil)
 	if err != nil {
@@ -338,10 +356,16 @@ func GetZKBlockByNumberForRPC(blockNumber uint64) (*config.ZKBlock, error) {
 // hash is an error, and a transaction read error leaves the block without
 // transactions.
 //
+// ctx bounds the reads as for GetZKBlockByNumberForRPC (5 s cap per call; nil
+// means context.Background()).
+//
 // ProofHash, StarkProof and Commitment are EMPTY. Anything that hashes,
 // re-serves, re-verifies or fingerprints a block MUST use GetZKBlockByHash.
-func GetZKBlockByHashForRPC(blockHash string) (*config.ZKBlock, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func GetZKBlockByHashForRPC(ctx context.Context, blockHash string) (*config.ZKBlock, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	h, err := getHandle(nil)
 	if err != nil {
