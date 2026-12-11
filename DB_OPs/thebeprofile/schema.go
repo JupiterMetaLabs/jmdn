@@ -44,6 +44,25 @@ const migrationSQL = `
 -- ================================================================
 
 -- ================================================================
+-- 0) Bound every lock wait of this migration. Keep this the first statement.
+-- The whole startup DDL (GetMigration: this constant + 002 + 003) is sent as
+-- one simple-protocol Query, which Postgres runs as one implicit transaction.
+-- Several statements take ACCESS EXCLUSIVE locks (DROP TRIGGER, DROP INDEX,
+-- ...) that are held until that transaction commits. Without a bound, any
+-- session holding a conflicting lock on one of these tables (an open
+-- transaction that read it, a long query, a backup) made startup wait
+-- silently for as long as it held it. Now the waiting statement fails after
+-- 30 s with SQLSTATE 55P03 (lock_not_available), the implicit transaction
+-- rolls back (no statement of this migration takes effect) and jmdn exits
+-- with the error and a hint (DB_OPs.StartupMigrationHint, main.go).
+-- SET LOCAL ends with that transaction, so the pooled connection does not
+-- keep it. Only lock waits are bounded, not how long an index build takes.
+-- Do not add BEGIN/COMMIT to this batch: it would end the implicit
+-- transaction, and with it this setting and the all-or-nothing rollback.
+-- ================================================================
+SET LOCAL lock_timeout = '30s';
+
+-- ================================================================
 -- 1) accounts (SQL — Create Update Read)
 -- Mutable: balance and nonce change on every tx.
 -- DID address uniqueness enforced — one account per DID.
@@ -85,9 +104,65 @@ CREATE INDEX IF NOT EXISTS idx_accounts_did_address
 -- transaction, so the old index is dropped only once the new one is built. The
 -- first start on an existing database builds it (a one-time, write-blocking
 -- CREATE INDEX: roughly 20-60 s at 4.5M accounts).
+--
+-- Large nodes may pre-build this index and idx_accounts_nonce with CREATE
+-- INDEX CONCURRENTLY (docs/audit/DB-TASK-POOLS.md, Rollout). A CONCURRENTLY
+-- build that fails leaves an INVALID index under the name, which IF NOT EXISTS
+-- then skips, and the old index would be dropped below, leaving every
+-- LOWER(address) query without a usable index. So an invalid copy of either
+-- index is dropped first and rebuilt by its CREATE. The lookups are bound to
+-- the accounts table (whatever schema search_path put it in), and the index is
+-- dropped through its regclass, which is schema-qualified when needed.
+DO $jmdn_idx$
+DECLARE
+    invalid_idx regclass;
+BEGIN
+    FOR invalid_idx IN
+        SELECT i.indexrelid::regclass
+          FROM pg_index i
+          JOIN pg_class c ON c.oid = i.indexrelid
+         WHERE i.indrelid = 'accounts'::regclass
+           AND c.relname IN ('idx_accounts_address_lower_leaf', 'idx_accounts_nonce')
+           AND NOT i.indisvalid
+    LOOP
+        RAISE WARNING 'jmdn migration: dropping invalid index % (left by a failed CREATE INDEX CONCURRENTLY); it is rebuilt now', invalid_idx;
+        EXECUTE format('DROP INDEX %s', invalid_idx);
+    END LOOP;
+END
+$jmdn_idx$;
+
 CREATE INDEX IF NOT EXISTS idx_accounts_address_lower_leaf
     ON accounts(LOWER(address), address) INCLUDE (balance_wei, tx_nonce, tx_count_sent);
-DROP INDEX IF EXISTS idx_accounts_address_lower;
+
+-- Drop the old index only when the new one exists on accounts and is valid.
+-- After the CREATE above it always is, unless some other relation already has
+-- the name (IF NOT EXISTS then skips): keep the old index in that case.
+DO $jmdn_idx$
+DECLARE
+    old_idx regclass;
+BEGIN
+    IF EXISTS (
+        SELECT 1
+          FROM pg_index i
+          JOIN pg_class c ON c.oid = i.indexrelid
+         WHERE i.indrelid = 'accounts'::regclass
+           AND c.relname = 'idx_accounts_address_lower_leaf'
+           AND i.indisvalid
+    ) THEN
+        FOR old_idx IN
+            SELECT i.indexrelid::regclass
+              FROM pg_index i
+              JOIN pg_class c ON c.oid = i.indexrelid
+             WHERE i.indrelid = 'accounts'::regclass
+               AND c.relname = 'idx_accounts_address_lower'
+        LOOP
+            EXECUTE format('DROP INDEX %s', old_idx);
+        END LOOP;
+    ELSE
+        RAISE WARNING 'jmdn migration: idx_accounts_address_lower_leaf is missing or invalid on accounts; keeping idx_accounts_address_lower';
+    END IF;
+END
+$jmdn_idx$;
 
 -- Index-only scans skip the heap only for pages the visibility map marks
 -- all-visible; a page written since the last vacuum is fetched. Account rows

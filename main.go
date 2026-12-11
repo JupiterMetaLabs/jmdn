@@ -1240,6 +1240,14 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FATAL thebedb: db init failed: %v\n", err)
+			// A lock timeout in the startup migration (rolled back, nothing
+			// applied) gets an operator hint; still exit 1 so systemd retries.
+			if hint := DB_OPs.StartupMigrationHint(err); hint != "" {
+				fmt.Fprintf(os.Stderr, "FATAL thebedb: %s\n", hint) //nolint:forbidigo // CLI output: fatal boot error printed before exit, like the other thebedb init failures; the logger may not be up yet.
+				if logger := mainLogger(); logger != nil {
+					logger.Error(context.Background(), "thebedb: startup schema migration timed out waiting for a table lock and was rolled back; "+hint, err)
+				}
+			}
 			os.Exit(1)
 		}
 		fmt.Fprintln(os.Stderr, "thebedb: db init OK")

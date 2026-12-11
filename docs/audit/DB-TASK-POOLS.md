@@ -56,8 +56,33 @@ Not a consensus change; nodes can upgrade one at a time.
   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_accounts_nonce ON accounts(nonce);
   ```
   (Startup then skips them via `IF NOT EXISTS`, and drops the older
-  `idx_accounts_address_lower` if it is still there. If a CONCURRENTLY build fails it
-  leaves an INVALID index that `IF NOT EXISTS` will not rebuild — drop it first.)
+  `idx_accounts_address_lower` if it is still there. Let a CONCURRENTLY build
+  finish before restarting jmdn: while it runs, startup waits on its lock and
+  fails on the lock timeout below.)
+- **A failed CONCURRENTLY build is handled at startup.** It leaves an INVALID
+  index under the name, which `IF NOT EXISTS` would skip. The startup migration
+  now drops an invalid `idx_accounts_address_lower_leaf` or `idx_accounts_nonce`
+  first and rebuilds it (a normal, write-blocking build, as on a first boot),
+  and drops `idx_accounts_address_lower` only once the new index exists and is
+  valid. Nothing to do by hand; Postgres logs `jmdn migration: dropping invalid
+  index ...` as a WARNING when it happens.
+- **Startup lock timeout (30 s).** The startup migration runs as one
+  transaction with `SET LOCAL lock_timeout = '30s'`. If another session holds a
+  lock on a jmdn table (an open or idle-in-transaction session, a long query, a
+  backup, a CONCURRENTLY build still running), the migration fails after 30 s
+  instead of hanging, the whole migration is rolled back (no schema change is
+  applied), and jmdn exits with `FATAL thebedb: db init failed: ... lock timeout`
+  followed by a `FATAL thebedb: the startup schema migration waited ...` hint.
+  systemd restarts it (exit 1), so it keeps retrying until the lock is free.
+  To find the session holding the lock, run in `psql` on the node's database:
+  ```sql
+  SELECT l.relation::regclass, l.mode, a.pid, a.state, a.xact_start, a.query
+    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+   WHERE l.relation IS NOT NULL AND a.datname = current_database() AND a.pid <> pg_backend_pid();
+  ```
+  Let it finish, or end it with `SELECT pg_terminate_backend(pid)` using the
+  `pid` from that query; jmdn then starts on its next restart. Only lock waits
+  are bounded: the index build itself may take longer than 30 s.
 - Default total is 24 connections per node (was 10). Check `max_connections`
   on any Postgres shared by several nodes.
 

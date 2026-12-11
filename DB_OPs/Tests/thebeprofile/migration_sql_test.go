@@ -1,0 +1,164 @@
+package thebeprofile_test
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"gossipnode/DB_OPs/thebeprofile"
+)
+
+// Structure checks on the startup migration that need no database. The
+// Postgres-backed behaviour (invalid index rebuilt, idempotent re-run, lock
+// timeout rolls back) is in DB_OPs/thebegateway/accounts_pg_test.go (pgtest).
+
+// splitTopLevelSQL splits sql into its top-level statements: `--` comments are
+// dropped, and a `;` inside a '...' or "..." literal or a $tag$...$tag$ body
+// (DO blocks, function bodies) does not end a statement. Each statement is
+// returned trimmed and with whitespace runs collapsed to one space.
+func splitTopLevelSQL(t *testing.T, sql string) []string {
+	t.Helper()
+	dollarTag := regexp.MustCompile(`^\$[A-Za-z_][A-Za-z_0-9]*\$|^\$\$`)
+	var stmts []string
+	var cur strings.Builder
+	flush := func() {
+		if s := strings.Join(strings.Fields(cur.String()), " "); s != "" {
+			stmts = append(stmts, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(sql); {
+		rest := sql[i:]
+		switch {
+		case strings.HasPrefix(rest, "--"):
+			nl := strings.IndexByte(rest, '\n')
+			if nl < 0 {
+				i = len(sql)
+			} else {
+				i += nl
+			}
+		case rest[0] == '\'' || rest[0] == '"':
+			end := strings.IndexByte(rest[1:], rest[0])
+			if end < 0 {
+				t.Fatalf("unterminated %c literal at offset %d", rest[0], i)
+			}
+			cur.WriteString(rest[:end+2])
+			i += end + 2
+		case rest[0] == '$' && dollarTag.MatchString(rest):
+			tag := dollarTag.FindString(rest)
+			end := strings.Index(rest[len(tag):], tag)
+			if end < 0 {
+				t.Fatalf("unterminated %s body at offset %d", tag, i)
+			}
+			n := len(tag) + end + len(tag)
+			cur.WriteString(rest[:n])
+			i += n
+		case rest[0] == ';':
+			flush()
+			i++
+		default:
+			cur.WriteByte(rest[0])
+			i++
+		}
+	}
+	flush()
+	return stmts
+}
+
+func migrationStatements(t *testing.T) []string {
+	t.Helper()
+	stmts := splitTopLevelSQL(t, thebeprofile.NewJMDNProfile().GetMigration())
+	if len(stmts) < 10 {
+		t.Fatalf("startup migration split into %d statements; the splitter or the migration is broken", len(stmts))
+	}
+	return stmts
+}
+
+// indexOf returns the position of the first statement for which match is true,
+// or -1.
+func indexOf(stmts []string, match func(string) bool) int {
+	for i, s := range stmts {
+		if match(s) {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestStartupMigration_SplitterHandlesBodies(t *testing.T) {
+	got := splitTopLevelSQL(t, "SET LOCAL a = '1;2'; -- c;\nDO $x$ BEGIN PERFORM 1; END $x$;\nCREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$;")
+	want := []string{"SET LOCAL a = '1;2'", "DO $x$ BEGIN PERFORM 1; END $x$", "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1; $$"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("split = %q, want %q", got, want)
+	}
+}
+
+// The lock timeout must be the first statement, or the statements before it
+// can still wait on a lock without bound.
+func TestStartupMigration_LockTimeoutIsFirstStatement(t *testing.T) {
+	stmts := migrationStatements(t)
+	if stmts[0] != "SET LOCAL lock_timeout = '30s'" {
+		t.Fatalf("first statement = %q, want SET LOCAL lock_timeout = '30s'", stmts[0])
+	}
+	for i, s := range stmts[1:] {
+		if strings.Contains(strings.ToLower(s), "lock_timeout") {
+			t.Errorf("statement %d sets lock_timeout again: %q", i+1, s)
+		}
+	}
+}
+
+// SET LOCAL lasts, and the batch rolls back as a whole, only while the batch
+// is one implicit transaction. Transaction control would end it early; a
+// session-level SET would stay on the pooled connection; CONCURRENTLY cannot
+// run inside a transaction at all.
+func TestStartupMigration_StaysOneTransaction(t *testing.T) {
+	txControl := regexp.MustCompile(`(?i)^(BEGIN|COMMIT|ROLLBACK|ABORT|END|START\s+TRANSACTION|SAVEPOINT|RELEASE|PREPARE\s+TRANSACTION)\b`)
+	sessionSet := regexp.MustCompile(`(?i)^(SET|RESET)\b`)
+	concurrently := regexp.MustCompile(`(?i)^(CREATE\s+(UNIQUE\s+)?INDEX|DROP\s+INDEX|REINDEX)\b.*\bCONCURRENTLY\b`)
+	for i, s := range migrationStatements(t) {
+		if txControl.MatchString(s) {
+			t.Errorf("statement %d is transaction control: %q", i, s)
+		}
+		if sessionSet.MatchString(s) && !strings.HasPrefix(s, "SET LOCAL ") {
+			t.Errorf("statement %d is a session-level SET/RESET: %q", i, s)
+		}
+		if concurrently.MatchString(s) {
+			t.Errorf("statement %d uses CONCURRENTLY, which cannot run in the migration transaction: %q", i, s)
+		}
+	}
+}
+
+// An invalid index left by a failed CREATE INDEX CONCURRENTLY is dropped
+// before the CREATE INDEX IF NOT EXISTS that would otherwise skip it, and the
+// old index is dropped only behind the validity check.
+func TestStartupMigration_InvalidIndexGuardOrder(t *testing.T) {
+	stmts := migrationStatements(t)
+	guard := indexOf(stmts, func(s string) bool {
+		return strings.HasPrefix(s, "DO ") && strings.Contains(s, "NOT i.indisvalid") &&
+			strings.Contains(s, "'idx_accounts_address_lower_leaf'") && strings.Contains(s, "'idx_accounts_nonce'") &&
+			strings.Contains(s, "i.indrelid = 'accounts'::regclass") && strings.Contains(s, "DROP INDEX")
+	})
+	createLeaf := indexOf(stmts, func(s string) bool {
+		return strings.HasPrefix(s, "CREATE INDEX IF NOT EXISTS idx_accounts_address_lower_leaf ")
+	})
+	createNonce := indexOf(stmts, func(s string) bool {
+		return strings.HasPrefix(s, "CREATE INDEX IF NOT EXISTS idx_accounts_nonce ")
+	})
+	dropOld := indexOf(stmts, func(s string) bool {
+		return strings.HasPrefix(s, "DO ") && strings.Contains(s, "c.relname = 'idx_accounts_address_lower'")
+	})
+	if guard < 0 || createLeaf < 0 || createNonce < 0 || dropOld < 0 {
+		t.Fatalf("statement positions: guard=%d createLeaf=%d createNonce=%d dropOld=%d (all must exist)", guard, createLeaf, createNonce, dropOld)
+	}
+	if guard >= createLeaf || guard >= createNonce || createLeaf >= dropOld {
+		t.Fatalf("order must be guard < CREATE leaf/nonce and CREATE leaf < old-index drop; got guard=%d createLeaf=%d createNonce=%d dropOld=%d", guard, createLeaf, createNonce, dropOld)
+	}
+	if s := stmts[dropOld]; !strings.Contains(s, "c.relname = 'idx_accounts_address_lower_leaf' AND i.indisvalid") {
+		t.Fatalf("old-index drop is not behind the new index's validity check: %q", s)
+	}
+	for i, s := range stmts {
+		if strings.HasPrefix(s, "DROP INDEX") && strings.Contains(s, "idx_accounts_address_lower") {
+			t.Errorf("statement %d drops an accounts address index without the validity check: %q", i, s)
+		}
+	}
+}

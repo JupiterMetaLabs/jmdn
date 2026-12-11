@@ -12,6 +12,7 @@ package thebegateway_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -21,8 +22,10 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 
+	"gossipnode/DB_OPs"
 	"gossipnode/DB_OPs/thebegateway"
 	"gossipnode/DB_OPs/thebeprofile"
 )
@@ -381,5 +384,224 @@ func TestAccounts_StartupDDLReplacesOldAddressIndex(t *testing.T) {
 	}
 	if !strings.Contains(opts, "autovacuum_vacuum_scale_factor=0.01") || !strings.Contains(opts, "autovacuum_vacuum_insert_scale_factor=0.01") {
 		t.Fatalf("accounts autovacuum options = %q", opts)
+	}
+}
+
+// accountIndex is one index on accounts as the startup DDL tests compare it.
+type accountIndex struct {
+	OID   int64
+	Def   string
+	Valid bool
+}
+
+// accountIndexes lists the indexes on accounts by name.
+func accountIndexes(t *testing.T, db *sql.DB) map[string]accountIndex {
+	t.Helper()
+	rows, err := db.Query(`SELECT c.relname, c.oid::bigint, pg_get_indexdef(i.indexrelid), i.indisvalid
+		FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+		WHERE i.indrelid = 'accounts'::regclass`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]accountIndex{}
+	for rows.Next() {
+		var name string
+		var ix accountIndex
+		if err := rows.Scan(&name, &ix.OID, &ix.Def, &ix.Valid); err != nil {
+			t.Fatal(err)
+		}
+		out[name] = ix
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func accountsRelOptions(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var opts sql.NullString
+	if err := db.QueryRow(`SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = 'accounts'::regclass`).Scan(&opts); err != nil {
+		t.Fatal(err)
+	}
+	return opts.String
+}
+
+func sameAccountIndexes(a, b map[string]accountIndex) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, ix := range a {
+		if b[name] != ix {
+			return false
+		}
+	}
+	return true
+}
+
+// A CREATE INDEX CONCURRENTLY pre-build that failed leaves an INVALID index
+// under the name. Startup used to skip it (IF NOT EXISTS) and then drop the old
+// index, leaving every LOWER(address) query without a usable index. Now the
+// invalid index is dropped and rebuilt, the old one is dropped only after, and
+// a second run changes nothing.
+func TestAccounts_StartupDDLRebuildsInvalidIndexes(t *testing.T) {
+	db := freshDB(t)
+	seedAccounts(t, db, 500)
+	// A database from before the covering index (old index present) on which
+	// the pre-build of the new index failed. Marking it invalid in pg_index
+	// needs a superuser DSN (the documented user=postgres is one).
+	if _, err := db.Exec(`CREATE INDEX idx_accounts_address_lower ON accounts(LOWER(address), address);
+		UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_accounts_address_lower_leaf'::regclass`); err != nil {
+		t.Fatalf("set up invalid leaf index (needs a superuser DSN): %v", err)
+	}
+	// A real failed CONCURRENTLY build of idx_accounts_nonce: UNIQUE on a
+	// column every seeded row shares fails and leaves the index INVALID.
+	if _, err := db.Exec(`DROP INDEX idx_accounts_nonce`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY idx_accounts_nonce ON accounts(account_type)`); err == nil {
+		t.Fatal("UNIQUE CONCURRENTLY build on a duplicated column succeeded; want it to fail and leave an invalid index")
+	}
+	before := accountIndexes(t, db)
+	for _, name := range []string{"idx_accounts_address_lower_leaf", "idx_accounts_nonce"} {
+		if ix, ok := before[name]; !ok || ix.Valid {
+			t.Fatalf("setup: %s present=%v valid=%v, want present and invalid", name, ok, ix.Valid)
+		}
+	}
+	if ix, ok := before["idx_accounts_address_lower"]; !ok || !ix.Valid {
+		t.Fatalf("setup: old index missing or invalid: %v", before)
+	}
+
+	var first map[string]accountIndex
+	for run := 1; run <= 2; run++ {
+		if _, err := db.Exec(thebeprofile.NewJMDNProfile().GetMigration()); err != nil {
+			t.Fatalf("run %d: startup DDL: %v", run, err)
+		}
+		got := accountIndexes(t, db)
+		if _, ok := got["idx_accounts_address_lower"]; ok {
+			t.Fatalf("run %d: old index still present: %v", run, got)
+		}
+		leaf, ok := got["idx_accounts_address_lower_leaf"]
+		if !ok || !leaf.Valid || !strings.Contains(leaf.Def, "INCLUDE (balance_wei, tx_nonce, tx_count_sent)") {
+			t.Fatalf("run %d: covering index missing, invalid or wrong: %+v", run, leaf)
+		}
+		nonce, ok := got["idx_accounts_nonce"]
+		if !ok || !nonce.Valid || !strings.Contains(nonce.Def, "(nonce)") || strings.Contains(nonce.Def, "UNIQUE") {
+			t.Fatalf("run %d: nonce index missing, invalid or wrong: %+v", run, nonce)
+		}
+		if run == 1 {
+			if leaf.OID == before["idx_accounts_address_lower_leaf"].OID || nonce.OID == before["idx_accounts_nonce"].OID {
+				t.Fatalf("run 1: invalid index kept its OID, so it was not rebuilt: before %v, after %v", before, got)
+			}
+			first = got
+		} else if !sameAccountIndexes(first, got) {
+			t.Fatalf("run 2 changed the indexes (rebuilt or dropped):\nrun 1: %v\nrun 2: %v", first, got)
+		}
+	}
+}
+
+// Re-running the startup DDL on a current database leaves every accounts
+// index as it was (same OID, so not rebuilt) and the table options set.
+func TestAccounts_StartupDDLIsIdempotent(t *testing.T) {
+	db := freshDB(t)
+	seedAccounts(t, db, 200)
+	before := accountIndexes(t, db)
+	for _, name := range []string{"idx_accounts_address_lower_leaf", "idx_accounts_nonce"} {
+		if !before[name].Valid {
+			t.Fatalf("fresh database: %s missing or invalid: %v", name, before)
+		}
+	}
+	for run := 1; run <= 2; run++ {
+		if _, err := db.Exec(thebeprofile.NewJMDNProfile().GetMigration()); err != nil {
+			t.Fatalf("run %d: startup DDL: %v", run, err)
+		}
+		if got := accountIndexes(t, db); !sameAccountIndexes(before, got) {
+			t.Fatalf("run %d changed the indexes:\nbefore: %v\nafter:  %v", run, before, got)
+		}
+	}
+	if opts := accountsRelOptions(t, db); !strings.Contains(opts, "autovacuum_vacuum_scale_factor=0.01") {
+		t.Fatalf("accounts autovacuum options = %q", opts)
+	}
+}
+
+// A session holding a lock on accounts (here an open transaction that read
+// it) makes the startup DDL fail with lock_not_available after lock_timeout
+// instead of hanging startup, and the whole migration rolls back. With -short
+// the 30 s production timeout is swapped for 2 s to keep the test fast; the
+// unit test TestStartupMigration_LockTimeoutIsFirstStatement pins the value.
+func TestAccounts_StartupDDLLockTimeoutRollsBack(t *testing.T) {
+	db := freshDB(t)
+	seedAccounts(t, db, 200)
+	// Pre-upgrade state, plus changes the migration undoes BEFORE it reaches
+	// the blocked DROP INDEX (it recreates idx_accounts_updated_at and sets
+	// the autovacuum options), so the check below shows they were rolled back.
+	if _, err := db.Exec(`DROP INDEX idx_accounts_address_lower_leaf;
+		DROP INDEX idx_accounts_updated_at;
+		CREATE INDEX idx_accounts_address_lower ON accounts(LOWER(address), address);
+		ALTER TABLE accounts RESET (autovacuum_vacuum_scale_factor, autovacuum_vacuum_insert_scale_factor)`); err != nil {
+		t.Fatal(err)
+	}
+	before := accountIndexes(t, db)
+	beforeOpts := accountsRelOptions(t, db)
+
+	migration := thebeprofile.NewJMDNProfile().GetMigration()
+	timeout := 30 * time.Second
+	if testing.Short() {
+		const prod = "SET LOCAL lock_timeout = '30s';"
+		if n := strings.Count(migration, prod); n != 1 {
+			t.Fatalf("migration has %d copies of %q, want 1", n, prod)
+		}
+		migration = strings.Replace(migration, prod, "SET LOCAL lock_timeout = '2s';", 1)
+		timeout = 2 * time.Second
+	}
+
+	ctx := context.Background()
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback() }()
+	if _, err := holder.ExecContext(ctx, `LOCK TABLE accounts IN ACCESS SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	_, err = db.ExecContext(ctx, migration)
+	elapsed := time.Since(start)
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) || pqErr.Code != pqerror.LockNotAvailable {
+		t.Fatalf("startup DDL under a held lock: want lock_not_available (55P03), got %v", err)
+	}
+	if elapsed < timeout-100*time.Millisecond || elapsed > timeout+30*time.Second {
+		t.Fatalf("startup DDL failed after %s; want about lock_timeout (%s)", elapsed, timeout)
+	}
+	if hint := DB_OPs.StartupMigrationHint(fmt.Errorf("thebedb: profile migration: %w", err)); hint == "" {
+		t.Fatalf("no startup hint for %v", err)
+	}
+	t.Logf("startup DDL failed after %s: %v (where: %s)", elapsed.Round(time.Millisecond), err, pqErr.Where)
+
+	if got := accountIndexes(t, db); !sameAccountIndexes(before, got) {
+		t.Fatalf("failed migration changed the indexes (not rolled back):\nbefore: %v\nafter:  %v", before, got)
+	}
+	if opts := accountsRelOptions(t, db); opts != beforeOpts {
+		t.Fatalf("failed migration changed accounts options (not rolled back): %q -> %q", beforeOpts, opts)
+	}
+
+	// Once the lock is released the same migration completes.
+	if err := holder.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, migration); err != nil {
+		t.Fatalf("startup DDL after the lock was released: %v", err)
+	}
+	got := accountIndexes(t, db)
+	if _, ok := got["idx_accounts_address_lower"]; ok {
+		t.Fatalf("old index still present: %v", got)
+	}
+	for _, name := range []string{"idx_accounts_address_lower_leaf", "idx_accounts_updated_at"} {
+		if !got[name].Valid {
+			t.Fatalf("%s missing or invalid after the retry: %v", name, got)
+		}
 	}
 }
