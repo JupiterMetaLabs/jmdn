@@ -341,6 +341,9 @@ func (c *ContractDB) SelfBurns() (count int, total *uint256.Int) {
 }
 
 func (c *ContractDB) SelfDestruct(addr common.Address) {
+	// The SELFDESTRUCT's credit/debit pair is complete by now; never let a
+	// pending credit flag carry into a later SELFDESTRUCT.
+	c.sdCredited = false
 	c.Suicide(addr)
 }
 

@@ -100,11 +100,28 @@ func PredictContractCreatedAccounts(ctx context.Context, block *config.ZKBlock) 
 		written = make(map[execbridge.StateKey]struct{})
 	}
 
+	// heldSenders are the senders of held-back txs. A later tx from the same
+	// sender is held back too: proposing it would move the sender's nonce past
+	// the held-back tx, which would then be stale when it comes back.
+	heldSenders := make(map[common.Address]struct{})
+	holdBack := func(tx *config.Transaction, reason string) {
+		refused = append(refused, RefusedTx{Hash: tx.Hash, Retry: true, Reason: reason})
+		if tx.From != nil {
+			heldSenders[*tx.From] = struct{}{}
+		}
+	}
+
 	for i := range block.Transactions {
 		tx := block.Transactions[i]
+		if !valueRules && tx.From != nil {
+			if _, held := heldSenders[*tx.From]; held {
+				holdBack(&tx, "an earlier transaction from the same sender is held back")
+				continue
+			}
+		}
 		if !valueRules && tx.To != nil {
 			if _, ok := written[execbridge.StateKey{Addr: *tx.To, Kind: execbridge.StateCode}]; ok {
-				refused = append(refused, RefusedTx{Hash: tx.Hash, Retry: true, Reason: "calls code an earlier transaction in this block changes"})
+				holdBack(&tx, "calls code an earlier transaction in this block changes")
 				continue
 			}
 		}
@@ -125,8 +142,7 @@ func PredictContractCreatedAccounts(ctx context.Context, block *config.ZKBlock) 
 		}
 		if !valueRules {
 			if k, ok := firstRead(res.StateReads, written); ok {
-				refused = append(refused, RefusedTx{Hash: tx.Hash, Retry: true,
-					Reason: fmt.Sprintf("reads state an earlier transaction in this block changes (%s)", k.Addr.Hex())})
+				holdBack(&tx, fmt.Sprintf("reads state an earlier transaction in this block changes (%s)", k.Addr.Hex()))
 				continue
 			}
 			// Refused whatever the amount: a zero-balance self-beneficiary

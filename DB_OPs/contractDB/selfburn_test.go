@@ -102,3 +102,26 @@ func TestSelfBurns_PlainCreditDoesNotMask(t *testing.T) {
 }
 
 func bigInt(v int64) *big.Int { return big.NewInt(v) }
+
+// Two SELFDESTRUCTs in one execution: the first pays another beneficiary, the
+// second names itself. Only the second is a burn.
+func TestSelfBurns_OtherThenSelf(t *testing.T) {
+	did := newMockDIDClient()
+	c1, c2, ben := common.HexToAddress("0xd1"), common.HexToAddress("0xd2"), common.HexToAddress("0xbe")
+	did.setBalance(c1, bigInt(3))
+	did.setBalance(c2, bigInt(4))
+	db := newTestDB(t, did)
+
+	b1 := new(uint256.Int).Set(db.GetBalance(c1))
+	db.AddBalance(ben, b1, tracing.BalanceIncreaseSelfdestruct)
+	db.SubBalance(c1, b1, tracing.BalanceDecreaseSelfdestruct)
+	db.SelfDestruct(c1)
+
+	b2 := new(uint256.Int).Set(db.GetBalance(c2))
+	db.SubBalance(c2, b2, tracing.BalanceDecreaseSelfdestruct)
+	db.SelfDestruct(c2)
+
+	if n, total := db.SelfBurns(); n != 1 || total.Uint64() != 4 {
+		t.Fatalf("SelfBurns = (%d, %s), want (1, 4)", n, total)
+	}
+}

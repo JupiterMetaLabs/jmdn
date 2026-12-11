@@ -216,3 +216,24 @@ func TestPredictSameBlock_FromHeightNoHoldBack(t *testing.T) {
 		t.Fatalf("from the height the block must be proposed, got %v", err)
 	}
 }
+
+// A held-back tx holds back every later tx from the same sender, whatever it
+// reads: proposing nonce 2 would leave nonce 1 stale when it comes back.
+func TestPredictSameBlock_HeldBackSenderHoldsLaterNonces(t *testing.T) {
+	env := newSameBlockEnv(t)
+	setContractValueRulesHeight(t, 0)
+	b := common.HexToAddress("0xbb")
+	transfer := *env.tx(env.sender, 1, &b, nil, 5)                    // writes the sender's balance and nonce
+	deploy := *env.tx(env.sender, 2, nil, initFor(armableRuntime), 1) // value create: reads the sender's balance
+	call := *env.tx(env.sender, 3, &env.contract, []byte{1}, 0)       // reads nothing the transfer writes
+	_, err := PredictContractCreatedAccounts(context.Background(), env.block(transfer, deploy, call))
+	got := refusedOf(t, err)
+	if _, ok := got[transfer.Hash]; ok {
+		t.Fatalf("nonce 1 must be proposed, got %+v", got)
+	}
+	for _, h := range []common.Hash{deploy.Hash, call.Hash} {
+		if r, ok := got[h]; !ok || !r.Retry {
+			t.Fatalf("later nonces must be held back with retry, got %+v", got)
+		}
+	}
+}
