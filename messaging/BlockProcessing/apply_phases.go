@@ -10,6 +10,9 @@ import (
 
 	"gossipnode/DB_OPs"
 	"gossipnode/config"
+	"gossipnode/metrics"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // Block-apply phases, in the order processBlockTransactions runs them. Each
@@ -34,6 +37,21 @@ var applyPhaseNames = [numApplyPhases]string{
 	"group_commit", "fingerprint", "store", "block_marker",
 }
 
+// The jmdn_block_apply_duration_seconds series, one per phase plus "total",
+// resolved once here so an apply observes without a label lookup. Resolving
+// them also creates every series at boot, and no other phase value is ever
+// used: the label set is exactly applyPhaseNames plus "total".
+var (
+	applyPhaseObservers [numApplyPhases]prometheus.Observer
+	applyTotalObserver  = metrics.BlockApplyDurationSeconds.WithLabelValues(metrics.BlockApplyPhaseTotal)
+)
+
+func init() {
+	for i, n := range applyPhaseNames {
+		applyPhaseObservers[i] = metrics.BlockApplyDurationSeconds.WithLabelValues(n)
+	}
+}
+
 // applyPhases times one block apply. It reads the clock once per phase, so it
 // costs nothing measurable next to the database work it times.
 type applyPhases struct {
@@ -41,7 +59,8 @@ type applyPhases struct {
 	start      time.Time // apply start (startTime), after the block lock
 	last       time.Time
 	dur        [numApplyPhases]time.Duration
-	lockWait   time.Duration // waits for the state-apply lock taken for a group
+	ran        [numApplyPhases]bool // the phase was marked at least once
+	lockWait   time.Duration        // waits for the state-apply lock taken for a group
 	fp         DB_OPs.FingerprintStats
 	fpComputed bool
 }
@@ -55,7 +74,21 @@ func newApplyPhases(entry, start time.Time) *applyPhases {
 func (p *applyPhases) mark(phase int) {
 	now := time.Now()
 	p.dur[phase] += now.Sub(p.last)
+	p.ran[phase] = true
 	p.last = now
+}
+
+// observe records a successful apply in jmdn_block_apply_duration_seconds:
+// total, and each phase that ran (a phase that did not run on this block, such
+// as fingerprint with contract execution off, is not observed as zero). Once
+// per block; no allocation, no lock beyond the histograms' own atomics.
+func (p *applyPhases) observe(total time.Duration) {
+	applyTotalObserver.Observe(total.Seconds())
+	for i, d := range p.dur {
+		if p.ran[i] {
+			applyPhaseObservers[i].Observe(d.Seconds())
+		}
+	}
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
@@ -79,9 +112,10 @@ func (p *applyPhases) summary() string {
 	return b.String()
 }
 
-// emit writes the one per-block phase summary (Info). outcome is "success" or
-// "failed"; the failure itself is logged at its own site.
-func (p *applyPhases) emit(ctx context.Context, block *config.ZKBlock, outcome string) {
+// emit writes the one per-block phase summary (Info) and returns the apply's
+// total duration it reported. outcome is "success" or "failed"; the failure
+// itself is logged at its own site.
+func (p *applyPhases) emit(ctx context.Context, block *config.ZKBlock, outcome string) time.Duration {
 	total := time.Since(p.start)
 	fields := make([]ion.Field, 0, 26)
 	fields = append(fields,
@@ -116,4 +150,5 @@ func (p *applyPhases) emit(ctx context.Context, block *config.ZKBlock, outcome s
 		ion.String("function", "BlockProcessing.ProcessBlockTransactions"),
 	)
 	logger().Info(ctx, "Block apply phases", fields...)
+	return total
 }

@@ -41,6 +41,7 @@ import (
 
 	"gossipnode/DB_OPs"
 	"gossipnode/config"
+	"gossipnode/metrics"
 )
 
 // snapshotAccount reads addr's stored state as a rollback snapshot. A missing
@@ -173,6 +174,28 @@ var haltState struct {
 	reason   string // "" = not halted
 	loaded   bool   // the record of an earlier run has been read
 	recorded bool   // reason is in the record, so a restart keeps it
+	// known: reason is the node's real halt state (jmdn_block_apply_halt_known).
+	// False at start; true once the record is read, or on a halt or a clear in
+	// this process; false again when a read of the record fails while not
+	// halted (ApplyHaltStatus then errors and block apply fails closed).
+	known bool
+}
+
+// publishHaltLocked sets jmdn_block_apply_halted and jmdn_block_apply_halt_known
+// from haltState. Called with haltState held, after every change to
+// haltState.reason or haltState.known, so the gauges follow the halt's
+// transitions in order and a scrape never touches the halt record.
+func publishHaltLocked() {
+	if haltState.reason != "" {
+		metrics.BlockApplyHaltedGauge.Set(1)
+	} else {
+		metrics.BlockApplyHaltedGauge.Set(0)
+	}
+	if haltState.known {
+		metrics.BlockApplyHaltKnownGauge.Set(1)
+	} else {
+		metrics.BlockApplyHaltKnownGauge.Set(0)
+	}
 }
 
 // The halt is recorded in the node's store so a restart does not lift it.
@@ -191,7 +214,8 @@ func haltApply(ctx context.Context, reason string) {
 	if haltState.reason != "" {
 		return
 	}
-	haltState.reason, haltState.recorded = reason, false
+	haltState.reason, haltState.recorded, haltState.known = reason, false, true
+	publishHaltLocked()
 	logger().Error(ctx, "BLOCK APPLY HALTED — this node holds a partially applied block and must be resynced",
 		ErrApplyHalted, ion.String("reason", reason),
 		ion.String("function", "BlockProcessing.haltApply"))
@@ -244,11 +268,18 @@ func ApplyHaltStatus() (reason string, recorded bool, err error) {
 	if !haltState.loaded {
 		r, rerr := recordedApplyHalt()
 		if rerr != nil {
+			// Unknown unless halted in this process: callers fail closed.
+			haltState.known = haltState.reason != ""
+			publishHaltLocked()
 			return "", false, fmt.Errorf("read the block-apply halt record: %w", rerr)
 		}
-		haltState.loaded = true
-		if r != "" && haltState.reason == "" {
+		haltState.loaded, haltState.known = true, true
+		loadedHalt := r != "" && haltState.reason == ""
+		if loadedHalt {
 			haltState.reason, haltState.recorded = r, true
+		}
+		publishHaltLocked()
+		if loadedHalt {
 			logger().Error(context.Background(), "BLOCK APPLY HALTED — loaded the halt recorded before this start; this node must be resynced",
 				ErrApplyHalted, ion.String("reason", r),
 				ion.String("function", "BlockProcessing.ApplyHaltStatus"))
@@ -288,7 +319,10 @@ func ClearApplyHalt() (string, error) {
 	if err := eraseApplyHalt(); err != nil {
 		return "", err
 	}
-	haltState.reason, haltState.recorded, haltState.loaded = "", false, false
+	// The record is erased, so the state is known (not halted) until the
+	// next status check reads the record again.
+	haltState.reason, haltState.recorded, haltState.loaded, haltState.known = "", false, false, true
+	publishHaltLocked()
 	return prev, nil
 }
 

@@ -1,0 +1,90 @@
+# Metrics
+
+jmdn serves Prometheus metrics on its metrics port. This page covers the endpoint and the node-status metrics, which give a node's state without asking the node anything.
+
+## Endpoint
+
+- **Address:** `binds.metrics:ports.metrics`. Defaults: bind `127.0.0.1`, port `0`, which means **disabled**. Enable it with `ports.metrics: 8081` in the config, `-metrics 8081`, or `JMDN_PORTS_METRICS=8081` (Docker: also set `JMDN_BINDS_METRICS` if the scraper is outside the container).
+- **Path:** `GET /metrics`, and nothing else. The server uses its own mux, so the profiler's `/debug/pprof/*` is never on this port.
+- **Auth:** none, plain HTTP. Keep it on `127.0.0.1` (or an internal network) and scrape it from the same host. See [PORTS.md](../PORTS.md), section 9.
+- **Cost:** a scrape reads values held in memory. The node-status metrics below make no database query and no RPC call, and take no lock on the block-apply path. Scraping does not write an access log line.
+
+```
+curl -s http://127.0.0.1:8081/metrics | grep -E '^jmdn_(block_|build_info|node_is_sequencer)|^process_start_time_seconds'
+```
+
+The same registry also carries the standard Go runtime (`go_*`) and process (`process_*`) collectors (registered in `metrics/goroutines_metrics.go`).
+
+## Node-status metrics
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_block_height` | gauge | none | The node's committed tip: the highest block it has applied, or the `latest_block` committed-tip marker, whichever is higher. It only rises within a process. See [What `jmdn_block_height` counts](#what-jmdn_block_height-counts). | When a block apply succeeds (applied, stored and marked: the `Block processed successfully` path of `BlockProcessing`, which every live, catch-up and follow path goes through), and whenever the committed-tip marker `latest_block` advances (`DB_OPs.UpdateLatestBlockMonotonic`, which every apply path calls after its apply and store; it also covers tip repair). Seeded once at boot from the stored tip (the `latest_block` marker or the applied anchor, whichever is higher: two sync-KV reads, no SQL). `0` until a block is known. |
+| `jmdn_block_apply_duration_seconds` | histogram | `phase` | Wall time of successful block applies, per phase and in total. | Once per successful block apply, beside the `Block apply phases` log line. Failed or refused applies, and blocks skipped as already applied, are not observed. |
+| `jmdn_block_apply_halted` | gauge | none | `1` while block apply is halted on this node (it holds a partially applied block and must be rebuilt, see [block-apply-halt.md](block-apply-halt.md)), `0` otherwise. Same state as `GET /consensus/apply-halt` whenever that endpoint answers. The endpoint loads the halt record on first use and returns an error while it cannot read it; in that window a node that halted in this process shows `1` on both gauges. **`0` does not mean "not halted" on its own:** read it with `jmdn_block_apply_halt_known`. | On every halt transition: a halt, the halt record of an earlier run loaded at boot, and `POST /consensus/apply-halt/clear`. |
+| `jmdn_block_apply_halt_known` | gauge | none | `1` when `jmdn_block_apply_halted` is the node's known halt state. `0` while the halt state is unknown: from process start until the halt record is first read (the metrics server starts before the boot read, so the first scrapes of a starting node read `0`), and whenever a read of the halt record fails while the node is not halted in this process. While the record cannot be read, block apply refuses every block (fails closed) and `GET /consensus/apply-halt` returns an error, yet `jmdn_block_apply_halted` reads `0`. | Set to `1` when the halt record is read, on a halt and on a successful clear (the record is then erased; it is read again at the next status check); set to `0` when a read of the record fails and the node is not halted in this process. Updated together with `jmdn_block_apply_halted`, from the reads block apply already makes: no extra I/O. |
+| `jmdn_build_info` | gauge (always `1`) | `version`, `commit`, `go_version` | The running build, as `jmdn --version` prints it. `version` is the git tag, else `dev-<commit>`, else `unknown`; `commit` is the git commit or `unknown`. | Set at start. |
+| `jmdn_node_is_sequencer` | gauge | none | `1` if this node holds the registered sequencer sign key, `0` otherwise. The same signal as the existing `reputation_node_is_sequencer` (both read `seednode.IsSequencer`). The key is registered by `Sequencer.WireCommitteeSources`, which runs (a) whenever this node's block-generation server starts consensus for a block (`Sequencer.NewConsensus`, from the HTTP handler in `Block/Server.go` and the gRPC `ProcessBlock` in `Block/grpc_server.go`), and (b) at startup on a node with `fastsync.enable_catchup: false` that has no `consensus.seed_authority_bls_pub` or no `network.seednode`. So it reads `1` on **any** node whose block-generation server (`ports.blockgen`) has started consensus for a block, sequencer or not, and a sequencer with a pinned seed authority reads `0` until it proposes its first block after a start. | Read at scrape time (an in-memory flag). |
+
+The process start time is `process_start_time_seconds` from the process collector; jmdn adds no metric of its own for it.
+
+### What `jmdn_block_height` counts
+
+`jmdn_block_height` is the node's **committed tip**: the highest block it has applied in this process, or the `latest_block` marker, whichever is higher. It follows the marker as well as the applies because the marker is the tip the node's consensus builds on (a live block is admitted at marker + 1), and because some blocks are committed without a live apply in this process: tip repair (blocks applied in an earlier run whose marker write failed) and the boot seed.
+
+Every path in this build that advances the marker does so only after the block's apply and store succeeded: the live receive path, the sequencer's own commit, ThebeSync catch-up, legacy follow, and tip repair (which advances only over stored blocks whose transactions are all marked applied). The one marker writer that stores blocks without applying them, the retired FastSync DataSync writer (`DB_OPs/Nodeinfo/thebe_data_writer.go`), is not reachable: it runs only from the FastSync library's DataSync pull, which nothing in jmdn calls (FastsyncV2 is registered serve-only, on the sequencer with `fastsync.serve_legacy`). If a marker writer like it were ever used again, `jmdn_block_height` would follow the marker, which is still the tip the node's consensus uses, so a stalled value still means the node is not advancing.
+
+### `phase` values
+
+`phase` takes exactly these values, all created at start (so a series is present at `0` before the first block):
+
+| `phase` | Covers |
+|---|---|
+| `marker_check` | block-processed marker read |
+| `prep` | disk guard, ART ordinal floor |
+| `snapshot` | rollback snapshot of every affected account |
+| `prefilter` | `tx_processed` marker batch lookup |
+| `txs` | per-transaction apply loop, including the group commits it triggers |
+| `group_commit` | commit of the last open group |
+| `fingerprint` | post-apply state fingerprint (contract execution on) |
+| `store` | `StoreZKBlock` (block, snapshot, proof, transaction rows) |
+| `block_marker` | block-processed marker and processing-marker cleanup |
+| `total` | the whole apply: the `duration_ms` of the `Block apply phases` line, from the start of the apply (after the block-apply lock is taken) to its return, including the applied-anchor update after the last phase |
+
+A phase that did not run on a block is not observed for that block: `fingerprint` only with contract execution on, `store` only on paths that store the block during apply. So a phase's `_count` is the number of successful applies in which it ran, and `total` counts every successful apply.
+
+Buckets (seconds): `0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 20, 30, 45, 60, 90, 120`. A sub-millisecond phase lands in the first bucket.
+
+### Series count
+
+About 220 series per node for these metrics: the histogram is 10 `phase` values × 21 series (18 buckets, `+Inf`, `_sum`, `_count`) = 210, plus one each for the five gauges. None grows with peers, transactions or blocks.
+
+### Example queries
+
+```
+# Blocks behind the highest node scraped
+scalar(max(jmdn_block_height)) - jmdn_block_height
+
+# Node not advancing
+delta(jmdn_block_height[5m]) == 0
+
+# p90 apply time, and which phase dominates
+histogram_quantile(0.9, sum by (le) (rate(jmdn_block_apply_duration_seconds_bucket{phase="total"}[15m])))
+sum by (phase) (rate(jmdn_block_apply_duration_seconds_sum{phase!="total"}[15m]))
+
+# Halted, or halt state unknown (block apply then refuses every block).
+# Alert on both: halted == 1 alone misses a node whose halt record cannot be
+# read.
+jmdn_block_apply_halted == 1 or jmdn_block_apply_halt_known == 0
+```
+
+Alert rules for the halt. A halt is urgent; an unknown state is only urgent if it lasts, because a starting node serves `/metrics` before it reads the halt record (the boot read comes after opening ThebeDB and recovery, which can take minutes on a large node). Measure that gap on your nodes (the time from the start of the process to the first scrape with `jmdn_block_apply_halt_known == 1`) and keep the second `for` above it:
+
+```yaml
+- alert: JmdnBlockApplyHalted
+  expr: jmdn_block_apply_halted == 1
+  for: 1m
+- alert: JmdnBlockApplyHaltStateUnknown
+  expr: jmdn_block_apply_halt_known == 0
+  for: 10m
+```

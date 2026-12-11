@@ -1029,6 +1029,10 @@ func main() {
 
 	groTrackingEnabled = shouldEnableGROTracking(cfg.Features.GROTrack, cfg.Ports.Metrics > 0)
 
+	// jmdn_node_is_sequencer: read at scrape time from the registered
+	// sequencer sign key (an uncontended read lock; no I/O).
+	metrics.RegisterNodeIsSequencer(seednode.IsSequencer)
+
 	// Start metrics server only when a metrics port is provided.
 	if cfg.Ports.Metrics > 0 {
 		metricsAddr := fmt.Sprintf("%s:%d", cfg.Binds.Metrics, cfg.Ports.Metrics)
@@ -1490,6 +1494,10 @@ func main() {
 		} else if recovered != "" {
 			log.Warn().Str("tx_hash", recovered).Msg("thebedb: completed tx apply interrupted by previous shutdown")
 		}
+
+		// Node-status metrics: seed the stored tip and the block-apply halt
+		// once, so a scrape before the first block reads the real state.
+		_ = seedNodeStatusMetrics(context.Background())
 
 		// One-shot ThebeSync backfill: retro-stamp ZKBlock.AccountNonces onto blocks
 		// written before that advisory field was persisted, so catch-up can create
