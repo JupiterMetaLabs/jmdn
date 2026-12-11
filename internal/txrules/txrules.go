@@ -61,6 +61,11 @@ var rules = params.Rules{
 // a test can check them against the chain config the EVM executes with.
 func ForkRules() params.Rules { return rules }
 
+// Configured reports whether consensus.tx_gas_rules_height is set (non-zero).
+func Configured() bool {
+	return settings.Get().Consensus.TxGasRulesHeight != 0
+}
+
 // Active reports whether the rules apply to a block at blockNumber
 // (consensus.tx_gas_rules_height; 0 = never).
 func Active(blockNumber uint64) bool {

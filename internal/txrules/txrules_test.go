@@ -109,10 +109,13 @@ func TestCheckActivation(t *testing.T) {
 	bad := tx(&to, nil, 21000, 0)
 
 	cfg.Consensus.TxGasRulesHeight = 0
-	if Active(1) || Check(bad, 1_000_000) != nil {
+	if Configured() || Active(1) || Check(bad, 1_000_000) != nil {
 		t.Fatal("height 0 must mean off")
 	}
 	cfg.Consensus.TxGasRulesHeight = 100
+	if !Configured() {
+		t.Fatal("a non-zero height is configured")
+	}
 	if Check(bad, 99) != nil {
 		t.Fatal("below the height the rules do not apply")
 	}

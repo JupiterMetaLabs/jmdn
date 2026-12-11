@@ -156,12 +156,34 @@ func checkTxGasRulesAtIngress(tx *config.Transaction) error {
 	if err := txrules.CheckStatic(tx); err != nil {
 		return fmt.Errorf("invalid transaction: %w", err)
 	}
-	if tip, err := DB_OPs.GetLatestDataCompleteBlock(); err == nil && txrules.Active(tip+1) {
+	// With tx_gas_rules_height = 0 (never active) the tip is not needed.
+	if !txrules.Configured() {
+		return nil
+	}
+	if tip, err := ingressTip(); err == nil && txrules.Active(tip+1) {
 		if err := txrules.CheckPrice(tx); err != nil {
 			return fmt.Errorf("invalid transaction: %w", err)
 		}
 	}
 	return nil
+}
+
+// Seams for tests.
+var (
+	cachedTipFn = DB_OPs.CachedCommittedTip
+	storedTipFn = DB_OPs.GetLatestDataCompleteBlock
+)
+
+// ingressTip is the committed tip for admission checks: the in-memory tip
+// when this process knows one (no store access per submission), else the
+// store's data-complete tip. The cached tip follows the latest_block marker
+// and can trail the store's tip briefly; admission tolerates that, because
+// block validity is checked again at apply.
+func ingressTip() (uint64, error) {
+	if tip, known := cachedTipFn(); known {
+		return tip, nil
+	}
+	return storedTipFn()
 }
 
 // checkTransferBasics refuses a transaction the apply path cannot read: a
