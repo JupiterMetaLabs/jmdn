@@ -189,6 +189,9 @@ func GetL1CommitForBlockContext(ctx context.Context, blockNumber uint64) (string
 		}
 		return "", 0, err
 	}
+	if rec == nil {
+		return "", 0, nil
+	}
 	return rec.Confirmation, rec.L1BlockNumber, nil
 }
 

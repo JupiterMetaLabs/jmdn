@@ -392,6 +392,27 @@ func TestLatestL1CommitBlock_ColdScanReadsNoProof(t *testing.T) {
 	}
 }
 
+// A real L1 finality read error stops the cold scan with an error: it must
+// not answer with an older committed block, nor keep querying a failing
+// database through the rest of the window.
+func TestLatestL1CommitBlock_ColdScanL1ReadErrorIsReturned(t *testing.T) {
+	f := newFixtureStore()
+	useStore(t, f)
+	f.l1Err[106] = errors.New("read l1_finality: i/o timeout")
+	f.l1Reads.Store(0)
+	b, err := (&Service.ServiceImpl{}).LatestL1CommitBlock(context.Background())
+	if err == nil || b != nil {
+		t.Fatalf("LatestL1CommitBlock = %v, %v; want the read error", b, err)
+	}
+	if !strings.Contains(err.Error(), "i/o timeout") {
+		t.Fatalf("error %q does not carry the read error", err)
+	}
+	// 107 (no row), then 106 fails: nothing after it is read.
+	if r := f.l1Reads.Load(); r != 2 {
+		t.Fatalf("%d L1 finality reads, want 2", r)
+	}
+}
+
 // The cold scan is bounded by the request: a cancelled or expired context
 // stops it with the context's error instead of reading on through up to
 // 10 000 blocks.

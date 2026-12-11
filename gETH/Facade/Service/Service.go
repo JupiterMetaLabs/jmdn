@@ -373,14 +373,25 @@ func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, er
 		if err := opCtx.Err(); err != nil {
 			return nil, fmt.Errorf("LatestL1CommitBlock: scan stopped at block %d (scanned from %d): %w", n, start, err)
 		}
-		// Only L1 finality decides the loop. A read error is a miss, as it
-		// was when this read came with a whole block.
+		// Only L1 finality decides the loop. A missing row is ("", 0, nil);
+		// any error is a real read failure: stop rather than answer with an
+		// older block (it would not be the latest L1 commit) or keep querying
+		// a failing database for up to maxScan heights.
 		l1TxHash, _, err := DB_OPs.GetL1CommitForBlockContext(opCtx, uint64(n))
-		if err != nil || l1TxHash == "" {
+		if err != nil {
+			return nil, fmt.Errorf("LatestL1CommitBlock: L1 finality of block %d: %w", n, err)
+		}
+		if l1TxHash == "" {
 			continue
 		}
 		zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(opCtx, uint64(n))
-		if err != nil || zkBlock == nil || zkBlock.L1TxHash == "" {
+		if err != nil {
+			if DB_OPs.IsNotFound(err) {
+				continue
+			}
+			return nil, fmt.Errorf("LatestL1CommitBlock: block %d: %w", n, err)
+		}
+		if zkBlock == nil || zkBlock.L1TxHash == "" {
 			continue
 		}
 		return Utils.ConvertZKBlockToBlock(zkBlock)
