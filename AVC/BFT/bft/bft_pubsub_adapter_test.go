@@ -52,11 +52,13 @@ func endPubSubMessage() *PubSubMessages.GossipMessage {
 	return &PubSubMessages.GossipMessage{Data: &PubSubMessages.Message{RoundID: "round-1"}}
 }
 
-// On the consensus channel the only handler is the keyed routing handler that
-// SubscriptionService registers once per pubsub instance (#333). Unsubscribe
-// drops a keyed handler when no plain one is left, so a remove-last here would
-// take the routing handler, and with it the topic, away from the validator
-// until the next subscription request. The adapter must leave it alone.
+// The adapter never releases the consensus channel. On END_PUBSUB,
+// SubscriptionService has already released that channel's round-scoped
+// subscription once (its keyed routing handler, #333) before it calls the
+// adapter, so an Unsubscribe here would be a second release: it would drop
+// another caller's reference, or fail when none is left. The test runs the
+// adapter alone, with the routing handler still registered, and checks that
+// the adapter leaves it in place.
 func TestHandleEndPubSub_KeepsConsensusRoutingHandler(t *testing.T) {
 	channel := config.PubSub_ConsensusChannel
 	gps := newAdapterTestGPS(t, channel)
