@@ -1160,9 +1160,16 @@ func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, ms
 // sequencerControlAllowed reports whether msg may be acted on. Sequencer-only
 // control messages pass only when gossipsub signed them (SenderAuthenticated)
 // and the publisher is the sequencer; every other stage passes unchanged.
+//
+// VERIFY_SUBSCRIPTION is one of them: only the sequencer sends it
+// (Sequencer.VerifySubscriptions -> VerificationService), and each one makes a
+// validator log and publish a reply, so from any other peer it would be a
+// per-message log and publish lever on every subscribed validator. The
+// validators' own "Subscription verified" replies carry the same stage and are
+// dropped here too; they were already ignored below.
 func sequencerControlAllowed(msg *AVCStruct.GossipMessage) bool {
 	switch msg.Data.ACK.Stage {
-	case config.Type_BFTRequest, config.Type_EndPubSub, config.Type_AskForSubscription:
+	case config.Type_BFTRequest, config.Type_EndPubSub, config.Type_AskForSubscription, config.Type_VerifySubscription:
 		ok, _ := sequencerid.AuthorizeSender(msg.Sender.String(), msg.SenderAuthenticated)
 		return ok
 	}

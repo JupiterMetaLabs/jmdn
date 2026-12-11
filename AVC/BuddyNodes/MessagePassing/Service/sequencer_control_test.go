@@ -43,7 +43,7 @@ func TestSequencerControlAllowed(t *testing.T) {
 		return &AVCStruct.GossipMessage{Sender: sender, SenderAuthenticated: authed,
 			Data: &AVCStruct.Message{ACK: &AVCStruct.ACK{Stage: stage}}}
 	}
-	for _, stage := range []string{config.Type_BFTRequest, config.Type_EndPubSub, config.Type_AskForSubscription} {
+	for _, stage := range []string{config.Type_BFTRequest, config.Type_EndPubSub, config.Type_AskForSubscription, config.Type_VerifySubscription} {
 		if sequencerControlAllowed(msg(stage, attacker, true)) {
 			t.Fatalf("%s from another peer was allowed", stage)
 		}
