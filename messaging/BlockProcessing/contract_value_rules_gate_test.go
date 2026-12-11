@@ -13,11 +13,13 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"gossipnode/DB_OPs"
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/execbridge"
@@ -300,3 +302,74 @@ func TestContractValueRules_NonConservingFoldReverts(t *testing.T) {
 	})
 }
 
+// The review repro: one block deploys a Bomb carrying 7 wei and then calls it
+// to destroy itself with itself as beneficiary.
+//
+// Below the height an honest sequencer no longer proposes the call: it calls
+// code created earlier in the block, so prediction holds it back for a later
+// block (Retry). But a block that does carry both txs (a sequencer without
+// the hold-back) still fails on the fold after the deployment committed
+// contract state, and block apply halts on every node. Only the height closes
+// that on the apply side.
+func TestContractValueRules_SameBlockDeployCallBelowHeight(t *testing.T) {
+	setRevertHeight(t, 0)
+	setValueRulesHeight(t, 0)
+	cleanup := buildHandle(t, t.TempDir())
+	defer cleanup()
+	seedGenesis(t)
+
+	bomb := contractAddr(acctA, 0)
+	txs := []config.Transaction{
+		deployValueTx(acctA, 0, mustHex(t, binBomb), big.NewInt(7)),
+		callTx(acctA, bomb, 1, calldata("boom(address)", bomb.Bytes()), big.NewInt(0)),
+	}
+	probe := &config.ZKBlock{BlockNumber: 1, CoinbaseAddr: &acctA, ZKVMAddr: &acctB, Transactions: txs}
+	_, err := BlockProcessing.PredictContractCreatedAccounts(context.Background(), probe)
+	var refused *BlockProcessing.RefusedTxsError
+	if !errors.As(err, &refused) || len(refused.Txs) != 1 || refused.Txs[0].Hash != txs[1].Hash || !refused.Txs[0].Retry {
+		t.Fatalf("the call to code created earlier in the block must be held back (Retry), got %v", err)
+	}
+	// The block such a sequencer would propose: both txs, stamped with the
+	// accounts the deployment creates (predicted from the deployment alone).
+	created, err := BlockProcessing.PredictContractCreatedAccounts(context.Background(),
+		&config.ZKBlock{BlockNumber: 1, CoinbaseAddr: &acctA, ZKVMAddr: &acctB, Transactions: txs[:1]})
+	if err != nil {
+		t.Fatalf("predict the deployment: %v", err)
+	}
+	b1 := sequencerBlock(t, 1, common.Hash{}, txs, false)
+	if err := DB_OPs.EnrichBlockAccountNoncesWithPredicted(b1, created); err != nil {
+		t.Fatalf("stamp block 1: %v", err)
+	}
+	err = BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil)
+	if !errors.Is(err, BlockProcessing.ErrApplyHalted) {
+		t.Fatalf("below the height a block carrying both txs must halt apply, got %v", err)
+	}
+	if r, rerr := BlockProcessing.ApplyHaltReason(); rerr != nil || !strings.Contains(r, "native value not conserved") {
+		t.Fatalf("halt reason %q (%v), want the native-value fold failure", r, rerr)
+	}
+}
+
+// The same block with the height active applies on a sequencer and an
+// independent validator: the Bomb's 7 wei are gone and both stores agree.
+func TestContractValueRules_SameBlockDeployCallFromHeight(t *testing.T) {
+	setRevertHeight(t, 0)
+	setValueRulesHeight(t, 1)
+	bomb := contractAddr(acctA, 0)
+	txs := []config.Transaction{
+		deployValueTx(acctA, 0, mustHex(t, binBomb), big.NewInt(7)),
+		callTx(acctA, bomb, 1, calldata("boom(address)", bomb.Bytes()), big.NewInt(0)),
+	}
+	a, b, _ := runSequencerThenValidator(t, [][]config.Transaction{txs}, true, []common.Address{bomb, acctA})
+	if a[bomb] != b[bomb] || a[acctA] != b[acctA] {
+		t.Fatalf("stores differ: bomb %+v / %+v, sender %+v / %+v", a[bomb], b[bomb], a[acctA], b[acctA])
+	}
+	if a[bomb].exists && a[bomb].balance != "0" {
+		t.Fatalf("bomb balance %s, want 0", a[bomb].balance)
+	}
+	if a[acctA].txNonce != 2 {
+		t.Fatalf("sender nonce %d, want 2", a[acctA].txNonce)
+	}
+	if r, err := BlockProcessing.ApplyHaltReason(); err != nil || r != "" {
+		t.Fatalf("apply halted (%q, %v)", r, err)
+	}
+}
