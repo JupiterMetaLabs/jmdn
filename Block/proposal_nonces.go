@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	"gossipnode/DB_OPs"
 	"gossipnode/config"
 	"gossipnode/internal/txrules"
@@ -43,12 +45,16 @@ var errProposalPrediction = errors.New("failed to predict contract-created accou
 // the orchestrator so it can drop them and propose the rest.
 func stampProposalAccountNonces(ctx context.Context, block *config.ZKBlock) error {
 	var refused []BlockProcessing.RefusedTx
+	ruleRefused := make(map[common.Hash]struct{})
 	for i := range block.Transactions {
 		if err := txrules.Check(&block.Transactions[i], block.BlockNumber); err != nil {
 			refused = append(refused, BlockProcessing.RefusedTx{Hash: block.Transactions[i].Hash, Reason: err.Error()})
+			ruleRefused[block.Transactions[i].Hash] = struct{}{}
 		}
 	}
-	predicted, err := BlockProcessing.PredictContractCreatedAccounts(ctx, block)
+	// The gas-rule refusals are dropped for good: the prediction leaves them out
+	// (no simulation, no writes), so it never reports them again as retry.
+	predicted, err := BlockProcessing.PredictContractCreatedAccountsExcluding(ctx, block, ruleRefused)
 	var rerr *BlockProcessing.RefusedTxsError
 	if errors.As(err, &rerr) {
 		refused = append(refused, rerr.Txs...)

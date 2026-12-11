@@ -146,10 +146,6 @@ func submitRawTransaction(c *gin.Context) {
 	})
 }
 
-// checkTransferBasics refuses a transaction the apply path cannot read: a
-// missing value. A remote submission can omit value entirely, and both the
-// signed and internal-deployment paths reach here (SEC-02); a nil value would
-// be dereferenced later.
 // checkTxGasRulesAtIngress refuses, at submission, a transaction that could
 // never be valid in a block: its gas limit is below its intrinsic gas, or its
 // creation code is over the EIP-3860 limit (txrules.CheckStatic). Once
@@ -168,6 +164,10 @@ func checkTxGasRulesAtIngress(tx *config.Transaction) error {
 	return nil
 }
 
+// checkTransferBasics refuses a transaction the apply path cannot read: a
+// missing value. A remote submission can omit value entirely, and both the
+// signed and internal-deployment paths reach here (SEC-02); a nil value would
+// be dereferenced later.
 func checkTransferBasics(tx *config.Transaction) error {
 	if tx.Value == nil {
 		return errors.New("transaction value must not be nil")

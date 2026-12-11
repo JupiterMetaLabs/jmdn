@@ -41,6 +41,14 @@ import (
 // simulation (fail closed: the caller rejects the proposal and the orchestrator
 // retries). An EVM revert is NOT an error — a reverted tx moves no value.
 func PredictContractCreatedAccounts(ctx context.Context, block *config.ZKBlock) ([]common.Address, error) {
+	return PredictContractCreatedAccountsExcluding(ctx, block, nil)
+}
+
+// PredictContractCreatedAccountsExcluding is PredictContractCreatedAccounts
+// for a block whose txs in skip are already refused for good by the caller
+// (they will not be in the proposed block). They are not simulated, record no
+// writes and are not reported again.
+func PredictContractCreatedAccountsExcluding(ctx context.Context, block *config.ZKBlock, skip map[common.Hash]struct{}) ([]common.Address, error) {
 	if block == nil || !execbridge.Enabled() {
 		return nil, nil
 	}
@@ -113,6 +121,9 @@ func PredictContractCreatedAccounts(ctx context.Context, block *config.ZKBlock) 
 
 	for i := range block.Transactions {
 		tx := block.Transactions[i]
+		if _, skipped := skip[tx.Hash]; skipped {
+			continue
+		}
 		if !valueRules && tx.From != nil {
 			if _, held := heldSenders[*tx.From]; held {
 				holdBack(&tx, "an earlier transaction from the same sender is held back")
