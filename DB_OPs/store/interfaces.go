@@ -72,6 +72,9 @@ type AccountStore interface {
 	// canonical order, cursor = last row's address ("" = start). Prefer it for
 	// full scans — OFFSET paging is O(N^2) over a whole listing.
 	ListAccountsAfter(ctx context.Context, after string, limit int) ([]*Account, error)
+	// ListAccountLeavesAfter is ListAccountsAfter reading only the P2.5
+	// state-fingerprint leaf columns (same rows, same order, same cursor).
+	ListAccountLeavesAfter(ctx context.Context, after string, limit int) ([]thebegateway.AccountLeafRecord, error)
 	CountAccounts(ctx context.Context) (uint64, error)
 	GetAccountsByNonces(ctx context.Context, nonces []uint64) ([]*Account, error)
 }

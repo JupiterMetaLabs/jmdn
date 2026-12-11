@@ -33,7 +33,7 @@ import (
 // Order: canonical ascending LOWER(address) (node-independent, matching
 // consensushash.normAddr — the P2.5 fingerprint folds accounts in exactly this
 // order). The cursor is the last returned address (keyset), so each page is an
-// index range scan (idx_accounts_address_lower) instead of an OFFSET that
+// index range scan (idx_accounts_address_lower_leaf) instead of an OFFSET that
 // re-sorted the whole table: the fingerprint scan, which runs on every applied
 // block, went from O(N^2/page) to O(N).
 func ListAccountsPaginatedFrom(conn *config.PooledConnection, limit int, seekKey []byte, _ string) ([]*Account, []byte, error) {

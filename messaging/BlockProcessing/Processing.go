@@ -409,6 +409,7 @@ func ProcessBlockTransactionsAndStore(logger_ctx context.Context, block *config.
 var diskCheck = diskguard.Check
 
 func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock, accountsClient *config.PooledConnection, store func() error) error {
+	entryTime := time.Now()
 	// Hold the block-apply gate for the whole apply (transactions, rollback,
 	// post-apply checks, apply-halt record), so shutdown never closes ThebeDB
 	// in the middle of it (DB_OPs.CloseThebeDBGated).
@@ -458,12 +459,25 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 	span_ctx, span := logger().Tracer("BlockProcessing").Start(logger_ctx, "BlockProcessing.ProcessBlockTransactions")
 	defer span.End()
 
-	startTime := time.Now().UTC()
+	// applyStart keeps Go's monotonic clock reading (UTC() strips it), so the
+	// phase timings cannot go negative or skew on a wall-clock step.
+	applyStart := time.Now()
+	startTime := applyStart.UTC()
 	span.SetAttributes(
 		attribute.Int64("block_number", int64(block.BlockNumber)),
 		attribute.String("block_hash", block.BlockHash.Hex()),
 		attribute.Int("transaction_count", len(block.Transactions)),
 	)
+
+	// One "Block apply phases" summary per applied block (success or failure);
+	// none for a block that was already applied.
+	phases := newApplyPhases(entryTime, applyStart)
+	applyOutcome := "failed"
+	defer func() {
+		if phases != nil {
+			phases.emit(span_ctx, block, applyOutcome)
+		}
+	}()
 
 	// Check if block was already processed.
 	// Dual-read value-aware guard (accountsdb authoritative, defaultdb
@@ -477,6 +491,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		return fmt.Errorf("block-processed marker read failed (fail closed): %w", err)
 	}
 	if processed {
+		phases = nil
 		span.SetAttributes(attribute.String("status", "already_processed"))
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration))
@@ -492,6 +507,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		advanceAppliedAnchor(span_ctx, accountsClient, block.BlockNumber)
 		return nil
 	}
+	phases.mark(phaseMarkerCheck)
 
 	// Disk guard (2026-11-30 incident): refuse the block before it touches
 	// state while a data volume is nearly full. Retryable: nothing is written,
@@ -536,6 +552,8 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		}
 	}
 
+	phases.mark(phasePrep)
+
 	// Store original state to enable rollback - captures balance + nonce + txcount atomically
 	originalState := make(map[common.Address]AccountSnapshot)
 	affectedAccounts := affectedAccountsForBlock(block)
@@ -556,6 +574,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		}
 		originalState[addr] = snap
 	}
+	phases.mark(phaseSnapshot)
 	span.SetAttributes(attribute.Int("sorted_transactions", len(block.Transactions)))
 
 	logger().Info(span_ctx, "Starting block processing",
@@ -584,6 +603,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		span.SetAttributes(attribute.String("status", "marker_prefilter_failed"))
 		return fmt.Errorf("block %d: tx_processed marker prefilter failed (fail closed): %w", block.BlockNumber, err)
 	}
+	phases.mark(phasePrefilter)
 
 	// Track successfully processed transactions for rollback bookkeeping (their
 	// markers must be revoked if a later tx hard-fails).
@@ -668,7 +688,9 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		inGroup := grouped && !(execbridge.Enabled() && execbridge.Get().IsContractTx(&tx))
 		if inGroup {
 			if group == nil {
+				lockStart := time.Now()
 				DB_OPs.LockStateApply()
+				phases.lockWait += time.Since(lockStart)
 				group = newApplyGroup(accountsClient)
 			}
 			staged := len(group.hashes)
@@ -885,6 +907,8 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		}
 	}
 
+	phases.mark(phaseTxs)
+
 	// D-67: state-fingerprint verification runs BEFORE the block-processed marker
 	// is written, and a mismatch ROLLS BACK this block's applied+marked prefix.
 	// The old order wrote the marker first and checked the fingerprint after: a
@@ -983,9 +1007,16 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		}
 		return fmt.Errorf("block %d: %w", block.BlockNumber, ferr)
 	}
+	phases.mark(phaseGroupCommit)
 
 	if execbridge.Enabled() {
-		fp, fperr := DB_OPs.ComputeAccountStateFingerprintV1(span_ctx)
+		fp, fpStats, fperr := DB_OPs.ComputeAccountStateFingerprintV1WithStats(span_ctx)
+		phases.fp, phases.fpComputed = fpStats, true
+		phases.mark(phaseFingerprint)
+		span.SetAttributes(
+			attribute.Int("fingerprint_accounts", fpStats.Accounts),
+			attribute.Float64("fingerprint_ms", ms(phases.dur[phaseFingerprint])),
+		)
 		if fperr != nil {
 			if didCommitContractState(block.BlockHash) {
 				// Every tx is applied and marked, so nothing is partial: keep the
@@ -1119,6 +1150,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 			)
 			return err
 		}
+		phases.mark(phaseStore)
 	}
 
 	// tx_processed markers are committed atomically with each tx's
@@ -1148,6 +1180,8 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		}
 		span.SetAttributes(attribute.Int("atomically_committed_transactions", len(successfullyProcessedTxs)))
 	}
+	phases.mark(phaseBlockMarker)
+	applyOutcome = "success"
 
 	duration := time.Since(startTime).Seconds()
 	span.SetAttributes(

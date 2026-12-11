@@ -153,6 +153,10 @@ func (h *compositeHandle) ListAccountsAfter(ctx context.Context, after string, l
 	return h.accounts.ListAccountsAfter(ctx, after, limit)
 }
 
+func (h *compositeHandle) ListAccountLeavesAfter(ctx context.Context, after string, limit int) ([]thebegateway.AccountLeafRecord, error) {
+	return h.accounts.ListAccountLeavesAfter(ctx, after, limit)
+}
+
 func (h *compositeHandle) CountAccounts(ctx context.Context) (uint64, error) {
 	return h.accounts.CountAccounts(ctx)
 }

@@ -228,7 +228,7 @@ const (
         LIMIT $1 OFFSET $2`
 
 	// Keyset page over the SAME canonical order as sqlListAccountsPaginated
-	// (ascending LOWER(address)). Served by idx_accounts_address_lower: each page
+	// (ascending LOWER(address)). Served by idx_accounts_address_lower_leaf: each page
 	// is an index range scan of `limit` rows instead of sorting the whole table
 	// and skipping OFFSET rows (which made a full listing O(N^2) and ran on every
 	// block via the state fingerprint and on every FastSync account page).
@@ -242,6 +242,18 @@ const (
 	sqlListAccountsAfter = `
         SELECT address, did_address, balance_wei, nonce, tx_nonce, tx_count_sent, account_type, metadata,
                created_at, updated_at
+        FROM accounts
+        WHERE LOWER(address) > LOWER($1)
+        ORDER BY LOWER(address) ASC, address ASC
+        LIMIT $2`
+
+	// sqlListAccountsAfter restricted to the state-fingerprint leaf columns:
+	// identical WHERE, ORDER BY and LIMIT, so it returns the same rows in the
+	// same order page for page. Every column it reads is in
+	// idx_accounts_address_lower_leaf, so on all-visible pages it is an
+	// index-only scan (no heap fetch per account).
+	sqlListAccountLeavesAfter = `
+        SELECT address, balance_wei, tx_nonce, tx_count_sent
         FROM accounts
         WHERE LOWER(address) > LOWER($1)
         ORDER BY LOWER(address) ASC, address ASC
@@ -909,7 +921,7 @@ func (r *thebeReader) ListAccountsPaginated(ctx context.Context, limit, offset i
 // ListAccountsAfter returns up to limit accounts strictly after the cursor
 // address `after` in canonical (LOWER(address), address) order. after == ""
 // starts from the beginning. The next cursor is the last row's Address.
-// Time: O(limit) index range scan (idx_accounts_address_lower).
+// Time: O(limit) index range scan (idx_accounts_address_lower_leaf).
 func (r *thebeReader) ListAccountsAfter(ctx context.Context, after string, limit int) ([]*AccountRecord, error) {
 	rows, err := r.db.QueryContext(ctx, sqlListAccountsAfter, after, limit)
 	if err != nil {
@@ -924,6 +936,28 @@ func (r *thebeReader) ListAccountsAfter(ctx context.Context, after string, limit
 			return nil, fmt.Errorf("ListAccountsAfter: scan: %w", err)
 		}
 		results = append(results, &rec)
+	}
+	return results, rows.Err()
+}
+
+// ListAccountLeavesAfter is ListAccountsAfter reading only the state-fingerprint
+// leaf columns: the same rows in the same order for the same cursor and limit.
+// The next cursor is the last row's Address.
+// Time: O(limit) index-only range scan (idx_accounts_address_lower_leaf).
+func (r *thebeReader) ListAccountLeavesAfter(ctx context.Context, after string, limit int) ([]AccountLeafRecord, error) {
+	rows, err := r.db.QueryContext(ctx, sqlListAccountLeavesAfter, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("ListAccountLeavesAfter: query: %w", err)
+	}
+	defer rows.Close()
+
+	results := make([]AccountLeafRecord, 0, limit)
+	for rows.Next() {
+		var rec AccountLeafRecord
+		if err := rows.Scan(&rec.Address, &rec.BalanceWei, &rec.TxNonce, &rec.TxCountSent); err != nil {
+			return nil, fmt.Errorf("ListAccountLeavesAfter: scan: %w", err)
+		}
+		results = append(results, rec)
 	}
 	return results, rows.Err()
 }

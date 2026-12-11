@@ -52,10 +52,11 @@ Not a consensus change; nodes can upgrade one at a time.
   does: about 19 s for 4.46M accounts on a 2-core sandbox. To avoid that on a large
   node, create them beforehand without blocking writes:
   ```sql
-  CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_accounts_address_lower ON accounts(LOWER(address), address);
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_accounts_address_lower_leaf ON accounts(LOWER(address), address) INCLUDE (balance_wei, tx_nonce, tx_count_sent);
   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_accounts_nonce ON accounts(nonce);
   ```
-  (Startup then skips them via `IF NOT EXISTS`. If a CONCURRENTLY build fails it
+  (Startup then skips them via `IF NOT EXISTS`, and drops the older
+  `idx_accounts_address_lower` if it is still there. If a CONCURRENTLY build fails it
   leaves an INVALID index that `IF NOT EXISTS` will not rebuild — drop it first.)
 - Default total is 24 connections per node (was 10). Check `max_connections`
   on any Postgres shared by several nodes.
