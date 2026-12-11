@@ -12,7 +12,7 @@ jmdn serves these non-Ethereum methods on its JSON-RPC port (`-facade`, default 
 
 Returns the block hash of each height in an inclusive range, for comparing nodes' recent blocks (fork detection). The node reads only the height and hash of the blocks in the range, in one range scan of the `blocks` primary key. It does not read the ZK proof, the transactions or the L1 finality, and is not cached. `eth_getBlockByNumber` reads the proof, the transactions and the L1 finality for each block.
 
-**Params:** `[from, to]`. Each is a hex quantity (`"0x1f"`), a JSON number (`31`) or a decimal string (`"31"`). Tags such as `"latest"` are not accepted: read the tip with `eth_blockNumber` first.
+**Params:** `[from, to]`. Each is a hex quantity (`"0x1f"`), a JSON number (`31`) or a decimal string (`"31"`, at most 9223372036854775807, the largest storable height). Tags such as `"latest"` are not accepted: read the tip with `eth_blockNumber` first.
 
 **Result:** an array of `{"number": "0x<hex>", "hash": "0x<64 hex digits>"}`, in ascending height order. A height the node has no block for (above its tip, or not stored) is left out, so a range with no blocks returns `[]`. `hash` is the value `eth_getBlockByNumber` returns as `hash` for the same block; `number` is encoded the same way as that method's `number`.
 

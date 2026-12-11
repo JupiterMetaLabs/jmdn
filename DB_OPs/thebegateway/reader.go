@@ -789,18 +789,23 @@ func (r *thebeReader) GetBlockHashes(ctx context.Context, numbers []uint64) (map
 // be stored (BIGINT) and are not sent to Postgres.
 // Time: O(to-from+1) — single range scan on the blocks primary key.
 func (r *thebeReader) GetBlockHashRange(ctx context.Context, from, to uint64) ([]BlockHashRef, error) {
-	if from > to || from > math.MaxInt64 {
+	if from > to {
 		return []BlockHashRef{}, nil
 	}
-	if to > math.MaxInt64 {
-		to = math.MaxInt64
+	if from > math.MaxInt64 { // no storable height in range (block_number is BIGINT)
+		return []BlockHashRef{}, nil
 	}
-	rows, err := r.db.QueryContext(ctx, sqlGetBlockHashRange, int64(from), int64(to)) //nolint:gosec // both bounded by math.MaxInt64 above.
+	fromI64 := int64(from) //nolint:gosec // from <= math.MaxInt64, checked just above.
+	toI64 := int64(math.MaxInt64)
+	if to <= math.MaxInt64 {
+		toI64 = int64(to) //nolint:gosec // to <= math.MaxInt64 in this branch.
+	}
+	rows, err := r.db.QueryContext(ctx, sqlGetBlockHashRange, fromI64, toI64)
 	if err != nil {
 		return nil, fmt.Errorf("GetBlockHashRange: query: %w", err)
 	}
 	defer rows.Close()
-	out := make([]BlockHashRef, 0, min(to-from+1, 64))
+	out := make([]BlockHashRef, 0, min(uint64(toI64-fromI64)+1, 64)) //nolint:gosec // toI64 >= fromI64 >= 0.
 	for rows.Next() {
 		var n int64
 		var hash string

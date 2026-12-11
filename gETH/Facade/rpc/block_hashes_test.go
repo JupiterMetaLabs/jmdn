@@ -168,6 +168,7 @@ func TestGetBlockHashes_InvalidParams(t *testing.T) {
 		{"signed decimal", []any{"+1", "5"}},
 		{"decimal with space", []any{" 1", "5"}},
 		{"decimal above uint64", []any{"1", "18446744073709551616"}},
+		{"decimal above int64", []any{"1", "9223372036854775808"}},
 		{"bool", []any{true, "0x5"}},
 		{"null", []any{nil, "0x5"}},
 		{"object", []any{map[string]any{"blockNumber": "0x1"}, "0x5"}},

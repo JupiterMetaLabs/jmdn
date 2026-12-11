@@ -1470,7 +1470,9 @@ func parseRangeHeightParam(v any) (uint64, error) {
 				return 0, errors.New("height must be a hex quantity, a number or a decimal string")
 			}
 		}
-		n, err := strconv.ParseUint(x, 10, 64)
+		// bitSize 63: a decimal height must fit in blocks.block_number (BIGINT),
+		// so it converts to int64 without loss further down.
+		n, err := strconv.ParseUint(x, 10, 63)
 		if err != nil {
 			return 0, errors.New("invalid block height")
 		}
