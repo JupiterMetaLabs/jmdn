@@ -52,13 +52,11 @@ func endPubSubMessage() *PubSubMessages.GossipMessage {
 	return &PubSubMessages.GossipMessage{Data: &PubSubMessages.Message{RoundID: "round-1"}}
 }
 
-// The adapter never releases the consensus channel. On END_PUBSUB,
-// SubscriptionService has already released that channel's round-scoped
-// subscription once (its keyed routing handler, #333) before it calls the
-// adapter, so an Unsubscribe here would be a second release: it would drop
-// another caller's reference, or fail when none is left. The test runs the
-// adapter alone, with the routing handler still registered, and checks that
-// the adapter leaves it in place.
+// The adapter never releases the consensus channel. A validator keeps its
+// keyed routing handler (#333) for the life of the node, and END_PUBSUB does
+// not release it, so an Unsubscribe here would take the validator off
+// consensus until the next subscription request. The test runs the adapter
+// with the routing handler registered and checks that it is left in place.
 func TestHandleEndPubSub_KeepsConsensusRoutingHandler(t *testing.T) {
 	channel := config.PubSub_ConsensusChannel
 	gps := newAdapterTestGPS(t, channel)

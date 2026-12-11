@@ -10,15 +10,14 @@ import (
 	"gossipnode/config/settings"
 )
 
-// The consensus channel's subscription on a validator is round-scoped
-// (config.PubSub_ConsensusChannel): an END_PUBSUB the node accepts releases
-// it, and the next round's subscription request registers the routing
-// handler again. This pins that contract after #333 made the handler keyed:
-// one END_PUBSUB takes the topic from (1, 1) to unsubscribed, and the next
-// request restores (1, 1). Who may send END_PUBSUB is decided before this
-// point (sequencerControlAllowed, H5); here it comes from the pinned
-// sequencer, signed, as on a production validator.
-func TestEndPubSub_ReleasesConsensusRoutingUntilTheNextRequest(t *testing.T) {
+// A validator keeps its consensus routing subscription for the life of the
+// node. Since #333 the topic has one keyed routing handler, so releasing it on
+// END_PUBSUB would leave the validator deaf to consensus until the next
+// subscription request; and where no sequencer pin is enforced any peer could
+// send END_PUBSUB and do that every round. END_PUBSUB is therefore logged and
+// forwarded to the BFT adapter only: the subscription stays at (1, 1) whoever
+// sends it, and the next round's request adds nothing.
+func TestEndPubSub_KeepsConsensusRoutingSubscription(t *testing.T) {
 	channel := config.PubSub_ConsensusChannel
 	gps := newLeakTestGPS(t, newLeakTestHost(t))
 	clearChannel(t, gps, channel)
@@ -54,7 +53,7 @@ func TestEndPubSub_ReleasesConsensusRoutingUntilTheNextRequest(t *testing.T) {
 			RoundID: "1-test",
 		},
 	}
-	// From any other peer it is dropped before it reaches the release.
+	// From any other peer it is dropped by the sequencer check.
 	forged := *end
 	forged.Sender = controlTestPeer(t)
 	if err := svc.handleReceivedMessage(context.Background(), &forged); err != nil {
@@ -67,14 +66,14 @@ func TestEndPubSub_ReleasesConsensusRoutingUntilTheNextRequest(t *testing.T) {
 	if err := svc.handleReceivedMessage(context.Background(), end); err != nil {
 		t.Fatalf("handleReceivedMessage(END_PUBSUB): %v", err)
 	}
-	if ref, handlers, ok := sm.TopicStats(channel); ok {
-		t.Fatalf("after END_PUBSUB: still subscribed (ref_count=%d handlers=%d), want released", ref, handlers)
+	if ref, handlers, ok := sm.TopicStats(channel); !ok || ref != 1 || handlers != 1 {
+		t.Fatalf("after the sequencer's END_PUBSUB: (ref_count, handlers, ok) = (%d, %d, %v), want (1, 1, true): the routing subscription must survive", ref, handlers, ok)
 	}
 
 	if err := NewSubscriptionService(gps).HandleStreamSubscriptionRequest(context.Background(), channel); err != nil {
 		t.Fatalf("next round's request: %v", err)
 	}
 	if ref, handlers, ok := sm.TopicStats(channel); !ok || ref != 1 || handlers != 1 {
-		t.Fatalf("after the next request: (ref_count, handlers, ok) = (%d, %d, %v), want (1, 1, true)", ref, handlers, ok)
+		t.Fatalf("after the next request: (ref_count, handlers, ok) = (%d, %d, %v), want (1, 1, true): nothing added", ref, handlers, ok)
 	}
 }

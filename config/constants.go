@@ -121,8 +121,10 @@ const (
 	Delimiter               = 0x1E
 	PubSub_ConsensusChannel = "pubsub-consensus/3.0.0" // v3 protocol: chain-id-bound votes + vote sync-gate + ConsensusHash/v4-vote rollout isolation
 	// PubSub_L1CommitChannel is a persistent topic for L1 finality broadcasts.
-	// It is deliberately separate from PubSub_ConsensusChannel, whose
-	// subscriptions are round-scoped (unsubscribed on END_PUBSUB).
+	// It is deliberately separate from PubSub_ConsensusChannel, which the
+	// sequencer subscribes and releases per round (CleanupSubscriptions);
+	// validators keep their consensus routing subscription (END_PUBSUB does
+	// not release it).
 	PubSub_L1CommitChannel = "pubsub-l1-commit"
 	Pubsub_CRDTSync        = "pubsub-crdt-sync"
 	// PubSub_BlockPropagation is a persistent topic for fanning finalized,

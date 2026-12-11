@@ -196,20 +196,13 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 			ion.Bool("success", msg.Data.ConsensusSuccess),
 			ion.String("function", "SubscriptionService.handleReceivedMessage"))
 
-		// CRITICAL FIX: Always unsubscribe when receiving END_PUBSUB to prevent resource accumulation
-		// This MUST happen regardless of whether bftAdapter exists
-		if err := Connector.Unsubscribe(s.pubSub, config.PubSub_ConsensusChannel); err != nil {
-			logger().Warn(logger_ctx, "Failed to unsubscribe from consensus channel (non-fatal)",
-				ion.String("error", err.Error()),
-				ion.String("topic", config.PubSub_ConsensusChannel),
-				ion.String("function", "SubscriptionService.handleReceivedMessage"))
-			// Don't return error - cleanup failure shouldn't stop processing
-		} else {
-			logger().Info(logger_ctx, "Successfully unsubscribed from consensus channel", //hotpath:ok once per round
-				ion.String("topic", config.PubSub_ConsensusChannel),
-				ion.String("round_id", msg.Data.RoundID),
-				ion.String("function", "SubscriptionService.handleReceivedMessage"))
-		}
+		// The consensus routing subscription is kept, not released. Since #333
+		// the topic has one keyed routing handler per pubsub instance, which no
+		// longer accumulates, so there is nothing to clean up per round; and
+		// releasing it here would leave this validator deaf to consensus until
+		// the next subscription request. Where no sequencer pin is enforced
+		// (sequencerid.AuthorizeSender), any peer could send END_PUBSUB and do
+		// that every round. The BFT adapter, if any, still gets the message.
 
 		if s.bftAdapter != nil {
 			return s.bftAdapter.HandleEndPubSub(msg)

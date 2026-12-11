@@ -141,13 +141,12 @@ func (adapter *BFTPubSubAdapter) HandleEndPubSub(msg *PubSubMessages.GossipMessa
 	log.Printf("🏁 BFT: END_PUBSUB for round %s - unsubscribing from %s", msg.Data.RoundID, adapter.channelName)
 
 	// Release this adapter's subscription on its own channel, but not on the
-	// consensus channel: SubscriptionService's END_PUBSUB case has already
-	// released that round-scoped subscription once for this message (its
-	// keyed routing handler, #333; the next round's subscription request
-	// registers it again), so a second Unsubscribe here would drop another
-	// caller's reference, or fail when none is left. Unreachable today (no
-	// caller passes SubscriptionService an adapter factory); guarded so it
-	// stays harmless.
+	// consensus channel: there the only handler is SubscriptionService's
+	// keyed routing handler (#333), which a validator keeps for the life of
+	// the node (END_PUBSUB does not release it), so an Unsubscribe here would
+	// take the validator off consensus until the next subscription request.
+	// Unreachable today (no caller passes SubscriptionService an adapter
+	// factory); guarded so it stays harmless.
 	if adapter.channelName == config.PubSub_ConsensusChannel {
 		log.Printf("BFT: END_PUBSUB on %s - keeping the shared routing subscription", adapter.channelName)
 	} else if err := Subscription.Unsubscribe(adapter.gps, adapter.channelName); err != nil {
