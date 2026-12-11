@@ -100,6 +100,11 @@ type ThebeReader interface {
 	// GetBlockHashes returns the stored BlockHash of each listed height that
 	// has a block; heights without one are absent. Reads only those rows.
 	GetBlockHashes(ctx context.Context, numbers []uint64) (map[uint64]string, error)
+	// GetBlockHashRange returns (height, stored BlockHash) of every block in
+	// [from, to], ascending; heights without a block are absent. One range
+	// scan of the blocks primary key reading only those two columns; never
+	// cached.
+	GetBlockHashRange(ctx context.Context, from, to uint64) ([]BlockHashRef, error)
 	GetAccountByDID(ctx context.Context, did string) (*AccountRecord, error)
 	BulkGetAccounts(ctx context.Context, addresses []string) ([]*AccountRecord, error)
 	ListAccounts(ctx context.Context, limit int) ([]*AccountRecord, error)

@@ -93,6 +93,11 @@ func (h *compositeHandle) GetBlockHashes(ctx context.Context, numbers []uint64) 
 	return h.blocks.GetBlockHashes(ctx, numbers)
 }
 
+// GetBlockHashRange delegates to the cache-decorated BlockStore (pass-through).
+func (h *compositeHandle) GetBlockHashRange(ctx context.Context, from, to uint64) ([]thebegateway.BlockHashRef, error) {
+	return h.blocks.GetBlockHashRange(ctx, from, to)
+}
+
 // BulkGetBlocks delegates to the cache-decorated BlockStore.
 func (h *compositeHandle) BulkGetBlocks(ctx context.Context, from, to uint64) ([]*thebegateway.BlockRecord, error) {
 	return h.blocks.BulkGetBlocks(ctx, from, to)

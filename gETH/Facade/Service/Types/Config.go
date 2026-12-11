@@ -28,6 +28,13 @@ type Block struct {
 	L1BlockNumber uint64 `json:"l1BlockNumber"`
 }
 
+// BlockHashEntry is one block's height and hash (jmdt_getBlockHashes). Hash
+// is the same bytes as BlockHeader.Hash for that block.
+type BlockHashEntry struct {
+	Number uint64
+	Hash   []byte
+}
+
 type BlockHeader struct {
 	ParentHash          []byte `json:"parenthash"`
 	StateRoot           []byte `json:"stateroot"`

@@ -77,6 +77,13 @@ type AccountLeafRecord struct {
 	TxCountSent uint64 // BIGINT
 }
 
+// BlockHashRef is the (height, hash) pair of one `blocks` row, as listed by
+// GetBlockHashRange. BlockHash is the stored block_hash text, trimmed.
+type BlockHashRef struct {
+	BlockNumber uint64 // BIGINT PK
+	BlockHash   string // CHAR(66), as stored
+}
+
 // BlockRecord maps to the `blocks` SQL table.
 // Derived from config.ZKBlock fields.
 type BlockRecord struct {
