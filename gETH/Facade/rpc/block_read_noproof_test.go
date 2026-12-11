@@ -413,6 +413,37 @@ func TestLatestL1CommitBlock_ColdScanL1ReadErrorIsReturned(t *testing.T) {
 	}
 }
 
+// The hit block's own L1 re-read (inside the block read) failing must not make
+// the scan skip to an older committed block: the scan's read is authoritative.
+func TestLatestL1CommitBlock_ColdScanHitReReadErrorKeepsHit(t *testing.T) {
+	f := newFixtureStore()
+	useStore(t, f)
+	want, err := fullReadByNumberJSON(t, 105, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads105 := 0
+	f.onL1Read = func(n uint64) {
+		if n == 105 {
+			reads105++
+			if reads105 == 2 { // the block read's re-read, after the scan's read
+				f.l1Err[105] = errors.New("read l1_finality: i/o timeout")
+			}
+		}
+	}
+	b, err := (&Service.ServiceImpl{}).LatestL1CommitBlock(context.Background())
+	if err != nil || b == nil {
+		t.Fatalf("LatestL1CommitBlock = %v, %v; want block 105", b, err)
+	}
+	got, err := json.Marshal(marshalBlock(b, false, testChainID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %s\nwant block 105 %s", got, want)
+	}
+}
+
 // The cold scan is bounded by the request: a cancelled or expired context
 // stops it with the context's error instead of reading on through up to
 // 10 000 blocks.

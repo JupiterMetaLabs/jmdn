@@ -377,7 +377,7 @@ func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, er
 		// any error is a real read failure: stop rather than answer with an
 		// older block (it would not be the latest L1 commit) or keep querying
 		// a failing database for up to maxScan heights.
-		l1TxHash, _, err := DB_OPs.GetL1CommitForBlockContext(opCtx, uint64(n))
+		l1TxHash, l1BlockNumber, err := DB_OPs.GetL1CommitForBlockContext(opCtx, uint64(n))
 		if err != nil {
 			return nil, fmt.Errorf("LatestL1CommitBlock: L1 finality of block %d: %w", n, err)
 		}
@@ -391,9 +391,15 @@ func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, er
 			}
 			return nil, fmt.Errorf("LatestL1CommitBlock: block %d: %w", n, err)
 		}
-		if zkBlock == nil || zkBlock.L1TxHash == "" {
+		if zkBlock == nil {
 			continue
 		}
+		// The block read re-reads L1 finality and drops a failed read
+		// silently; the scan's own read decided this is the hit, so its
+		// values are authoritative (an empty L1TxHash here would make the
+		// scan answer with an older committed block).
+		zkBlock.L1TxHash = l1TxHash
+		zkBlock.L1BlockNumber = l1BlockNumber
 		return Utils.ConvertZKBlockToBlock(zkBlock)
 	}
 
