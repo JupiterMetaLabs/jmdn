@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,11 @@ func TestGetBlockHashes_ParamForms(t *testing.T) {
 			t.Fatalf("params %#v: got %+v (err %+v), service asked %d..%d", f, got, resp.Error, svc.from, svc.to)
 		}
 	}
+	// The largest storable height is accepted as a decimal string.
+	svc0 := newHashesService()
+	if resp, _ := callBlockHashes(t, svc0, "9223372036854775807", "9223372036854775807"); resp.Error != nil || svc0.from != math.MaxInt64 || svc0.to != math.MaxInt64 {
+		t.Fatalf("decimal MaxInt64: err %+v, service asked %d..%d", resp.Error, svc0.from, svc0.to)
+	}
 	// Single height, and the full 64-height window.
 	svc := newHashesService(0)
 	if resp, got := callBlockHashes(t, svc, "0x0", float64(0)); resp.Error != nil || len(got) != 1 {
@@ -168,7 +174,8 @@ func TestGetBlockHashes_InvalidParams(t *testing.T) {
 		{"signed decimal", []any{"+1", "5"}},
 		{"decimal with space", []any{" 1", "5"}},
 		{"decimal above uint64", []any{"1", "18446744073709551616"}},
-		{"decimal above int64", []any{"1", "9223372036854775808"}},
+		{"decimal above int64", []any{"9223372036854775808", "9223372036854775808"}},
+		{"decimal range crossing int64", []any{"9223372036854775800", "9223372036854775808"}},
 		{"bool", []any{true, "0x5"}},
 		{"null", []any{nil, "0x5"}},
 		{"object", []any{map[string]any{"blockNumber": "0x1"}, "0x5"}},
