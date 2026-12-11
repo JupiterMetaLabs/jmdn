@@ -96,10 +96,10 @@ jobs:
       # WHICH line it reads: setup-go v6 and later prefer the `toolchain`
       # directive and fall back to `go` only when it is absent. That matters —
       # go.mod declares `go 1.27.0` (the language floor) and `toolchain
-      # go1.27.4` (the compiler that must build this, because go1.27.4 carries
+      # go1.27.5` (the compiler that must build this, because go1.27.5 carries
       # the fix for GO-2026-6859, an HTTP/1 crash reachable from our public RPC
       # surface). On setup-go v5 this step installed 1.27.0 and only reached
-      # 1.27.4 via Go's own toolchain auto-download; from v6 it installs 1.27.4
+      # 1.27.5 via Go's own toolchain auto-download; from v6 it installs 1.27.5
       # directly. Do not "simplify" go.mod by dropping the toolchain line.
       - name: Set up Go
         uses: actions/setup-go@v7.1.0

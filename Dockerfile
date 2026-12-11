@@ -17,7 +17,9 @@
 # Base images are pinned by digest (multi-arch index) so a rebuilt tag upstream
 # cannot change what we ship. To update: pick the new tag, read its index
 # digest (docker buildx imagetools inspect <image>:<tag>), replace both here.
-# go1.27.4 fixes GO-2026-6859 (net/http MaxBytesReader header race, an HTTP/1
+# go1.27.5 fixes GO-2026-7039, -7049, -7051 and -7052 (net/http, HTTP/2 and
+# mime/multipart denial-of-service fixes). go1.27.4 fixed GO-2026-6859 (net/http
+# MaxBytesReader header race, an HTTP/1
 # server crash) — reachable here from gatekeeper.ServeHTTP, rpc.WSServer and
 # metrics.StartMetricsServer, i.e. the public RPC surface.
 #
@@ -27,8 +29,8 @@
 # leaves the vulnerable stdlib in the released binary.
 #
 # Index (multi-arch manifest list) digest, matching the amd64/arm64 matrix in
-# docker.yml. Verify with: docker buildx imagetools inspect golang:1.27.4-bookworm
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS builder
+# docker.yml. Verify with: docker buildx imagetools inspect golang:1.27.5-bookworm
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
 
 # Build only with the pinned image's toolchain; never download another one at
 # build time. Bump the base image when go.mod needs a newer Go.

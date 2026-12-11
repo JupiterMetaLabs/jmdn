@@ -7,6 +7,10 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- **Go 1.27.5, golang.org/x/net v0.64.0 and pion/dtls v3.1.14.** They close the advisories govulncheck reports as reachable, published 2026-12-08 and 2026-12-09: GO-2026-7039, -7049, -7051 and -7052 (Go standard library net/http, HTTP/2 and multipart) and GO-2026-7068 and -7069 (pion/dtls client authentication). No code change. The Docker builder image moves to golang:1.27.5-bookworm.
+
 ### Added
 
 - **New RPC method `jmdt_getBlockHashes(from, to)` returns the hashes of up to 64 heights.** It reads only the height and hash of the blocks in the range, in one range scan of the `blocks` primary key (`SELECT block_number, block_hash FROM blocks WHERE block_number BETWEEN $1 AND $2 ORDER BY block_number`). It does not read the ZK proof, the transactions or the L1 finality, and is not cached. Fleet status compared the last 16 heights of each node with a batch of `eth_getBlockByNumber`, which reads all of those for every block. Params are hex quantities, JSON numbers or decimal strings, inclusive; the result is `[{"number","hash"}]` in ascending order, with heights the node has no block for left out (`[]` if none). `hash` is the value `eth_getBlockByNumber` returns. Fewer than two params, a height that does not parse, `from` above `to` or more than 64 heights is `-32602`. Same rate limit and access line as other methods; no other log line on success (a database failure is logged at ERROR, as for other methods). Docs: `docs/rpc-jmdt.md`. Tests: `gETH/Facade/rpc/block_hashes_test.go` (params, limits, order, and the same hash as `eth_getBlockByNumber` through the real service with no proof, transaction or L1 finality read), `DB_OPs/block_hash_range_test.go`, `DB_OPs/thebegateway/blockhashes_pg_test.go` (`pgtest`).

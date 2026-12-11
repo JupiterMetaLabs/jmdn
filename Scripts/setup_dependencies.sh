@@ -47,7 +47,7 @@ source "${SCRIPT_DIR}/lib/platform.sh"
 # Config
 GO_INSTALL_DIR="/usr/local"
 # Pinned versions installed by this script (Go must satisfy go.mod)
-GO_FALLBACK_VER="1.27.3"
+GO_FALLBACK_VER="1.27.5"
 YGG_FALLBACK_VER="0.5.12"
 PG_APP_USER="${PG_APP_USER:-thebedb}"
 # No shared default password: generate a unique one unless the caller sets it.
