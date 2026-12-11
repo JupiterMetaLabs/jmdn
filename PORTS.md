@@ -120,7 +120,9 @@ This document describes every port used by a JMDN node, its security posture, an
 - **Port**: `8081` (`ports.metrics`, default `0` = disabled; bind `binds.metrics`, default `127.0.0.1`)
 - **Protocol**: HTTP — serves `/metrics` and nothing else.
 - **Purpose**: Observability — scraped by Prometheus.
+- **Auth**: none (plain HTTP).
 - **Recommendation**: Bind to localhost (`127.0.0.1`) or an internal network only. Never expose to the public internet.
+- **Metrics**: node-status metrics (block height, block-apply timing and halt, build info) are listed in [docs/metrics.md](./docs/metrics.md).
 
 ---
 

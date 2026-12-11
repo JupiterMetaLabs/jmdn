@@ -14,6 +14,7 @@ import (
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/execbridge"
+	"gossipnode/metrics"
 	"gossipnode/pkg/diskguard"
 
 	"github.com/JupiterMetaLabs/ion"
@@ -475,7 +476,11 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 	applyOutcome := "failed"
 	defer func() {
 		if phases != nil {
-			phases.emit(span_ctx, block, applyOutcome)
+			total := phases.emit(span_ctx, block, applyOutcome)
+			if applyOutcome == "success" {
+				// jmdn_block_apply_duration_seconds: successful applies only.
+				phases.observe(total)
+			}
 		}
 	}()
 
@@ -1182,6 +1187,9 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 	}
 	phases.mark(phaseBlockMarker)
 	applyOutcome = "success"
+	// The block is applied, stored and marked: raise jmdn_block_height (an
+	// atomic max; concurrent applies of other heights cannot lower it).
+	metrics.NoteBlockHeight(block.BlockNumber)
 
 	duration := time.Since(startTime).Seconds()
 	span.SetAttributes(
