@@ -9,7 +9,7 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- **Go 1.27.5, golang.org/x/net v0.64.0 and pion/dtls v3.1.14.** They close the advisories govulncheck v1.9.0 reports as reachable, published 2026-12-08 and 2026-12-09: GO-2026-7037, -7038, -7039, -7049, -7051 and -7052 (Go standard library: net/http, HTTP/2, mime/multipart and encoding/json) and GO-2026-7068 and -7069 (pion/dtls client authentication); govulncheck on this release reports none. golang.org/x/crypto moves to v0.60.0 only because x/net v0.64.0 requires it (none of the x/crypto packages jmdn imports changed). No code change. The Docker builder image moves to golang:1.27.5-bookworm.
+- **Go 1.27.5, golang.org/x/net v0.64.0 and pion/dtls v3.1.14.** They close the advisories govulncheck v1.9.0 reports as reachable, published 2026-12-08 and 2026-12-09: GO-2026-7037, -7038, -7039, -7049, -7051 and -7052 (Go standard library: net/http, HTTP/2, mime/multipart and encoding/json) and GO-2026-7068 and -7069 (pion/dtls client authentication); GO-2026-7051 and -7052 are also reported in golang.org/x/net, fixed by v0.64.0; govulncheck on this release reports none. golang.org/x/crypto moves to v0.60.0 only because x/net v0.64.0 requires it (none of the x/crypto packages jmdn imports changed). No code change. The Docker builder image moves to golang:1.27.5-bookworm.
 
 ### Added
 
