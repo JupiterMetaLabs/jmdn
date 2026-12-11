@@ -62,7 +62,12 @@ func GetReceiptByHash(mainDBClient *config.PooledConnection, hash string) (*conf
 
 		// cumulativeGasUsed needs every EARLIER transaction's real gas, so the
 		// block's receipts are resolved once, up to this index and no further.
-		crs := blockReceipts(mainDBClient, block, txIndex)
+		// A persisted-receipt read error fails the request: answering with the
+		// reconstruction would report a different status, gas and logs.
+		crs, err := blockReceipts(mainDBClient, block, txIndex)
+		if err != nil {
+			return nil, fmt.Errorf("receipt for %s: %w", normalizedHash, err)
+		}
 		cumulative := cumulativeGasUpTo(gasUsedFrom(block, crs), txIndex)
 		receipt := generateReceiptFromTransaction(tx, block, txIndex, cumulative, receiptAt(crs, txIndex))
 
@@ -130,27 +135,43 @@ func reconstructedGasUsed(tx *config.Transaction) uint64 {
 // transaction's own gasUsed and the cumulative total come from the SAME read:
 // a second, independently classified lookup is how they fell out of step.
 //
-// Best effort: a handle or read failure leaves a nil entry and the caller falls
-// back to the reconstruction rather than failing the RPC.
-func blockReceipts(mainDBClient *config.PooledConnection, blk *config.ZKBlock, upTo uint64) []*store.ContractReceipt {
+// A transaction with no persisted receipt (Found == false, or a not-found
+// error) has a nil entry and the caller uses the reconstruction. Any OTHER
+// read error is returned and nothing is built: the reconstruction differs from
+// the persisted receipt in status, gas used, logs and logs bloom, so
+// substituting it would silently change that receipt and the block's
+// receiptsRoot, logsBloom and cumulative gas for that one response. The
+// lookups stop at the first such error.
+//
+// No handle at all (none set) still means no receipts are available, as
+// before: there is nothing to have failed reading.
+func blockReceipts(mainDBClient *config.PooledConnection, blk *config.ZKBlock, upTo uint64) ([]*store.ContractReceipt, error) {
 	h, herr := getHandle(mainDBClient)
 	if herr != nil {
 		return resolveReceipts(blk, upTo, nil)
 	}
-	return resolveReceipts(blk, upTo, func(txHash string) *store.ContractReceipt {
+	return resolveReceipts(blk, upTo, func(txHash string) (*store.ContractReceipt, error) {
 		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer rcancel()
 		cr, cerr := h.GetContractReceipt(rctx, txHash)
-		if cerr != nil || cr == nil || !cr.Found {
-			return nil
+		if cerr != nil {
+			if IsNotFound(cerr) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("contract receipt read for tx %s: %w", txHash, cerr)
 		}
-		return cr
+		if cr == nil || !cr.Found {
+			return nil, nil
+		}
+		return cr, nil
 	})
 }
 
 // resolveReceipts is blockReceipts with the lookup injected, so the bounds and
 // the fallbacks are testable without a database. lookup may be nil, meaning no
-// receipts are available.
+// receipts are available. lookup returns (nil, nil) for a transaction with no
+// persisted receipt; its first error is returned and no further transaction
+// is looked up.
 //
 // Every transaction is looked up. There is no "this one cannot have a receipt"
 // shortcut: apply decides that by whether the recipient HOLDS CODE
@@ -159,22 +180,26 @@ func blockReceipts(mainDBClient *config.PooledConnection, blk *config.ZKBlock, u
 // with real gas. Skipping it put the 21,000 floor in the cumulative sum while
 // the receipt itself reported the true gas — the very inversion this code is
 // here to remove. A transaction that genuinely has none costs one keyed miss.
-func resolveReceipts(blk *config.ZKBlock, upTo uint64, lookup func(txHash string) *store.ContractReceipt) []*store.ContractReceipt {
+func resolveReceipts(blk *config.ZKBlock, upTo uint64, lookup func(txHash string) (*store.ContractReceipt, error)) ([]*store.ContractReceipt, error) {
 	n := uint64(len(blk.Transactions))
 	if upTo >= n {
 		if n == 0 {
-			return nil
+			return nil, nil
 		}
 		upTo = n - 1
 	}
 	out := make([]*store.ContractReceipt, upTo+1)
 	if lookup == nil {
-		return out
+		return out, nil
 	}
 	for i := uint64(0); i <= upTo; i++ {
-		out[i] = lookup(blk.Transactions[i].Hash.Hex())
+		cr, err := lookup(blk.Transactions[i].Hash.Hex())
+		if err != nil {
+			return nil, err
+		}
+		out[i] = cr
 	}
-	return out
+	return out, nil
 }
 
 // gasUsedFrom returns the gas actually used by each transaction covered by crs:
@@ -277,7 +302,6 @@ func generateReceiptFromTransaction(tx *config.Transaction, block *config.ZKBloc
 		ContractAddress:   contractAddress,
 		Logs:              logs,
 		LogsBloom:         logsBloom,
-		ZKProof:           block.StarkProof,
 		ZKStatus:          block.Status,
 	}
 
@@ -292,28 +316,35 @@ func generateReceiptFromTransaction(tx *config.Transaction, block *config.ZKBloc
 // blk.Transactions, so a header-only block yields none.
 //
 // The index is each transaction's position in the block, which is exactly what
-// the old per-hash path searched the block to recover, and every receipt shares
-// the block's one proof slice instead of owning a copy.
+// the old per-hash path searched the block to recover. No receipt carries the
+// block's ZK proof, so blk need not hold one: the RPC block reads
+// (GetZKBlockByNumberForRPC / GetZKBlockByHashForRPC) do not read it.
 //
-// The per-transaction GetContractReceipt lookup inside
-// generateReceiptFromTransaction is unchanged: it is a small keyed read, and
-// batching it needs a new handle method.
-func ReceiptsOfStoredBlock(mainDBClient *config.PooledConnection, blk *config.ZKBlock) []*config.Receipt {
+// The per-transaction GetContractReceipt lookup (blockReceipts) is unchanged:
+// it is a small keyed read, and batching it needs a new handle method. A
+// transaction with no persisted receipt gets the reconstruction; a real read
+// error (not a not-found) is returned and no receipts are built, so a block
+// response never carries a receiptsRoot / logsBloom computed from a
+// reconstruction that stands in for a receipt that exists.
+func ReceiptsOfStoredBlock(mainDBClient *config.PooledConnection, blk *config.ZKBlock) ([]*config.Receipt, error) {
 	if blk == nil {
-		return nil
+		return nil, nil
 	}
 	if len(blk.Transactions) == 0 {
-		return []*config.Receipt{}
+		return []*config.Receipt{}, nil
 	}
 	receipts := make([]*config.Receipt, len(blk.Transactions))
-	crs := blockReceipts(mainDBClient, blk, uint64(len(blk.Transactions)-1))
+	crs, err := blockReceipts(mainDBClient, blk, uint64(len(blk.Transactions)-1))
+	if err != nil {
+		return nil, fmt.Errorf("receipts of block %d: %w", blk.BlockNumber, err)
+	}
 	used := gasUsedFrom(blk, crs)
 	var cumulative uint64
 	for i := range blk.Transactions {
 		cumulative += used[i]
 		receipts[i] = generateReceiptFromTransaction(&blk.Transactions[i], blk, uint64(i), cumulative, receiptAt(crs, uint64(i)))
 	}
-	return receipts
+	return receipts, nil
 }
 
 // GetReceiptsofBlock returns every receipt in a block, reading the block ONCE.
@@ -338,5 +369,5 @@ func GetReceiptsofBlock(mainDBClient *config.PooledConnection, blockNumber uint6
 	if err != nil {
 		return nil, fmt.Errorf("failed to get block %d for receipts: %w", blockNumber, err)
 	}
-	return ReceiptsOfStoredBlock(mainDBClient, block), nil
+	return ReceiptsOfStoredBlock(mainDBClient, block)
 }

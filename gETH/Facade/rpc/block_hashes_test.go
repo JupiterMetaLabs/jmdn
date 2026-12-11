@@ -284,8 +284,8 @@ func (h *fakeChainHandle) snapshot() map[string]int {
 
 // Through the real Service and DB_OPs, over the same stored block:
 // jmdt_getBlockHashes' "hash" equals eth_getBlockByNumber's "hash", and the
-// new method reads one range and none of the proof, transactions or L1
-// finality that eth_getBlockByNumber reads.
+// new method reads one range and none of the transactions or L1 finality that
+// eth_getBlockByNumber reads (neither reads the proof).
 func TestGetBlockHashes_SameHashAsGetBlockByNumber(t *testing.T) {
 	for _, stored := range []string{
 		"0x5e1f00000000000000000000000000000000000000000000000000000000c0de",
@@ -311,8 +311,11 @@ func TestGetBlockHashes_SameHashAsGetBlockByNumber(t *testing.T) {
 			t.Fatal(err)
 		}
 		fullReads := h.snapshot()
-		if fullReads["GetZKProof"] == 0 || fullReads["GetTransactionsByBlock"] == 0 {
+		if fullReads["GetBlock"] == 0 || fullReads["GetTransactionsByBlock"] == 0 {
 			t.Fatalf("fake does not see eth_getBlockByNumber's reads (%v); the comparison below would prove nothing", fullReads)
+		}
+		if fullReads["GetZKProof"] != 0 {
+			t.Fatalf("eth_getBlockByNumber read the ZK proof (%v)", fullReads)
 		}
 
 		resp, _ := hd.Handle(context.Background(), Request{Jsonrpc: "2.0", Method: "jmdt_getBlockHashes", Params: []any{"0x20", "0x2f"}, ID: 2})

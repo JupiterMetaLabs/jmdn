@@ -323,8 +323,9 @@ type Receipt struct {
 	Logs      []Log  `json:"logs"`       // Array of log entries
 	LogsBloom []byte `json:"logs_bloom"` // Bloom filter for logs
 
-	// ZK-specific fields
-	ZKProof  []byte `json:"zk_proof,omitempty"`  // ZK proof for transaction execution
+	// ZK-specific fields. A receipt does not carry the block's ZK proof: the
+	// proof is a block-level record (~2.66 MB on testnet) that no receipt
+	// response or receipts root uses.
 	ZKStatus string `json:"zk_status,omitempty"` // Status of ZK proof verification
 }
 

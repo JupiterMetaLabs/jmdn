@@ -165,7 +165,18 @@ func StoreL1CommitRange(l1TxHash string, l1BlockNumber, fromBlock, toBlock uint6
 // GetL1CommitForBlock returns the L1 tx hash and L1 block number for an L2
 // block, or ("", 0, nil) when the block is not yet committed to L1.
 func GetL1CommitForBlock(blockNumber uint64) (string, uint64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return GetL1CommitForBlockContext(context.Background(), blockNumber)
+}
+
+// GetL1CommitForBlockContext is GetL1CommitForBlock bounded by ctx as well as
+// its own 10 s read timeout: one l1_finality read, nothing else. The
+// latest-L1-commit scan (Service.LatestL1CommitBlock) uses it to test each
+// block, so a cancelled or expired request stops the scan.
+func GetL1CommitForBlockContext(ctx context.Context, blockNumber uint64) (string, uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	h, err := getHandle(nil)
 	if err != nil {
@@ -177,6 +188,9 @@ func GetL1CommitForBlock(blockNumber uint64) (string, uint64, error) {
 			return "", 0, nil
 		}
 		return "", 0, err
+	}
+	if rec == nil {
+		return "", 0, nil
 	}
 	return rec.Confirmation, rec.L1BlockNumber, nil
 }
@@ -201,30 +215,11 @@ func GetZKBlockByNumber(mainDBClient *config.PooledConnection, blockNumber uint6
 	if convErr != nil {
 		return nil, fmt.Errorf("GetZKBlockByNumber(%d): convert: %w", blockNumber, convErr)
 	}
-	// D-65: restore ZK proof fields. A genuine "no proof row" is fine — proofless
-	// blocks are legitimate and, with D-64, still project fully. But a REAL read
-	// error (connection, decode) must NOT be swallowed: silently returning a block
-	// with empty ProofHash/StarkProof is exactly how a served/reconstructed block
-	// lost its proof and cascaded proofless blocks across the fleet. Surface it.
-	if proof, err := h.GetZKProof(ctx, blockNumber); err == nil {
-		zkProofRecordToZKBlock(proof, blk)
-	} else if !IsNotFound(err) {
-		return nil, fmt.Errorf("GetZKBlockByNumber(%d): zk proof read: %w", blockNumber, err)
+	if err := hydrateBlockProof(ctx, h, blk, blockNumber, "GetZKBlockByNumber"); err != nil {
+		return nil, err
 	}
-	if txRecs, err := h.GetTransactionsByBlock(ctx, blockNumber); err == nil {
-		blk.Transactions = make([]config.Transaction, 0, len(txRecs))
-		for _, r := range txRecs {
-			if t := txRecordToTransaction(r); t != nil {
-				t.Timestamp = uint64(blk.Timestamp) // block time; the tx row has none
-				blk.Transactions = append(blk.Transactions, *t)
-			}
-		}
-	}
-	// Hydrate L1 finality (best-effort — absent until commitRollup mines on L1).
-	if l1rec, err := h.GetL1FinalityForBlock(ctx, blockNumber); err == nil && l1rec != nil {
-		blk.L1TxHash = l1rec.Confirmation
-		blk.L1BlockNumber = l1rec.L1BlockNumber
-	}
+	hydrateBlockTransactions(ctx, h, blk, blockNumber)
+	hydrateBlockL1Finality(ctx, h, blk, blockNumber)
 	return blk, nil
 }
 
@@ -249,14 +244,145 @@ func GetZKBlockHeaderByNumber(blockNumber uint64) (*config.ZKBlock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("GetZKBlockHeaderByNumber: %w", err)
 	}
+	return zkBlockHeaderFromHandle(ctx, h, blockNumber, "GetZKBlockHeaderByNumber")
+}
+
+// zkBlockHeaderFromHandle reads block blockNumber's blocks row from h and
+// converts it. op names the caller in the error.
+func zkBlockHeaderFromHandle(ctx context.Context, h store.ThebeHandle, blockNumber uint64, op string) (*config.ZKBlock, error) {
 	rec, err := h.GetBlock(ctx, blockNumber)
 	if err != nil {
-		return nil, fmt.Errorf("GetZKBlockHeaderByNumber(%d): %w", blockNumber, err)
+		return nil, fmt.Errorf("%s(%d): %w", op, blockNumber, err)
 	}
 	blk, convErr := blockRecordToZKBlock(rec)
 	if convErr != nil {
-		return nil, fmt.Errorf("GetZKBlockHeaderByNumber(%d): convert: %w", blockNumber, convErr)
+		return nil, fmt.Errorf("%s(%d): convert: %w", op, blockNumber, convErr)
 	}
+	return blk, nil
+}
+
+// hydrateBlockProof restores blk's ZK proof fields (ProofHash, StarkProof,
+// Commitment) from its zk_proofs row. op names the caller in the error.
+//
+// D-65: a genuine "no proof row" is fine — proofless blocks are legitimate and,
+// with D-64, still project fully. But a REAL read error (connection, decode)
+// must NOT be swallowed: silently returning a block with empty
+// ProofHash/StarkProof is exactly how a served/reconstructed block lost its
+// proof and cascaded proofless blocks across the fleet. Surface it.
+func hydrateBlockProof(ctx context.Context, h store.ThebeHandle, blk *config.ZKBlock, blockNumber uint64, op string) error {
+	proof, err := h.GetZKProof(ctx, blockNumber)
+	if err == nil {
+		zkProofRecordToZKBlock(proof, blk)
+		return nil
+	}
+	if !IsNotFound(err) {
+		return fmt.Errorf("%s(%d): zk proof read: %w", op, blockNumber, err)
+	}
+	return nil
+}
+
+// hydrateBlockTransactions sets blk.Transactions from the block's transaction
+// rows, each stamped with the block time (the tx row has none). A read error
+// leaves blk.Transactions unset: the block is returned without transactions
+// rather than failing, as the full block reads have always done.
+func hydrateBlockTransactions(ctx context.Context, h store.ThebeHandle, blk *config.ZKBlock, blockNumber uint64) {
+	txRecs, err := h.GetTransactionsByBlock(ctx, blockNumber)
+	if err != nil {
+		return
+	}
+	blk.Transactions = make([]config.Transaction, 0, len(txRecs))
+	for _, r := range txRecs {
+		if t := txRecordToTransaction(r); t != nil {
+			t.Timestamp = uint64(blk.Timestamp)
+			blk.Transactions = append(blk.Transactions, *t)
+		}
+	}
+}
+
+// hydrateBlockL1Finality sets blk's L1 commit fields. Best-effort: they are
+// absent until commitRollup mines on L1, and a read error leaves them empty.
+func hydrateBlockL1Finality(ctx context.Context, h store.ThebeHandle, blk *config.ZKBlock, blockNumber uint64) {
+	if l1rec, err := h.GetL1FinalityForBlock(ctx, blockNumber); err == nil && l1rec != nil {
+		blk.L1TxHash = l1rec.Confirmation
+		blk.L1BlockNumber = l1rec.L1BlockNumber
+	}
+}
+
+// GetZKBlockByNumberForRPC returns block blockNumber for the RPC block reads
+// (eth_getBlockByNumber, the latest-L1-commit lookup, WebSocket newHeads and
+// gRPC GetBlockByNumber) WITHOUT its ZK proof.
+//
+// Those views need the blocks row, the transactions (hashes or full txs, and
+// the receipts and logs bloom built from them) and L1 finality. None of them
+// carries the proof, and the receipts root no longer depends on it (it is
+// Ethereum's receipts trie root, see config/utils.GenerateReceiptRoot), so the
+// zk_proofs row (~2.66 MB on testnet, plus the reader-cache entry a miss
+// writes) is never read.
+//
+// Reads, in order: blocks row; transactions; L1 finality. A blocks-row error
+// is returned (a missing block stays a not-found error); a transaction or L1
+// read error leaves those fields empty, as GetZKBlockByNumber does. Unlike
+// GetZKBlockByNumber, a proof read error cannot fail this read, because the
+// proof is not read.
+//
+// ctx bounds the reads (a cancelled or expired request stops them); each call
+// is also capped at 5 s, as GetZKBlockByNumber is. A nil ctx means
+// context.Background().
+//
+// ProofHash, StarkProof and Commitment are EMPTY. Anything that hashes,
+// re-serves, re-verifies or fingerprints a block MUST use GetZKBlockByNumber.
+func GetZKBlockByNumberForRPC(ctx context.Context, blockNumber uint64) (*config.ZKBlock, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h, err := getHandle(nil)
+	if err != nil {
+		return nil, fmt.Errorf("GetZKBlockByNumberForRPC: %w", err)
+	}
+	blk, err := zkBlockHeaderFromHandle(ctx, h, blockNumber, "GetZKBlockByNumberForRPC")
+	if err != nil {
+		return nil, err
+	}
+	hydrateBlockTransactions(ctx, h, blk, blockNumber)
+	hydrateBlockL1Finality(ctx, h, blk, blockNumber)
+	return blk, nil
+}
+
+// GetZKBlockByHashForRPC is GetZKBlockByNumberForRPC for eth_getBlockByHash and
+// gRPC GetBlockByHash: the blocks row (by hash) and the transactions, never the
+// ZK proof.
+//
+// It keeps GetZKBlockByHash's other semantics: L1 finality is not read
+// (eth_getBlockByHash has never carried l1TxHash/l1BlockNumber), a missing
+// hash is an error, and a transaction read error leaves the block without
+// transactions.
+//
+// ctx bounds the reads as for GetZKBlockByNumberForRPC (5 s cap per call; nil
+// means context.Background()).
+//
+// ProofHash, StarkProof and Commitment are EMPTY. Anything that hashes,
+// re-serves, re-verifies or fingerprints a block MUST use GetZKBlockByHash.
+func GetZKBlockByHashForRPC(ctx context.Context, blockHash string) (*config.ZKBlock, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h, err := getHandle(nil)
+	if err != nil {
+		return nil, fmt.Errorf("GetZKBlockByHashForRPC: %w", err)
+	}
+	rec, err := h.GetBlockByHash(ctx, blockHash)
+	if err != nil {
+		return nil, fmt.Errorf("GetZKBlockByHashForRPC(%s): %w", blockHash, err)
+	}
+	blk, convErr := blockRecordToZKBlock(rec)
+	if convErr != nil {
+		return nil, convErr
+	}
+	hydrateBlockTransactions(ctx, h, blk, rec.BlockNumber)
 	return blk, nil
 }
 
