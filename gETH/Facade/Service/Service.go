@@ -241,7 +241,9 @@ func (s *ServiceImpl) BlockByNumber(ctx context.Context, num *big.Int, fullTx bo
 	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	ZKBlock, err := DB_OPs.ReadZKBlockByNumber(opCtx, nil, num.Uint64())
+	// The RPC read never loads the ZK proof: no field of the response uses it;
+	// see DB_OPs.GetZKBlockByNumberForRPC.
+	ZKBlock, err := DB_OPs.GetZKBlockByNumberForRPC(num.Uint64())
 	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByNumber failed: %v", err), "BlockByNumber", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log BlockByNumber error", logErr)
@@ -254,7 +256,7 @@ func (s *ServiceImpl) BlockByNumber(ctx context.Context, num *big.Int, fullTx bo
 		logger().Error(opCtx, "Failed to log BlockByNumber success", logErr)
 	}
 
-	// Convert the ZKBlock from GetZKBlockByNumber to Block
+	// Convert the ZKBlock from GetZKBlockByNumberForRPC to Block
 	block := Utils.ConvertZKBlockToBlock(ZKBlock)
 	if block == nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByNumber failed: %v", err), "BlockByNumber", -1); logErr != nil {
@@ -279,7 +281,8 @@ func (s *ServiceImpl) BlockByHash(ctx context.Context, hash string, fullTx bool)
 	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	ZKBlock, err := DB_OPs.GetZKBlockByHash(nil, hash)
+	// No ZK proof read; see DB_OPs.GetZKBlockByHashForRPC.
+	ZKBlock, err := DB_OPs.GetZKBlockByHashForRPC(hash)
 	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByHash failed: %v", err), "BlockByHash", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log BlockByHash error", logErr)
@@ -327,6 +330,8 @@ func (s *ServiceImpl) BlockHashes(ctx context.Context, from, to uint64) ([]Types
 //
 // Cold path (first call after restart before any commit arrives): scans
 // backwards up to 10 000 blocks — exits immediately on the first hit.
+//
+// Both paths read blocks without their ZK proof (DB_OPs.GetZKBlockByNumberForRPC).
 func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, error) {
 	const maxScan = 10_000
 
@@ -335,7 +340,7 @@ func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, er
 
 	// Fast path — cache is warm.
 	if cached := block.GetLatestL1CommitBlockNum(); cached > 0 {
-		zkBlock, err := DB_OPs.ReadZKBlockByNumber(opCtx, nil, cached)
+		zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(cached)
 		if err == nil && zkBlock != nil && zkBlock.L1TxHash != "" {
 			return Utils.ConvertZKBlockToBlock(zkBlock), nil
 		}
@@ -355,7 +360,7 @@ func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, er
 	}
 
 	for n := start; n >= end; n-- {
-		zkBlock, err := DB_OPs.ReadZKBlockByNumber(opCtx, nil, uint64(n))
+		zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(uint64(n))
 		if err != nil || zkBlock == nil {
 			continue
 		}

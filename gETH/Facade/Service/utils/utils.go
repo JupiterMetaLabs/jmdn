@@ -173,11 +173,14 @@ func ConvertZKBlockToblockheader(ZKBlock config.ZKBlock) Types.BlockHeader {
 	// GetReceiptsofBlock(nil, ZKBlock.BlockNumber), re-reading from storage the
 	// very block it was passed — and that read, before the single-read rewrite,
 	// was itself one of N+1. Every caller of ConvertZKBlockToBlock holds a full
-	// block (ReadZKBlockByNumber / GetZKBlockByNumber / GetZKBlockByHash), so
-	// there is nothing to re-read.
+	// block with its transactions (the RPC reads GetZKBlockByNumberForRPC /
+	// GetZKBlockByHashForRPC, or GetZKBlockByNumber / GetZKBlockByHash), so
+	// there is nothing to re-read. Nothing here uses the block's ZK proof, so
+	// the RPC reads do not load it.
 	Receipts := DB_OPs.ReceiptsOfStoredBlock(nil, &ZKBlock)
 
-	// Second Compute the Receipt hash
+	// Second Compute the receipts root: Ethereum's receipts trie root over
+	// the receipts eth_getTransactionReceipt returns (GenerateReceiptRoot).
 	Receiptshash, err := utils.GenerateReceiptRoot(Receipts)
 	if err != nil {
 		return Types.BlockHeader{}

@@ -277,7 +277,6 @@ func generateReceiptFromTransaction(tx *config.Transaction, block *config.ZKBloc
 		ContractAddress:   contractAddress,
 		Logs:              logs,
 		LogsBloom:         logsBloom,
-		ZKProof:           block.StarkProof,
 		ZKStatus:          block.Status,
 	}
 
@@ -292,8 +291,9 @@ func generateReceiptFromTransaction(tx *config.Transaction, block *config.ZKBloc
 // blk.Transactions, so a header-only block yields none.
 //
 // The index is each transaction's position in the block, which is exactly what
-// the old per-hash path searched the block to recover, and every receipt shares
-// the block's one proof slice instead of owning a copy.
+// the old per-hash path searched the block to recover. No receipt carries the
+// block's ZK proof, so blk need not hold one: the RPC block reads
+// (GetZKBlockByNumberForRPC / GetZKBlockByHashForRPC) do not read it.
 //
 // The per-transaction GetContractReceipt lookup inside
 // generateReceiptFromTransaction is unchanged: it is a small keyed read, and

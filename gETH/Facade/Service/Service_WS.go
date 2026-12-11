@@ -207,8 +207,9 @@ func pollForNewBlocks(ctx context.Context) {
 
 // getBlockForSubscription retrieves a block and converts it to Types.Block format
 func getBlockForSubscription(ctx context.Context, blockNumber uint64) (*Types.Block, error) {
-	// Get the ZK block from database
-	zkBlock, err := DB_OPs.ReadZKBlockByNumber(ctx, nil, blockNumber)
+	// Get the block without its ZK proof: newHeads sends the eth_getBlockByNumber
+	// view (marshalBlock), which does not use it.
+	zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(blockNumber)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get ZK block %d: %w", blockNumber, err)
 	}
