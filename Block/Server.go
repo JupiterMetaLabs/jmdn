@@ -745,8 +745,8 @@ func processZKBlock(c *gin.Context) {
 		span.SetAttributes(attribute.Float64("duration", duration))
 		var refused *BlockProcessing.RefusedTxsError
 		if errors.As(err, &refused) {
-			// Distinct, non-retryable for these transactions: the orchestrator
-			// drops the listed ones and proposes the rest.
+			// The orchestrator drops the listed transactions, requeues the ones
+			// marked retry (acceptable in a later block), and proposes the rest.
 			span.SetAttributes(attribute.String("status", "tx_refused"))
 			logger().Warn(spanCtx, "Refusing proposal: block carries transactions that cannot be proposed",
 				ion.Int64("block_number", blockNumberAttr),

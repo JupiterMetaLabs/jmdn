@@ -96,6 +96,9 @@ type ContractDB struct {
 	sdCredited bool
 	selfBurns  []selfBurn
 
+	// reads records the state the EVM read (StateReads).
+	reads readSet
+
 	// Current transaction context (for storage metadata timestamps)
 	currentTxHash common.Hash
 	currentBlock  uint64

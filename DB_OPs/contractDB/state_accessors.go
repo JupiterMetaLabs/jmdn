@@ -149,6 +149,7 @@ func (c *ContractDB) AddBalance(addr common.Address, amount *uint256.Int, reason
 }
 
 func (c *ContractDB) GetBalance(addr common.Address) *uint256.Int {
+	c.readAccount(addr, StateBalance)
 	obj := c.getStateObject(addr)
 	if obj == nil {
 		return uint256.NewInt(0)
@@ -161,6 +162,7 @@ func (c *ContractDB) GetBalance(addr common.Address) *uint256.Int {
 // ============================================================================
 
 func (c *ContractDB) GetNonce(addr common.Address) uint64 {
+	c.readAccount(addr, StateNonce)
 	obj := c.getStateObject(addr)
 	if obj == nil {
 		return 0
@@ -182,6 +184,7 @@ func (c *ContractDB) SetNonce(addr common.Address, nonce uint64, reason tracing.
 // ============================================================================
 
 func (c *ContractDB) GetCodeHash(addr common.Address) common.Hash {
+	c.readAccount(addr, StateCode)
 	obj := c.getStateObject(addr)
 	if obj == nil {
 		return common.Hash{}
@@ -190,6 +193,7 @@ func (c *ContractDB) GetCodeHash(addr common.Address) common.Hash {
 }
 
 func (c *ContractDB) GetCode(addr common.Address) []byte {
+	c.readAccount(addr, StateCode)
 	obj := c.getStateObject(addr)
 	if obj == nil {
 		return nil
@@ -212,6 +216,7 @@ func (c *ContractDB) SetCode(addr common.Address, code []byte, reason tracing.Co
 }
 
 func (c *ContractDB) GetCodeSize(addr common.Address) int {
+	c.readAccount(addr, StateCode)
 	obj := c.getStateObject(addr)
 	if obj == nil {
 		return 0
@@ -224,6 +229,7 @@ func (c *ContractDB) GetCodeSize(addr common.Address) int {
 // ============================================================================
 
 func (c *ContractDB) GetState(addr common.Address, key common.Hash) common.Hash {
+	c.readSlot(addr, key)
 	obj := c.getStateObject(addr)
 	if obj == nil {
 		return common.Hash{}
@@ -242,6 +248,7 @@ func (c *ContractDB) SetState(addr common.Address, key common.Hash, value common
 }
 
 func (c *ContractDB) GetCommittedState(addr common.Address, key common.Hash) common.Hash {
+	c.readSlot(addr, key)
 	obj := c.getStateObject(addr)
 	if obj == nil {
 		return common.Hash{}
@@ -271,11 +278,13 @@ func (c *ContractDB) RevertToSnapshot(snapshot int) {
 // ============================================================================
 
 func (c *ContractDB) Exist(addr common.Address) bool {
+	c.readAccount(addr, StateBalance, StateNonce, StateCode)
 	obj := c.getStateObject(addr)
 	return obj != nil && !obj.isEmpty()
 }
 
 func (c *ContractDB) Empty(addr common.Address) bool {
+	c.readAccount(addr, StateBalance, StateNonce, StateCode)
 	obj := c.getStateObject(addr)
 	return obj == nil || obj.isEmpty()
 }
@@ -336,6 +345,7 @@ func (c *ContractDB) SelfDestruct(addr common.Address) {
 }
 
 func (c *ContractDB) HasSuicided(addr common.Address) bool {
+	c.readAccount(addr, StateCode)
 	obj := c.getStateObject(addr)
 	return obj != nil && obj.suicided
 }

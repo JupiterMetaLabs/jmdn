@@ -70,12 +70,16 @@ func stampProposalAccountNonces(ctx context.Context, block *config.ZKBlock) erro
 type refusedTxJSON struct {
 	Hash   string `json:"hash"`
 	Reason string `json:"reason"`
+	// Retry: the transaction depends on an earlier one in the same block and
+	// is acceptable in a later block, so the orchestrator requeues it instead
+	// of rejecting it.
+	Retry bool `json:"retry,omitempty"`
 }
 
 func refusedTxsJSON(e *BlockProcessing.RefusedTxsError) []refusedTxJSON {
 	out := make([]refusedTxJSON, 0, len(e.Txs))
 	for _, t := range e.Txs {
-		out = append(out, refusedTxJSON{Hash: t.Hash.Hex(), Reason: t.Reason})
+		out = append(out, refusedTxJSON{Hash: t.Hash.Hex(), Reason: t.Reason, Retry: t.Retry})
 	}
 	return out
 }

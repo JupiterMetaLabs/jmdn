@@ -179,11 +179,15 @@ func (s *BlockServer) ProcessBlock(ctx context.Context, req *pb.ProcessBlockRequ
 		}
 		var refused *BlockProcessing.RefusedTxsError
 		if errors.As(err, &refused) {
-			hashes := make([]string, 0, len(refused.Txs))
+			var drop, retry []string
 			for _, t := range refused.Txs {
-				hashes = append(hashes, t.Hash.Hex())
+				if t.Retry {
+					retry = append(retry, t.Hash.Hex())
+				} else {
+					drop = append(drop, t.Hash.Hex())
+				}
 			}
-			return nil, status.Errorf(codes.FailedPrecondition, "tx_refused: %s (%v)", strings.Join(hashes, ","), err)
+			return nil, status.Errorf(codes.FailedPrecondition, "tx_refused: %s tx_retry: %s (%v)", strings.Join(drop, ","), strings.Join(retry, ","), err)
 		}
 		if errors.Is(err, errProposalPrediction) {
 			return nil, status.Errorf(codes.Unavailable, "%v", err)

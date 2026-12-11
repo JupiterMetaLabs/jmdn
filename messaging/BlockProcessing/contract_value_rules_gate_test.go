@@ -159,3 +159,53 @@ func TestContractValueRules_FoldFailureRevertsTx(t *testing.T) {
 		t.Fatalf("sender balance %s: want the gas fee charged, the value kept", after.balance)
 	}
 }
+
+// armableDeployCode deploys a contract that, called with no data, sets slot 0
+// ("arm"), and called with any data destroys itself with itself as
+// beneficiary only when slot 0 is set ("trigger"). See predict_sameblock_test.go.
+func armableDeployCode() []byte {
+	runtime := common.FromHex("0x36600957" + "60015f5500" + "5b5f54601057" + "00" + "5b30ff")
+	code := append([]byte{0x7f}, common.LeftPadBytes(runtime, 32)...)
+	return append(code, 0x5f, 0x52, 0x60, byte(len(runtime)), 0x60, byte(32-len(runtime)), 0xf3)
+}
+
+// The review's same-block case on a real store: block 2 = [arm(), trigger()].
+// Below the height the sequencer holds trigger() back for a later block (it
+// depends on arm()); from the height the block applies on sequencer and
+// validator and the contract's 7 wei leave circulation.
+func TestContractValueRules_ArmThenTrigger(t *testing.T) {
+	setRevertHeight(t, 0)
+	armable := contractAddr(acctA, 0)
+	blocks := [][]config.Transaction{
+		{deployValueTx(acctA, 0, armableDeployCode(), big.NewInt(7))},
+		{
+			callTx(acctA, armable, 1, nil, big.NewInt(0)),
+			callTx(acctB, armable, 0, []byte{1}, big.NewInt(0)),
+		},
+	}
+
+	t.Run("below height: trigger held back", func(t *testing.T) {
+		setValueRulesHeight(t, 0)
+		cleanup := buildHandle(t, t.TempDir())
+		defer cleanup()
+		seedGenesis(t)
+		b1 := sequencerBlock(t, 1, common.Hash{}, blocks[0], true)
+		if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil); err != nil {
+			t.Fatalf("block 1: %v", err)
+		}
+		probe := &config.ZKBlock{BlockNumber: 2, CoinbaseAddr: b1.CoinbaseAddr, ZKVMAddr: b1.ZKVMAddr, Transactions: blocks[1]}
+		_, err := BlockProcessing.PredictContractCreatedAccounts(context.Background(), probe)
+		var refused *BlockProcessing.RefusedTxsError
+		if !errors.As(err, &refused) || len(refused.Txs) != 1 || refused.Txs[0].Hash != blocks[1][1].Hash || !refused.Txs[0].Retry {
+			t.Fatalf("trigger() must be held back for a later block, got %v", err)
+		}
+	})
+
+	t.Run("from height: applies and burns", func(t *testing.T) {
+		setValueRulesHeight(t, 1)
+		a, b, _ := runSequencerThenValidator(t, blocks, true, []common.Address{armable})
+		if a[armable].balance != "0" || b[armable].balance != "0" {
+			t.Fatalf("armable balance sequencer=%s validator=%s, want 0", a[armable].balance, b[armable].balance)
+		}
+	})
+}

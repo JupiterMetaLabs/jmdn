@@ -204,7 +204,7 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 		gasUsed += exec.GasUsed
 	}
 
-	res := &execbridge.ExecResult{Handled: true, GasUsed: gasUsed}
+	res := &execbridge.ExecResult{Handled: true, GasUsed: gasUsed, StateReads: bridgeKeys(cdb.StateReads())}
 
 	// Carry the EVM logs so the APPLY path can persist the receipt through the
 	// gateway 2PC path (→ SQL contract_receipts), the same synchronous path
@@ -243,6 +243,7 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 
 	res.Success = true
 	res.BalanceChanges = changes
+	res.StateWrites = bridgeKeys(cdb.StateWrites())
 	if n, burned := cdb.SelfBurns(); n > 0 {
 		res.SelfBurns = n
 		res.BurnedValue = burned.ToBig()
@@ -252,4 +253,13 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 		res.ContractAddress = exec.ContractAddr
 	}
 	return res, nil
+}
+
+// bridgeKeys converts ContractDB state keys to the execbridge form.
+func bridgeKeys(ks []contractDB.StateKey) []execbridge.StateKey {
+	out := make([]execbridge.StateKey, len(ks))
+	for i, k := range ks {
+		out[i] = execbridge.StateKey{Addr: k.Addr, Kind: execbridge.StateKeyKind(k.Kind), Slot: k.Slot}
+	}
+	return out
 }

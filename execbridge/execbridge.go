@@ -45,6 +45,24 @@ type BlockExecContext struct {
 	GasLimit    uint64
 }
 
+// StateKeyKind is the part of an account a StateKey names.
+type StateKeyKind uint8
+
+const (
+	StateBalance StateKeyKind = iota + 1
+	StateNonce
+	StateCode // code, code hash and size, and the self-destructed flag
+	StateSlot
+)
+
+// StateKey names one piece of account state: an account's balance, nonce or
+// code, or one storage slot (Slot set only for StateSlot).
+type StateKey struct {
+	Addr common.Address
+	Kind StateKeyKind
+	Slot common.Hash
+}
+
 // ExecResult is the outcome of executing one contract transaction.
 //
 // Handled=false means the executor declined (not a contract tx, or execution
@@ -73,6 +91,14 @@ type ExecResult struct {
 	// BurnedValue is nil when SelfBurns is 0.
 	SelfBurns   int
 	BurnedValue *big.Int
+
+	// StateReads is every piece of state the execution read, and StateWrites
+	// every piece it changed (StateWrites only on success). The sequencer uses
+	// them to tell whether a tx's simulation on the pre-block state equals its
+	// execution after the earlier txs of the same block: it does when none of
+	// those txs wrote anything this tx read.
+	StateReads  []StateKey
+	StateWrites []StateKey
 
 	// CommitState durably commits the contract-state changes produced by this
 	// execution and returns the deterministic post-commit root. It is set only on a

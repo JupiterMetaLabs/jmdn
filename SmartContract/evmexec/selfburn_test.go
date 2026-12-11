@@ -233,3 +233,18 @@ func TestExecuteTx_GasRulesChargeIntrinsicFirst(t *testing.T) {
 		t.Fatalf("from the height the tight limit should run out of gas: success=%v gasUsed=%d", r.Success, r.GasUsed)
 	}
 }
+
+// The execbridge state-key kinds are the ContractDB ones by value.
+func TestStateKeyKindsMatch(t *testing.T) {
+	pairs := [][2]uint8{
+		{uint8(contractDB.StateBalance), uint8(execbridge.StateBalance)},
+		{uint8(contractDB.StateNonce), uint8(execbridge.StateNonce)},
+		{uint8(contractDB.StateCode), uint8(execbridge.StateCode)},
+		{uint8(contractDB.StateSlot), uint8(execbridge.StateSlot)},
+	}
+	for _, p := range pairs {
+		if p[0] != p[1] {
+			t.Fatalf("kind mismatch %v", pairs)
+		}
+	}
+}

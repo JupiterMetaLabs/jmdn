@@ -163,6 +163,10 @@ func DefaultConfig() NodeConfig {
 		// committed contract state, a later fold reject in the same block cannot be
 		// rolled back and block apply halts. From consensus.contract_value_rules_height
 		// a fold reject applies the tx as a revert instead, so it no longer halts.
+		// Below that height the only protection is the sequencer keeping such a tx
+		// out of its proposals (PredictContractCreatedAccounts); a block from any
+		// other producer, or a fold failure the simulation cannot foresee, still
+		// halts. Set the height.
 		Contracts: ContractsSettings{Enabled: true},
 		// Consensus policy: empty block_buddy blocklist by default (no peer is
 		// manually excluded). Populate via jmdn.yaml or JMDN_CONSENSUS_BLOCK_BUDDY.
