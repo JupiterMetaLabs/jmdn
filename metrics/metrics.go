@@ -52,6 +52,42 @@ var (
 		[]string{"where"},
 	)
 
+	// PubsubHandlersGauge is the number of handlers the SubscriptionManager has
+	// registered on pubsub topics, by topic. Steady state on the consensus
+	// topic is 1 per pubsub instance; growth with uptime is a handler leak
+	// (2026-12-10 mainnet: 459 after ~47 h, found from logs days late). Label
+	// "topic" is a fixed enum from Subscription.topicLabel; topics sharing a
+	// label value are summed.
+	PubsubHandlersGauge = factory.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "jmdn_pubsub_handlers",
+			Help: "Handlers registered on pubsub topics, by topic; growth with uptime means a handler leak",
+		},
+		[]string{"topic"},
+	)
+
+	// PubsubMessagesReceivedTotal counts messages taken off a pubsub
+	// subscription, once per message whatever the handler count. No sender or
+	// peer label: per-peer metrics are banned (docs/telemetry §11).
+	PubsubMessagesReceivedTotal = factory.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "jmdn_pubsub_messages_received_total",
+			Help: "Pubsub messages received, once per message, by topic",
+		},
+		[]string{"topic"},
+	)
+
+	// PubsubHandlerInvocationsTotal counts handler calls on pubsub messages.
+	// Its rate divided by PubsubMessagesReceivedTotal's is the per-message
+	// fan-out (1 per pubsub instance on the consensus topic).
+	PubsubHandlerInvocationsTotal = factory.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "jmdn_pubsub_handler_invocations_total",
+			Help: "Pubsub handler invocations, by topic; the ratio to messages received is the per-message fan-out",
+		},
+		[]string{"topic"},
+	)
+
 	// Node connection metrics
 	ConnectedPeersGauge = factory.NewGauge(prometheus.GaugeOpts{
 		Name: "p2p_connected_peers_total",

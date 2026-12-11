@@ -205,6 +205,15 @@ grep -q '^ExecStartPre=/usr/local/bin/docker compose' "${WORK}/release-docker-ot
 grep -v -e '^RestartPreventExitStatus=' -e '^TimeoutStopSec=' \
     "${WORK}/release-docker-otherpath.service" > "${WORK}/old-docker-otherpath.service"
 
+# A unit from before the journald rate-limit pin (the fleet's units as of
+# 2026-12-10): the comment block and the two LogRateLimit lines removed.
+sed -e '/^# journald rate limit, pinned/,/^LogRateLimitBurst=/d' \
+    "${WORK}/release-local.service" > "${WORK}/old-local-nopin.service"
+grep -q '^LogRateLimitBurst=' "${WORK}/release-local.service" \
+    || { echo "the release unit has no LogRateLimitBurst= line" >&2; exit 1; }
+! grep -q '^LogRateLimit' "${WORK}/old-local-nopin.service" \
+    || { echo "could not build the pre-pin unit" >&2; exit 1; }
+
 install_unit() { reset_unitdir; cp "$1" "${UNIT}"; cp "$1" "${WORK}/installed.before"; }
 
 # ── Cases ─────────────────────────────────────────────────────────────────────
@@ -434,6 +443,38 @@ expect_not_out "Lines to carry over"
 expect_same "${UNIT}" "${WORK}/installed.before"
 expect_no_systemctl
 expect_no_side_files
+end
+
+begin "unit from before the journald pin: exits 10, pinned lines shown, start lines match"
+install_unit "${WORK}/old-local-nopin.service"
+run -- --unit-only --check
+expect_rc 10
+expect_out "+LogRateLimitIntervalSec=30s"
+expect_out "+LogRateLimitBurst=10000"
+expect_out "--unit-only would rewrite ${UNIT} as shown above (the start lines match). Nothing was changed."
+expect_not_out "starts jmdn differently"
+expect_same "${UNIT}" "${WORK}/installed.before"
+expect_no_systemctl
+expect_no_side_files
+expect_temp_only_in_tmpdir
+end
+
+begin "plain --unit-only adds the journald pin to a unit from before it"
+install_unit "${WORK}/old-local-nopin.service"
+run FAKE_UID=0 -- --unit-only
+expect_rc 0
+expect_same "${UNIT}" "${WORK}/release-local.service"
+grep -qx 'daemon-reload' "${SYSTEMCTL_LOG}" || fail "systemctl daemon-reload was not called"
+end
+
+begin "both release units pin the journald rate limit at the systemd default"
+for u in "${WORK}/release-local.service" "${WORK}/release-docker.service"; do
+    grep -qx 'LogRateLimitIntervalSec=30s' "${u}" || fail "${u##*/}: no LogRateLimitIntervalSec=30s"
+    grep -qx 'LogRateLimitBurst=10000' "${u}" || fail "${u##*/}: no LogRateLimitBurst=10000"
+    # In [Service], after SyslogIdentifier= (systemd ignores them elsewhere).
+    awk '/^\[/{sec=$0} /^LogRateLimit/ && sec!="[Service]"{bad=1} END{exit bad}' "${u}" \
+        || fail "${u##*/}: LogRateLimit outside [Service]"
+done
 end
 
 echo

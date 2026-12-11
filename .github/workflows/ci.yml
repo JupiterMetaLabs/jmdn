@@ -261,6 +261,21 @@ jobs:
             --config .golangci-telemetry.yml \
             --new-from-rev "$BASE"
 
+      # ── Hot-path logging ─────────────────────────────────────────────────
+      # INFO inside pubsub/stream message handlers runs once per message.
+      # On 2026-12-10 one consensus message was logged ~117 times a second
+      # and journald dropped millions of lines a day. Per docs/telemetry §8,
+      # per-message detail is Debug. tools/hotpathlog flags Info calls inside
+      # handler literals passed to Subscribe/SubscribeOnce/SetStreamHandler
+      # and inside functions marked //jmdn:hotpath.
+      #
+      # BLOCKING, whole tree (the sweep took it to zero:
+      # docs/telemetry/HOTPATH-INFO-SWEEP.md). Escape hatch for a bounded
+      # rate, reason required:
+      #     logger().Info(ctx, "...", //hotpath:ok once per round
+      - name: Hot-path logging
+        run: go run ./tools/hotpathlog ./...
+
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-24.04

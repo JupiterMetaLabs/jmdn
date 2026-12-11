@@ -140,9 +140,16 @@ func (adapter *BFTPubSubAdapter) HandleStartPubSub(msg *PubSubMessages.GossipMes
 func (adapter *BFTPubSubAdapter) HandleEndPubSub(msg *PubSubMessages.GossipMessage) error {
 	log.Printf("🏁 BFT: END_PUBSUB for round %s - unsubscribing from %s", msg.Data.RoundID, adapter.channelName)
 
-	// CRITICAL FIX: Unsubscribe from consensus channel to prevent resource accumulation
-	// Without this, subscriptions accumulate over time causing goroutine leaks and stream reset errors
-	if err := Subscription.Unsubscribe(adapter.gps, adapter.channelName); err != nil {
+	// Release this adapter's subscription on its own channel, but not on the
+	// consensus channel: there the only handler is SubscriptionService's
+	// keyed routing handler (#333), which a validator keeps for the life of
+	// the node (END_PUBSUB does not release it), so an Unsubscribe here would
+	// take the validator off consensus until the next subscription request.
+	// Unreachable today (no caller passes SubscriptionService an adapter
+	// factory); guarded so it stays harmless.
+	if adapter.channelName == config.PubSub_ConsensusChannel {
+		log.Printf("BFT: END_PUBSUB on %s - keeping the shared routing subscription", adapter.channelName)
+	} else if err := Subscription.Unsubscribe(adapter.gps, adapter.channelName); err != nil {
 		log.Printf("⚠️ Failed to unsubscribe from %s: %v (non-fatal)", adapter.channelName, err)
 		// Don't return error - this is cleanup, failure shouldn't stop processing
 	}

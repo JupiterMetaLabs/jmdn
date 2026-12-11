@@ -31,6 +31,7 @@ func NewListenerStruct(listner *AVCStruct.BuddyNode) *StructListener {
 	}
 }
 
+//jmdn:hotpath
 func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx context.Context, s network.Stream) {
 	// Record trace span and close it
 	spanCtx, span := logger().Tracer("MessagePassing").Start(logger_ctx, "MessagePassing.HandleSubmitMessageStream")
@@ -42,7 +43,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 	// Ensure stream is closed to prevent resource leaks
 	defer s.Close()
 
-	logger().Info(spanCtx, "StructListener.HandleSubmitMessageStream called",
+	logger().Debug(spanCtx, "StructListener.HandleSubmitMessageStream called",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 		ion.String("log_file", LOG_FILE),
@@ -69,7 +70,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 
 	span.SetAttributes(attribute.String("message_received", "true"), attribute.Int("message_length", len(msg)))
 
-	logger().Info(spanCtx, "Raw message received",
+	logger().Debug(spanCtx, "Raw message received",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("message", msg),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -79,7 +80,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 
 	message := AVCStruct.NewMessageBuilder(nil).DeferenceMessage(msg)
 
-	logger().Info(spanCtx, "Received submit message from peer",
+	logger().Debug(spanCtx, "Received submit message from peer",
 		ion.String("remote_peer_id", remotePeer.String()),
 		ion.String("message", msg),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -124,7 +125,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 	ackStage := message.GetACK().GetStage()
 	span.SetAttributes(attribute.String("ack_stage", ackStage))
 
-	logger().Info(spanCtx, "ACK Stage",
+	logger().Debug(spanCtx, "ACK Stage",
 		ion.String("ack_stage", ackStage),
 		ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 		ion.String("log_file", LOG_FILE),
@@ -133,7 +134,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 
 	switch ackStage {
 	case config.Type_SubmitVote:
-		logger().Info(spanCtx, "Handling Type_SubmitVote",
+		logger().Debug(spanCtx, "Handling Type_SubmitVote",
 			ion.String("remote_peer_id", remotePeer.String()),
 			ion.String("message", message.Message),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -145,7 +146,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 		listenerHandler := NewListenerHandler(StructListenerNode.ResponseHandler)
 		listenerHandler.handleSubmitVote(spanCtx, s, message)
 	case config.Type_AskForSubscription:
-		logger().Info(spanCtx, "Handling Type_AskForSubscription",
+		logger().Info(spanCtx, "Handling Type_AskForSubscription", //hotpath:ok once per round
 			ion.String("remote_peer_id", remotePeer.String()),
 			ion.String("message", message.Message),
 			ion.String("ack_stage", message.GetACK().GetStage()),
@@ -163,7 +164,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 		ackStatus := message.GetACK().GetStatus()
 		span.SetAttributes(attribute.String("ack_status", ackStatus))
 
-		logger().Info(spanCtx, "Received subscription response from peer",
+		logger().Debug(spanCtx, "Received subscription response from peer",
 			ion.String("remote_peer_id", remotePeer.String()),
 			ion.String("message", message.Message),
 			ion.String("ack_status", ackStatus),
@@ -177,7 +178,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 			accepted := ackStatus == "ACK_TRUE"
 			span.SetAttributes(attribute.Bool("accepted", accepted))
 			StructListenerNode.ResponseHandler.HandleResponse(s.Conn().RemotePeer(), accepted, "main")
-			logger().Info(spanCtx, "Successfully routed subscription response to ResponseHandler",
+			logger().Debug(spanCtx, "Successfully routed subscription response to ResponseHandler",
 				ion.String("remote_peer_id", remotePeer.String()),
 				ion.Bool("accepted", accepted),
 				ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -202,7 +203,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 
 		if useLegacyBFT {
 			// LEGACY PATH: Manual vote aggregation (no PBFT engine)
-			logger().Info(spanCtx, "Handling Type_BFTRequest -> TriggerForBFTFromSequencer (LEGACY MODE)",
+			logger().Info(spanCtx, "Handling Type_BFTRequest -> TriggerForBFTFromSequencer (LEGACY MODE)", //hotpath:ok once per round
 				ion.String("remote_peer_id", remotePeer.String()),
 				ion.String("bft_mode", "legacy"),
 				ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -213,7 +214,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 			listenerHandler.TriggerForBFTFromSequencer(s, message, AVCStruct.NewGlobalVariables().Get_PubSubNode().BuddyNodes.GetBuddies())
 		} else {
 			// NEW PATH: Full PBFT consensus engine (default)
-			logger().Info(spanCtx, "Handling Type_BFTRequest -> handleBFTRequest (BFT ENGINE)",
+			logger().Info(spanCtx, "Handling Type_BFTRequest -> handleBFTRequest (BFT ENGINE)", //hotpath:ok once per round
 				ion.String("remote_peer_id", remotePeer.String()),
 				ion.String("bft_mode", "engine"),
 				ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
@@ -224,7 +225,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 			listenerHandler.handleBFTRequest(spanCtx, s, message)
 		}
 	case config.Type_VoteResult:
-		logger().Info(spanCtx, "Handling Type_VoteResult -> handleVoteResultRequest",
+		logger().Debug(spanCtx, "Handling Type_VoteResult -> handleVoteResultRequest",
 			ion.String("remote_peer_id", remotePeer.String()),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
@@ -235,7 +236,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 		listenerHandler := NewListenerHandler(StructListenerNode.ResponseHandler)
 		listenerHandler.handleVoteResultRequest(spanCtx, s, message)
 	case config.Type_BFTResult:
-		logger().Info(spanCtx, "Handling Type_BFTResult -> print buddy result with BLS",
+		logger().Debug(spanCtx, "Handling Type_BFTResult -> print buddy result with BLS",
 			ion.String("remote_peer_id", remotePeer.String()),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", LOG_FILE),
@@ -292,7 +293,7 @@ func (StructListenerNode *StructListener) HandleSubmitMessageStream(logger_ctx c
 			span.SetAttributes(attribute.String("failure_reason", payload.FailureReason))
 		}
 
-		logger().Info(spanCtx, "Received BFT result from buddy (with BLS)",
+		logger().Debug(spanCtx, "Received BFT result from buddy (with BLS)",
 			ion.String("buddy_id", payload.BuddyID),
 			ion.String("block_hash", payload.BlockHash),
 			ion.Int64("round", int64(payload.Round)),

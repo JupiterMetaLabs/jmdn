@@ -293,7 +293,7 @@ func NewNode(logger_ctx context.Context) (*config.Node, error) {
 		// Initialize ForListner for this node so it can handle subscription requests
 		// This is needed because ListenerHandler.handleAskForSubscription requires ForListner to be set
 		if AVCStruct.NewGlobalVariables().Get_ForListner() == nil {
-			logger().Info(context.Background(), "=== Initializing ForListner for regular node ===",
+			logger().Info(context.Background(), "=== Initializing ForListner for regular node ===", //hotpath:ok once per process (first stream only)
 				ion.String("node", h.ID().String()))
 			// Create a basic BuddyNode for this regular node
 			defaultBuddies := AVCStruct.NewBuddiesBuilder(nil)
@@ -333,9 +333,9 @@ func NewNode(logger_ctx context.Context) (*config.Node, error) {
 				},
 			}
 			AVCStruct.NewGlobalVariables().Set_ForListner(basicBuddyNode)
-			logger().Info(context.Background(), "=== ForListner initialized successfully ===")
+			logger().Info(context.Background(), "=== ForListner initialized successfully ===") //hotpath:ok once per process (first stream only)
 		} else {
-			logger().Info(context.Background(), "=== ForListner already initialized for node ===",
+			logger().Debug(context.Background(), "=== ForListner already initialized for node ===",
 				ion.String("node", h.ID().String()))
 		}
 

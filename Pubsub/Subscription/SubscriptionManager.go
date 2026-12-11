@@ -10,6 +10,7 @@ import (
 	"gossipnode/config"
 	"gossipnode/config/GRO"
 	"gossipnode/config/PubSubMessages"
+	"gossipnode/metrics"
 
 	"github.com/JupiterMetaLabs/ion"
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
@@ -152,6 +153,7 @@ func (sm *SubscriptionManager) subscribe(logger_ctx context.Context, topic, key 
 		// Add the new handler to the list
 		if handler != nil {
 			existing.handlers = append(existing.handlers, registeredHandler{key: key, fn: handler})
+			sm.publishHandlerCountLocked(topic)
 		}
 
 		span.SetAttributes(
@@ -241,6 +243,7 @@ func (sm *SubscriptionManager) subscribe(logger_ctx context.Context, topic, key 
 
 	// Store in map
 	sm.subscriptions[topic] = managed
+	sm.publishHandlerCountLocked(topic)
 
 	// Start goroutine to handle messages
 	run := func(ctx context.Context) error {
@@ -259,6 +262,9 @@ func (sm *SubscriptionManager) subscribe(logger_ctx context.Context, topic, key 
 		}()
 
 		messageCount := 0
+		label := topicLabel(topic)
+		receivedCounter := metrics.PubsubMessagesReceivedTotal.WithLabelValues(label)
+		invocationCounter := metrics.PubsubHandlerInvocationsTotal.WithLabelValues(label)
 		for {
 			msg, err := sub.Next(ctxNext)
 			if err != nil {
@@ -285,6 +291,7 @@ func (sm *SubscriptionManager) subscribe(logger_ctx context.Context, topic, key 
 				sm.mutex.Lock()
 				if cur, ok := sm.subscriptions[topic]; ok && cur == managed {
 					delete(sm.subscriptions, topic)
+					sm.publishHandlerCountLocked(topic)
 				}
 				sm.mutex.Unlock()
 				return err
@@ -327,6 +334,7 @@ func (sm *SubscriptionManager) subscribe(logger_ctx context.Context, topic, key 
 			}
 
 			messageCount++
+			receivedCounter.Inc()
 
 			// Call ALL registered handlers
 			// We need to lock while reading handlers because they can be appended/removed safely
@@ -347,6 +355,7 @@ func (sm *SubscriptionManager) subscribe(logger_ctx context.Context, topic, key 
 				if h == nil {
 					continue
 				}
+				invocationCounter.Inc()
 				// Isolate each handler: a panic on decoded peer JSON must not
 				// kill this goroutine (which has no recover of its own) and
 				// take the process down (audit NET-05).
@@ -430,6 +439,7 @@ func (sm *SubscriptionManager) Unsubscribe(topic string) error {
 			}
 		}
 		managed.handlers = append(managed.handlers[:drop], managed.handlers[drop+1:]...)
+		sm.publishHandlerCountLocked(topic)
 	}
 
 	span.SetAttributes(attribute.Int("ref_count_after", managed.refCount))
@@ -467,6 +477,7 @@ func (sm *SubscriptionManager) Unsubscribe(topic string) error {
 		_ = managed.pubsubTopic.Close()
 	}
 	delete(sm.subscriptions, topic)
+	sm.publishHandlerCountLocked(topic)
 
 	duration := time.Since(startTime).Seconds()
 	span.SetAttributes(
@@ -482,6 +493,21 @@ func (sm *SubscriptionManager) Unsubscribe(topic string) error {
 		ion.String("function", "SubscriptionManager.Unsubscribe"))
 
 	return nil
+}
+
+// publishHandlerCountLocked sets jmdn_pubsub_handlers for topic's label to the
+// number of handlers on every subscribed topic with that label. Several topics
+// can share a label ("other"), so the value is their sum, not topic's own
+// count. Caller holds sm.mutex (read or write).
+func (sm *SubscriptionManager) publishHandlerCountLocked(topic string) {
+	label := topicLabel(topic)
+	n := 0
+	for t, m := range sm.subscriptions {
+		if topicLabel(t) == label {
+			n += len(m.handlers)
+		}
+	}
+	metrics.PubsubHandlersGauge.WithLabelValues(label).Set(float64(n))
 }
 
 // TopicStats returns the reference count and handler count of topic's
