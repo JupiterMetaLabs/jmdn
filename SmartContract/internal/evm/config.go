@@ -35,6 +35,10 @@ func NewChainConfig(chainID int) *params.ChainConfig {
 		TerminalTotalDifficulty: big.NewInt(0), // Required for Merge to be active at genesis
 		ShanghaiTime:            &zeroTime,     // Enable Shanghai (PUSH0)
 		CancunTime:              nil,           // Disable Cancun to avoid blob gas issues
+		// Cancun and every later fork must stay off: the self-burn accounting
+		// needs the pre-Cancun SELFDESTRUCT, and evmexec.New refuses a config
+		// that enables one. internal/txrules prices intrinsic gas with the same
+		// fork set (checked by evmexec TestForkSet_TxrulesMatchesChainConfig).
 	}
 }
 

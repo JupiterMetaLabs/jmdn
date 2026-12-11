@@ -22,6 +22,7 @@ package evmexec
 import (
 	"context"
 	"fmt"
+	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -53,14 +54,58 @@ type Executor struct {
 	hasCode func(addr common.Address) bool
 }
 
-// New builds an apply-path executor.
+// New builds an apply-path executor. It panics if the EVM would run with
+// Cancun or a later fork (requirePreCancunForkSet): the node must not start
+// executing contracts under rules the self-burn accounting does not support.
 func New(chainID int, newContractDB func() (*contractDB.ContractDB, error), hasCode func(common.Address) bool) *Executor {
+	ev := evm.NewEVMExecutor(chainID)
+	if err := requirePreCancunForkSet(ev.ChainConfig, ev.VMConfig); err != nil {
+		panic(fmt.Sprintf("evmexec: %v", err))
+	}
 	return &Executor{
 		chainID:       chainID,
-		evm:           evm.NewEVMExecutor(chainID),
+		evm:           ev,
 		newContractDB: newContractDB,
 		hasCode:       hasCode,
 	}
+}
+
+// requirePreCancunForkSet refuses an EVM configuration that enables Cancun or
+// any later fork, or EIP-6780 on its own.
+//
+// The self-burn accounting (contractDB.ContractDB.SelfBurns, settled in block
+// apply from consensus.contract_value_rules_height) depends on the pre-Cancun
+// SELFDESTRUCT: the beneficiary is credited BEFORE the contract is debited,
+// and a debit with no credit before it is a self-beneficiary burn. Cancun's
+// SELFDESTRUCT (EIP-6780) debits an existing contract before crediting the
+// beneficiary, so every ordinary SELFDESTRUCT would be recorded as a burn and
+// the fold would revert it. Enabling Cancun therefore needs order-independent
+// burn detection first.
+//
+// The rules are evaluated at the largest block number and time, so a fork
+// scheduled for any future block or time counts as enabled.
+func requirePreCancunForkSet(cfg *params.ChainConfig, vmCfg vm.Config) error {
+	if cfg == nil {
+		return fmt.Errorf("nil EVM chain config")
+	}
+	r := cfg.Rules(new(big.Int).SetUint64(math.MaxUint64), true, math.MaxUint64)
+	for _, f := range []struct {
+		name string
+		on   bool
+	}{
+		{"Cancun", r.IsCancun}, {"Prague", r.IsPrague}, {"Osaka", r.IsOsaka},
+		{"Amsterdam", r.IsAmsterdam}, {"Bogota", r.IsBogota}, {"UBT", r.IsUBT},
+	} {
+		if f.on {
+			return fmt.Errorf("the EVM chain config enables %s; the self-burn accounting supports only the pre-Cancun SELFDESTRUCT", f.name)
+		}
+	}
+	for _, eip := range vmCfg.ExtraEips {
+		if eip == 6780 {
+			return fmt.Errorf("the EVM config enables EIP-6780; the self-burn accounting supports only the pre-Cancun SELFDESTRUCT")
+		}
+	}
+	return nil
 }
 
 var _ execbridge.ContractExecutor = (*Executor)(nil)

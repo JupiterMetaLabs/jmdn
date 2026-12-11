@@ -315,6 +315,11 @@ func (c *ContractDB) Suicide(addr common.Address) bool {
 // debit with no preceding credit is a self-beneficiary SELFDESTRUCT, whose
 // amount leaves circulation; it is recorded even when the amount is zero, so a
 // caller can tell that such a SELFDESTRUCT ran.
+//
+// This relies on the pre-Cancun call order. Cancun's SELFDESTRUCT (EIP-6780)
+// debits an existing contract before crediting the beneficiary, which this
+// would record as a burn; the apply-path executor refuses to start with Cancun
+// or a later fork enabled (SmartContract/evmexec requirePreCancunForkSet).
 func (c *ContractDB) recordSelfDestructDebit(addr common.Address, amount *uint256.Int) {
 	credited := c.sdCredited
 	c.sdCredited = false

@@ -38,12 +38,15 @@ const (
 // rules are the EVM rules the chain runs (SmartContract/internal/evm
 // NewChainConfig: every fork up to Shanghai active, Cancun off). Only the flags
 // IntrinsicGas reads matter: Homestead (creation base cost), Istanbul (EIP-2028
-// calldata price) and Shanghai (EIP-3860 initcode word cost).
+// calldata price), Shanghai (EIP-3860 initcode word cost) and Amsterdam (off).
+// The full set must still equal what NewChainConfig yields, so the two cannot
+// drift apart unnoticed (SmartContract/evmexec TestForkSet_TxrulesMatchesChainConfig).
 var rules = params.Rules{
 	IsHomestead:      true,
 	IsEIP150:         true,
 	IsEIP155:         true,
 	IsEIP158:         true,
+	IsEIP2929:        true,
 	IsByzantium:      true,
 	IsConstantinople: true,
 	IsPetersburg:     true,
@@ -53,6 +56,10 @@ var rules = params.Rules{
 	IsMerge:          true,
 	IsShanghai:       true,
 }
+
+// ForkRules returns the fork flags IntrinsicGas prices against. It exists so
+// a test can check them against the chain config the EVM executes with.
+func ForkRules() params.Rules { return rules }
 
 // Active reports whether the rules apply to a block at blockNumber
 // (consensus.tx_gas_rules_height; 0 = never).
