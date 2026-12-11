@@ -10,11 +10,11 @@ jmdn serves these non-Ethereum methods on its JSON-RPC port (`-facade`, default 
 
 ## `jmdt_getBlockHashes`
 
-Returns the block hash of each height in an inclusive range, for comparing nodes' recent blocks (fork detection). The node reads only the height and hash of the blocks in the range, in one range scan of the `blocks` primary key. It does not read the ZK proof, the transactions or the L1 finality, and does not use the Redis cache. `eth_getBlockByNumber` reads all of them for each block.
+Returns the block hash of each height in an inclusive range, for comparing nodes' recent blocks (fork detection). The node reads only the height and hash of the blocks in the range, in one range scan of the `blocks` primary key. It does not read the ZK proof, the transactions or the L1 finality, and is not cached. `eth_getBlockByNumber` reads the proof, the transactions and the L1 finality for each block.
 
 **Params:** `[from, to]`. Each is a hex quantity (`"0x1f"`), a JSON number (`31`) or a decimal string (`"31"`). Tags such as `"latest"` are not accepted: read the tip with `eth_blockNumber` first.
 
-**Result:** an array of `{"number": "0x<hex>", "hash": "0x<64 hex digits>"}`, in ascending height order. A height the node has no block for (above its tip, or not stored) is left out, so a range with no blocks returns `[]`. `hash` is the value `eth_getBlockByNumber` returns as `hash` for the same block, read from the database (`eth_getBlockByNumber` may serve a Redis-cached copy for up to an hour); `number` is encoded the same way as that method's `number`.
+**Result:** an array of `{"number": "0x<hex>", "hash": "0x<64 hex digits>"}`, in ascending height order. A height the node has no block for (above its tip, or not stored) is left out, so a range with no blocks returns `[]`. `hash` is the value `eth_getBlockByNumber` returns as `hash` for the same block; `number` is encoded the same way as that method's `number`.
 
 **Errors:** invalid params (`-32602`) for fewer than two params, a height that does not parse, `from` above `to`, or more than 64 heights (`to - from + 1 > 64`). A database failure is `-32000`.
 
