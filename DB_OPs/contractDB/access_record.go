@@ -16,6 +16,9 @@ const (
 	// StateCode covers the code, its hash and size, and the self-destructed flag.
 	StateCode
 	StateSlot
+	// StateExistence is whether the account is empty (nonce 0, balance 0, no
+	// code), which is all Exist and Empty depend on.
+	StateExistence
 )
 
 // StateKey names one piece of account state: an account's balance, nonce or
@@ -71,7 +74,8 @@ func (c *ContractDB) StateReads() []StateKey {
 
 // StateWrites returns every piece of state the execution leaves changed,
 // sorted: balances and nonces that differ from the loaded values, code set or
-// self-destructed, and every storage slot written (including one written back
+// self-destructed, existence when the account became empty or non-empty,
+// and every storage slot written (including one written back
 // to its old value, so the set never misses a write).
 func (c *ContractDB) StateWrites() []StateKey {
 	c.lock.RLock()
@@ -85,6 +89,9 @@ func (c *ContractDB) StateWrites() []StateKey {
 		}
 		if obj.dirtyCode || obj.suicided {
 			out = append(out, StateKey{Addr: addr, Kind: StateCode})
+		}
+		if obj.dirtyCode || obj.suicided || obj.emptinessChanged() {
+			out = append(out, StateKey{Addr: addr, Kind: StateExistence})
 		}
 		for key := range obj.dirtyStorage {
 			out = append(out, StateKey{Addr: addr, Kind: StateSlot, Slot: key})
@@ -106,4 +113,16 @@ func sortStateKeys(ks []StateKey) {
 		}
 		return string(a.Slot[:]) < string(b.Slot[:])
 	})
+}
+
+// emptinessChanged reports whether the account went from empty to non-empty
+// or back, given unchanged code (callers check dirtyCode and suicided first).
+// An account with code is never empty.
+func (s *stateObject) emptinessChanged() bool {
+	if len(s.getCode()) > 0 {
+		return false
+	}
+	was := s.originAccount.Nonce == 0 && (s.originAccount.Balance == nil || s.originAccount.Balance.IsZero())
+	now := s.data.Nonce == 0 && (s.data.Balance == nil || s.data.Balance.IsZero())
+	return was != now
 }

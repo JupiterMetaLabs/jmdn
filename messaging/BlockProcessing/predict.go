@@ -91,11 +91,19 @@ func PredictContractCreatedAccountsExcluding(ctx context.Context, block *config.
 			write(execbridge.StateKey{Addr: *a, Kind: execbridge.StateBalance})
 		}
 	}
+	// A credit can make an empty account non-empty; the sequencer cannot tell
+	// cheaply, so a credited account's existence counts as written.
+	writeCredit := func(a *common.Address) {
+		if a != nil {
+			writeBalance(a)
+			write(execbridge.StateKey{Addr: *a, Kind: execbridge.StateExistence})
+		}
+	}
 	feeWrites := func() {
-		writeBalance(block.CoinbaseAddr)
-		writeBalance(block.ZKVMAddr)
+		writeCredit(block.CoinbaseAddr)
+		writeCredit(block.ZKVMAddr)
 		for j := range block.FeeRecipients {
-			writeBalance(&block.FeeRecipients[j].Addr)
+			writeCredit(&block.FeeRecipients[j].Addr)
 		}
 	}
 	senderWrites := func(tx *config.Transaction) {
@@ -139,7 +147,7 @@ func PredictContractCreatedAccountsExcluding(ctx context.Context, block *config.
 		if !ex.IsContractTx(&tx) {
 			if !valueRules {
 				senderWrites(&tx)
-				writeBalance(tx.To)
+				writeCredit(tx.To)
 				feeWrites()
 			}
 			continue

@@ -53,6 +53,7 @@ const (
 	StateNonce
 	StateCode // code, code hash and size, and the self-destructed flag
 	StateSlot
+	StateExistence // whether the account is empty (Exist / Empty)
 )
 
 // StateKey names one piece of account state: an account's balance, nonce or

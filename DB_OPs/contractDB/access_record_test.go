@@ -35,7 +35,7 @@ func TestStateReadsAndWrites(t *testing.T) {
 	for _, k := range []StateKey{
 		{Addr: a, Kind: StateBalance},
 		{Addr: b, Kind: StateSlot, Slot: slot},
-		{Addr: c, Kind: StateBalance}, {Addr: c, Kind: StateNonce}, {Addr: c, Kind: StateCode},
+		{Addr: c, Kind: StateExistence},
 	} {
 		if !has(r, k) {
 			t.Fatalf("reads missing %+v: %+v", k, r)
@@ -47,5 +47,28 @@ func TestStateReadsAndWrites(t *testing.T) {
 	}
 	if has(w, StateKey{Addr: a, Kind: StateBalance}) {
 		t.Fatalf("a zero-value credit is not a balance write: %+v", w)
+	}
+}
+
+// Exist / Empty read only existence, and existence is written only when an
+// account becomes empty or non-empty.
+func TestStateExistence(t *testing.T) {
+	did := newMockDIDClient()
+	funded, fresh := common.HexToAddress("0xf1"), common.HexToAddress("0xf2")
+	did.setBalance(funded, bigInt(10))
+	db := newTestDB(t, did)
+
+	db.Exist(funded)
+	if r := db.StateReads(); len(r) != 1 || r[0] != (StateKey{Addr: funded, Kind: StateExistence}) {
+		t.Fatalf("Exist must read existence only: %+v", r)
+	}
+	db.AddBalance(funded, uint256.NewInt(5), tracing.BalanceChangeTransfer) // 10 -> 15: still non-empty
+	db.AddBalance(fresh, uint256.NewInt(1), tracing.BalanceChangeTransfer)  // 0 -> 1: becomes non-empty
+	w := db.StateWrites()
+	if has(w, StateKey{Addr: funded, Kind: StateExistence}) {
+		t.Fatalf("a non-empty account staying non-empty is not an existence write: %+v", w)
+	}
+	if !has(w, StateKey{Addr: fresh, Kind: StateExistence}) {
+		t.Fatalf("an account becoming non-empty is an existence write: %+v", w)
 	}
 }

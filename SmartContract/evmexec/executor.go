@@ -26,6 +26,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 
 	"gossipnode/DB_OPs/contractDB"
@@ -154,6 +156,15 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 		GetHash:     nil,            // deterministic zero-hash for historical lookups
 	}
 
+	// From consensus.tx_gas_rules_height the intrinsic gas includes the access
+	// list, so the EVM must also honour it, as go-ethereum's StateDB.Prepare
+	// does: warm the sender, the call target, the precompiles, the coinbase
+	// (EIP-3651) and every access-list address and slot before execution.
+	// Below the height nothing is warmed, as before.
+	if gasRules {
+		warmAccessList(cdb, e.evm.ChainConfig.Rules(new(big.Int).SetUint64(bctx.BlockNumber), true, uint64(bctx.Time)), caller, tx.To, bctx.Coinbase, tx.AccessList)
+	}
+
 	var exec *evm.ExecutionResult
 	if isCreate {
 		exec, err = e.evm.DeployContractWithContext(cdb, det, caller, tx.Data, value, execGas)
@@ -262,4 +273,27 @@ func bridgeKeys(ks []contractDB.StateKey) []execbridge.StateKey {
 		out[i] = execbridge.StateKey{Addr: k.Addr, Kind: execbridge.StateKeyKind(k.Kind), Slot: k.Slot}
 	}
 	return out
+}
+
+// warmAccessList pre-warms what go-ethereum's StateDB.Prepare warms for a
+// transaction under Berlin/Shanghai rules: the sender, the destination (for a
+// call), the active precompiles, the coinbase (EIP-3651) and the transaction's
+// access list.
+func warmAccessList(cdb *contractDB.ContractDB, rules params.Rules, sender common.Address, dst *common.Address, coinbase common.Address, al config.AccessList) {
+	cdb.AddAddressToAccessList(sender)
+	if dst != nil {
+		cdb.AddAddressToAccessList(*dst)
+	}
+	for _, p := range vm.ActivePrecompiles(rules) {
+		cdb.AddAddressToAccessList(p)
+	}
+	for _, t := range al {
+		cdb.AddAddressToAccessList(t.Address)
+		for _, k := range t.StorageKeys {
+			cdb.AddSlotToAccessList(t.Address, k)
+		}
+	}
+	if rules.IsShanghai {
+		cdb.AddAddressToAccessList(coinbase)
+	}
 }

@@ -241,10 +241,59 @@ func TestStateKeyKindsMatch(t *testing.T) {
 		{uint8(contractDB.StateNonce), uint8(execbridge.StateNonce)},
 		{uint8(contractDB.StateCode), uint8(execbridge.StateCode)},
 		{uint8(contractDB.StateSlot), uint8(execbridge.StateSlot)},
+		{uint8(contractDB.StateExistence), uint8(execbridge.StateExistence)},
 	}
 	for _, p := range pairs {
 		if p[0] != p[1] {
 			t.Fatalf("kind mismatch %v", pairs)
 		}
+	}
+}
+
+// From the gas-rules height the access list paid for in the intrinsic gas is
+// honoured: a slot in it is warm, so an SLOAD costs 100, not 2100. The limit
+// here covers the intrinsic gas and a warm SLOAD only, as it would on
+// Ethereum; without pre-warming the call runs out of gas.
+func TestExecuteTx_GasRulesWarmAccessList(t *testing.T) {
+	l := ledger{sender: big.NewInt(1_000_000_000_000_000_000)}
+	ex := newTestExecutor(t, l)
+	slot := common.HexToHash("0x05")
+	// PUSH1 0x05 SLOAD POP STOP
+	dep, err := ex.ExecuteTx(context.Background(), deploy(0, returnRuntime([]byte{0x60, 0x05, 0x54, 0x50, 0x00}), 0, 200_000), bctx(10))
+	if err != nil || !dep.Success {
+		t.Fatalf("deploy: %v %v", err, dep.Err)
+	}
+	if _, err := dep.CommitState(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	c := dep.ContractAddress
+
+	tx := call(1, c, 0)
+	tx.Type = 1
+	tx.AccessList = config.AccessList{{Address: c, StorageKeys: []common.Hash{slot}}}
+	ig, err := txrules.IntrinsicGas(tx)
+	if err != nil || ig != 21000+2400+1900 {
+		t.Fatalf("intrinsic %d %v", ig, err)
+	}
+	tx.GasLimit = ig + 150 // PUSH1 3 + warm SLOAD 100 + POP 2 = 105
+
+	setGasRulesHeight(t, 10)
+	res, err := ex.ExecuteTx(context.Background(), tx, bctx(11))
+	if err != nil || !res.Success {
+		t.Fatalf("with the access list honoured the call must succeed: err=%v success=%v (%v)", err, res.Success, res.Err)
+	}
+	if res.GasUsed != ig+105 {
+		t.Fatalf("gas used %d, want intrinsic %d + 105", res.GasUsed, ig)
+	}
+
+	// The same call with the slot left out of the access list pays the cold
+	// SLOAD and runs out of gas within the same limit.
+	cold := call(2, c, 0)
+	cold.Type = 1
+	cold.AccessList = config.AccessList{{Address: c}}
+	cig, _ := txrules.IntrinsicGas(cold)
+	cold.GasLimit = cig + 150
+	if r, _ := ex.ExecuteTx(context.Background(), cold, bctx(11)); r.Success {
+		t.Fatal("a cold SLOAD must not fit in 150 gas")
 	}
 }

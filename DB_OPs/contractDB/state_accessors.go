@@ -278,13 +278,13 @@ func (c *ContractDB) RevertToSnapshot(snapshot int) {
 // ============================================================================
 
 func (c *ContractDB) Exist(addr common.Address) bool {
-	c.readAccount(addr, StateBalance, StateNonce, StateCode)
+	c.readAccount(addr, StateExistence)
 	obj := c.getStateObject(addr)
 	return obj != nil && !obj.isEmpty()
 }
 
 func (c *ContractDB) Empty(addr common.Address) bool {
-	c.readAccount(addr, StateBalance, StateNonce, StateCode)
+	c.readAccount(addr, StateExistence)
 	obj := c.getStateObject(addr)
 	return obj == nil || obj.isEmpty()
 }

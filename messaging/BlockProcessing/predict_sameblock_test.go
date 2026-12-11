@@ -237,3 +237,16 @@ func TestPredictSameBlock_HeldBackSenderHoldsLaterNonces(t *testing.T) {
 		}
 	}
 }
+
+// A deposit (value) to a contract does not hold back a later zero-value call
+// to it that reads only unrelated storage: the call's existence check on the
+// contract does not depend on its balance.
+func TestPredictSameBlock_DepositThenCallProposed(t *testing.T) {
+	env := newSameBlockEnv(t)
+	setContractValueRulesHeight(t, 0)
+	deposit := *env.tx(env.sender, 1, &env.contract, []byte{1}, 1) // trigger path, not armed: reads slot 0, keeps the value
+	call := *env.tx(env.other, 0, &env.contract, []byte{1}, 0)
+	if _, err := PredictContractCreatedAccounts(context.Background(), env.block(deposit, call)); err != nil {
+		t.Fatalf("both must be proposed, got %v", err)
+	}
+}
