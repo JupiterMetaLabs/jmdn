@@ -1,26 +1,68 @@
 package DB_OPs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lib/pq"
 	"github.com/lib/pq/pqerror"
+
+	"gossipnode/DB_OPs/thebeprofile"
 )
+
+func lockTimeoutErr() error {
+	return &pq.Error{Code: pqerror.LockNotAvailable, Message: "canceling statement due to lock timeout",
+		Where: "SQL statement \"LOCK TABLE blocks IN ACCESS EXCLUSIVE MODE\"\nPL/pgSQL function inline_code_block line 12 at EXECUTE"}
+}
 
 // thebedb.New wraps the migration error with %w ("thebedb: profile migration:
 // %w"); the hint must see through that.
 func TestStartupMigrationHint_LockTimeout(t *testing.T) {
-	pqErr := &pq.Error{Code: pqerror.LockNotAvailable, Message: "canceling statement due to lock timeout",
-		Where: "SQL statement \"DROP INDEX idx_accounts_address_lower\""}
-	err := fmt.Errorf("thebedb: profile migration: %w", pqErr)
+	err := fmt.Errorf("thebedb: profile migration: %w", lockTimeoutErr())
 	hint := StartupMigrationHint(err)
-	for _, want := range []string{"lock_timeout", "rolled back", "no schema change was applied", "pg_locks", "DB-TASK-POOLS.md", "DROP INDEX idx_accounts_address_lower"} {
+	for _, want := range []string{"startup schema migration", "55P03", "rolled back", "applied no schema change",
+		"LOCK TABLE blocks IN ACCESS EXCLUSIVE MODE", "PL/pgSQL function inline_code_block line 12 at EXECUTE",
+		"pg_locks", "left(a.query, 120)", "NOT LIKE '%" + startupMigrationMarker + "%'", "a.pid <> pg_backend_pid()",
+		"to prevent wraparound", "retries on its own", "DB-TASK-POOLS.md"} {
 		if !strings.Contains(hint, want) {
 			t.Errorf("hint lacks %q: %s", want, hint)
 		}
+	}
+	if strings.Contains(hint, "\n") {
+		t.Errorf("hint spans lines (the Where newline must be folded): %q", hint)
+	}
+	if strings.Contains(hint, "start jmdn again") {
+		t.Errorf("hint still tells the operator to restart jmdn; it retries on its own: %s", hint)
+	}
+}
+
+// A 55P03 from another ThebeDB init step (only possible with a lock_timeout
+// set for the role or database) must not be reported as the migration's.
+func TestStartupMigrationHint_LockTimeoutOutsideMigration(t *testing.T) {
+	err := fmt.Errorf("thebedb: schema init: %w", lockTimeoutErr())
+	hint := StartupMigrationHint(err)
+	if hint == "" {
+		t.Fatal("no hint for a lock timeout outside the migration")
+	}
+	if strings.Contains(hint, "rolled back as a whole") || strings.Contains(hint, "applied no schema change") {
+		t.Errorf("hint claims the migration rolled back for a non-migration error: %s", hint)
+	}
+	for _, want := range []string{"other than the schema migration", "SHOW lock_timeout", "pg_locks"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint lacks %q: %s", want, hint)
+		}
+	}
+}
+
+func TestStartupMigrationHint_Deadlock(t *testing.T) {
+	err := fmt.Errorf("thebedb: profile migration: %w", &pq.Error{Code: pqerror.TRDeadlockDetected, Message: "deadlock detected"})
+	hint := StartupMigrationHint(err)
+	if !strings.Contains(hint, "40P01") || !strings.Contains(hint, "rolled back") {
+		t.Fatalf("deadlock hint = %q", hint)
 	}
 }
 
@@ -34,5 +76,106 @@ func TestStartupMigrationHint_OtherErrors(t *testing.T) {
 		if hint := StartupMigrationHint(err); hint != "" {
 			t.Errorf("%s: want no hint, got %q", name, hint)
 		}
+	}
+}
+
+// The hint leaves jmdn's own migration session out by a line of the
+// migration's header, which Postgres shows at the start of the query text.
+func TestStartupMigrationMarkerIsInMigrationHeader(t *testing.T) {
+	m := thebeprofile.NewJMDNProfile().GetMigration()
+	i := strings.Index(m, startupMigrationMarker)
+	if i < 0 {
+		t.Fatalf("migration does not contain %q; update startupMigrationMarker", startupMigrationMarker)
+	}
+	// track_activity_query_size defaults to 1024 bytes.
+	if i+len(startupMigrationMarker) > 1024 {
+		t.Fatalf("marker ends at byte %d, past the 1024 bytes pg_stat_activity keeps by default", i+len(startupMigrationMarker))
+	}
+}
+
+func TestStartupRetryDelay(t *testing.T) {
+	want := []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, w := range want {
+		if got := StartupRetryDelay(i + 1); got != w {
+			t.Errorf("StartupRetryDelay(%d) = %s, want %s", i+1, got, w)
+		}
+	}
+	if got := StartupRetryDelay(1000); got != 60*time.Second {
+		t.Errorf("StartupRetryDelay(1000) = %s, want 60s", got)
+	}
+}
+
+func noDelay(int) time.Duration { return time.Millisecond }
+
+// Lock failures (55P03, 40P01) are retried with the delay schedule and a
+// warning each time; the first success ends it.
+func TestRetryOnStartupLockConflict_RetriesLockErrors(t *testing.T) {
+	errs := []error{
+		fmt.Errorf("thebedb: profile migration: %w", lockTimeoutErr()),
+		fmt.Errorf("thebedb: profile migration: %w", &pq.Error{Code: pqerror.TRDeadlockDetected}),
+		fmt.Errorf("thebedb: profile migration: %w", lockTimeoutErr()),
+	}
+	calls := 0
+	var retries []StartupLockRetry
+	var delays []int
+	got, err := RetryOnStartupLockConflict(context.Background(),
+		func(n int) time.Duration { delays = append(delays, n); return time.Millisecond },
+		func() (string, error) {
+			calls++
+			if calls <= len(errs) {
+				return "", errs[calls-1]
+			}
+			return "db", nil
+		},
+		func(r StartupLockRetry) { retries = append(retries, r) })
+	if err != nil || got != "db" {
+		t.Fatalf("got (%q, %v), want (\"db\", nil)", got, err)
+	}
+	if calls != 4 || len(retries) != 3 {
+		t.Fatalf("calls=%d retries=%d, want 4 and 3", calls, len(retries))
+	}
+	for i, r := range retries {
+		if r.Attempt != i+1 || r.Hint == "" || !errors.Is(r.Err, errs[i]) || r.Wait != time.Millisecond {
+			t.Errorf("retry %d = %+v", i, r)
+		}
+	}
+	if fmt.Sprint(delays) != "[1 2 3]" {
+		t.Errorf("delay called with %v, want [1 2 3]", delays)
+	}
+}
+
+// Any other error ends it at once, unchanged (thebedb.ErrDiverged must still
+// reach main's errors.Is check).
+func TestRetryOnStartupLockConflict_OtherErrorsReturnAtOnce(t *testing.T) {
+	sentinel := errors.New("diverged")
+	for name, e := range map[string]error{
+		"plain":          fmt.Errorf("thebedb: %w", sentinel),
+		"other sqlstate": fmt.Errorf("thebedb: profile migration: %w: %w", sentinel, &pq.Error{Code: pqerror.UndefinedTable}),
+	} {
+		calls := 0
+		_, err := RetryOnStartupLockConflict(context.Background(), noDelay,
+			func() (int, error) { calls++; return 0, e },
+			func(StartupLockRetry) { t.Errorf("%s: onRetry called", name) })
+		if calls != 1 || !errors.Is(err, sentinel) {
+			t.Errorf("%s: calls=%d err=%v, want one call and the error unchanged", name, calls, err)
+		}
+	}
+}
+
+// A stop during the wait ends it with the last error and the context's.
+func TestRetryOnStartupLockConflict_ContextEndsWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lockErr := fmt.Errorf("thebedb: profile migration: %w", lockTimeoutErr())
+	calls := 0
+	start := time.Now()
+	_, err := RetryOnStartupLockConflict(ctx, func(int) time.Duration { return time.Hour },
+		func() (int, error) { calls++; return 0, lockErr },
+		func(StartupLockRetry) { cancel() })
+	if calls != 1 || !errors.Is(err, context.Canceled) || !errors.Is(err, lockErr) {
+		t.Fatalf("calls=%d err=%v, want one call and an error wrapping both the lock error and context.Canceled", calls, err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("the wait did not end with the context (%s)", time.Since(start))
 	}
 }

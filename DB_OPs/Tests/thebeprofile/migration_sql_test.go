@@ -162,3 +162,60 @@ func TestStartupMigration_InvalidIndexGuardOrder(t *testing.T) {
 		}
 	}
 }
+
+// The second statement takes every table lock the batch needs, before any
+// index build, so a start blocked by another session fails before it builds
+// or writes anything. Every table the batch creates must be in it, in the
+// order the batch creates them (the order the batch first locks them), and
+// each must be skipped when it does not exist yet. The modes are checked
+// against what the batch really takes in pg_locks by
+// DB_OPs/thebegateway/accounts_pg_test.go, TestAccounts_StartupDDLLocksUpFront
+// (pgtest).
+func TestStartupMigration_LocksTablesUpFront(t *testing.T) {
+	stmts := migrationStatements(t)
+	if len(stmts) < 2 {
+		t.Fatal("migration has fewer than two statements")
+	}
+	lockBlock := stmts[1]
+	if !strings.HasPrefix(lockBlock, "DO $jmdn_lock$") {
+		t.Fatalf("second statement = %.120q, want the DO $jmdn_lock$ block", lockBlock)
+	}
+	for _, want := range []string{
+		"rel := to_regclass(tbl); IF rel IS NOT NULL THEN EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', rel);",
+		"rel := to_regclass(tbl); IF rel IS NOT NULL THEN EXECUTE format('LOCK TABLE %s IN SHARE MODE', rel);",
+	} {
+		if !strings.Contains(lockBlock, want) {
+			t.Errorf("lock block lacks %q: %s", want, lockBlock)
+		}
+	}
+	arrays := regexp.MustCompile(`FOREACH tbl IN ARRAY ARRAY\[([^\]]*)\]`).FindAllStringSubmatch(lockBlock, -1)
+	if len(arrays) != 2 {
+		t.Fatalf("lock block has %d table lists, want 2 (ACCESS EXCLUSIVE, then SHARE): %s", len(arrays), lockBlock)
+	}
+	var locked []string
+	for _, a := range arrays {
+		for _, name := range strings.Split(a[1], ",") {
+			locked = append(locked, strings.Trim(strings.TrimSpace(name), "'"))
+		}
+	}
+
+	createTable := regexp.MustCompile(`^CREATE TABLE IF NOT EXISTS ([a-z_0-9]+) `)
+	var created []string
+	for _, s := range stmts {
+		if m := createTable.FindStringSubmatch(s); m != nil {
+			created = append(created, m[1])
+		}
+	}
+	if strings.Join(locked, ",") != strings.Join(created, ",") {
+		t.Fatalf("lock block tables %v, want every table the batch creates, in creation order: %v", locked, created)
+	}
+	if got := strings.Join(locked[:6], ","); got != "accounts,blocks,snapshots,transactions,zk_proofs,l1_finality" {
+		t.Fatalf("ACCESS EXCLUSIVE list = %s", got)
+	}
+
+	// Nothing that can build or wait comes before it.
+	firstIndex := indexOf(stmts, func(s string) bool { return strings.HasPrefix(s, "CREATE INDEX") })
+	if firstIndex < 2 {
+		t.Fatalf("first CREATE INDEX at statement %d, want after the lock block (1)", firstIndex)
+	}
+}

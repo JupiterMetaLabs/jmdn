@@ -32,6 +32,16 @@ import (
 
 func freshDB(t *testing.T) *sql.DB {
 	t.Helper()
+	db := newTestDB(t)
+	if _, err := db.Exec(thebeprofile.NewJMDNProfile().GetMigration()); err != nil {
+		t.Fatalf("apply startup DDL: %v", err)
+	}
+	return db
+}
+
+// newTestDB creates an empty database, dropped at test end.
+func newTestDB(t *testing.T) *sql.DB {
+	t.Helper()
 	base := strings.TrimSpace(os.Getenv("JMDN_TEST_PG_DSN"))
 	if base == "" {
 		t.Skip("set JMDN_TEST_PG_DSN to run Postgres-backed tests")
@@ -56,9 +66,6 @@ func freshDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(thebeprofile.NewJMDNProfile().GetMigration()); err != nil {
-		t.Fatalf("apply startup DDL: %v", err)
-	}
 	return db
 }
 
@@ -525,53 +532,103 @@ func TestAccounts_StartupDDLIsIdempotent(t *testing.T) {
 	}
 }
 
-// A session holding a lock on accounts (here an open transaction that read
-// it) makes the startup DDL fail with lock_not_available after lock_timeout
-// instead of hanging startup, and the whole migration rolls back. With -short
-// the 30 s production timeout is swapped for 2 s to keep the test fast; the
+// startupMigration returns the startup DDL and its lock timeout. With -short
+// the 30 s production timeout is swapped for 2 s to keep the tests fast; the
 // unit test TestStartupMigration_LockTimeoutIsFirstStatement pins the value.
-func TestAccounts_StartupDDLLockTimeoutRollsBack(t *testing.T) {
-	db := freshDB(t)
-	seedAccounts(t, db, 200)
-	// Pre-upgrade state, plus changes the migration undoes BEFORE it reaches
-	// the blocked DROP INDEX (it recreates idx_accounts_updated_at and sets
-	// the autovacuum options), so the check below shows they were rolled back.
+func startupMigration(t *testing.T) (string, time.Duration) {
+	t.Helper()
+	migration := thebeprofile.NewJMDNProfile().GetMigration()
+	if !testing.Short() {
+		return migration, 30 * time.Second
+	}
+	const prod = "SET LOCAL lock_timeout = '30s';"
+	if n := strings.Count(migration, prod); n != 1 {
+		t.Fatalf("migration has %d copies of %q, want 1", n, prod)
+	}
+	return strings.Replace(migration, prod, "SET LOCAL lock_timeout = '2s';", 1), 2 * time.Second
+}
+
+// setUpPreUpgrade puts a current database back into the state the migration
+// changes on an upgrade boot: the covering index missing and the old one
+// present, idx_accounts_updated_at missing, the accounts autovacuum options
+// unset, trg_accounts_updated_at missing, a unique key on blocks.block_hash
+// (dropped by the migration) and no transactions.chain_id column.
+func setUpPreUpgrade(t *testing.T, db *sql.DB) {
+	t.Helper()
 	if _, err := db.Exec(`DROP INDEX idx_accounts_address_lower_leaf;
 		DROP INDEX idx_accounts_updated_at;
 		CREATE INDEX idx_accounts_address_lower ON accounts(LOWER(address), address);
-		ALTER TABLE accounts RESET (autovacuum_vacuum_scale_factor, autovacuum_vacuum_insert_scale_factor)`); err != nil {
+		ALTER TABLE accounts RESET (autovacuum_vacuum_scale_factor, autovacuum_vacuum_insert_scale_factor);
+		DROP TRIGGER trg_accounts_updated_at ON accounts;
+		ALTER TABLE blocks ADD CONSTRAINT blocks_block_hash_key UNIQUE (block_hash);
+		ALTER TABLE transactions DROP COLUMN chain_id`); err != nil {
 		t.Fatal(err)
 	}
-	before := accountIndexes(t, db)
-	beforeOpts := accountsRelOptions(t, db)
+}
 
-	migration := thebeprofile.NewJMDNProfile().GetMigration()
-	timeout := 30 * time.Second
-	if testing.Short() {
-		const prod = "SET LOCAL lock_timeout = '30s';"
-		if n := strings.Count(migration, prod); n != 1 {
-			t.Fatalf("migration has %d copies of %q, want 1", n, prod)
-		}
-		migration = strings.Replace(migration, prod, "SET LOCAL lock_timeout = '2s';", 1)
-		timeout = 2 * time.Second
+// schemaState is what setUpPreUpgrade changes, as the migration leaves it.
+type schemaState struct {
+	Indexes        map[string]accountIndex
+	AccountsOpts   string
+	AccountsTrig   bool
+	BlocksHashKey  bool
+	TxnChainIDCol  bool
+	AccountsRowCnt int
+}
+
+func readSchemaState(t *testing.T, db *sql.DB) schemaState {
+	t.Helper()
+	s := schemaState{Indexes: accountIndexes(t, db), AccountsOpts: accountsRelOptions(t, db)}
+	if err := db.QueryRow(`SELECT
+		EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'accounts'::regclass AND tgname = 'trg_accounts_updated_at'),
+		EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'blocks'::regclass AND conname = 'blocks_block_hash_key'),
+		EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'transactions'::regclass AND attname = 'chain_id' AND NOT attisdropped),
+		(SELECT count(*) FROM accounts)`).Scan(&s.AccountsTrig, &s.BlocksHashKey, &s.TxnChainIDCol, &s.AccountsRowCnt); err != nil {
+		t.Fatal(err)
 	}
+	return s
+}
 
-	ctx := context.Background()
-	holder, err := db.BeginTx(ctx, nil)
+func sameSchemaState(a, b schemaState) bool {
+	return sameAccountIndexes(a.Indexes, b.Indexes) && a.AccountsOpts == b.AccountsOpts && a.AccountsTrig == b.AccountsTrig &&
+		a.BlocksHashKey == b.BlocksHashKey && a.TxnChainIDCol == b.TxnChainIDCol && a.AccountsRowCnt == b.AccountsRowCnt
+}
+
+// holdLock opens a transaction holding mode on table, as an idle-in-transaction
+// reader, a long query or pg_dump would. The lock is released at test end or
+// by rolling back the returned transaction.
+func holdLock(t *testing.T, db *sql.DB, table, mode string) *sql.Tx {
+	t.Helper()
+	holder, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = holder.Rollback() }()
-	if _, err := holder.ExecContext(ctx, `LOCK TABLE accounts IN ACCESS SHARE MODE`); err != nil {
+	t.Cleanup(func() { _ = holder.Rollback() })
+	if _, err := holder.Exec(fmt.Sprintf(`LOCK TABLE %s IN %s MODE`, table, mode)); err != nil {
 		t.Fatal(err)
 	}
+	return holder
+}
 
+// runBlockedMigration runs the startup DDL and checks it fails with
+// lock_not_available after about timeout, at a statement whose context
+// contains wantWhere. It returns the WAL the server wrote meanwhile
+// (server-wide, so other sessions' writes count too).
+func runBlockedMigration(t *testing.T, db *sql.DB, migration string, timeout time.Duration, wantWhere string) (walBytes int64) {
+	t.Helper()
+	var before string
+	if err := db.QueryRow(`SELECT pg_current_wal_lsn()::text`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
 	start := time.Now()
-	_, err = db.ExecContext(ctx, migration)
+	_, err := db.Exec(migration)
 	elapsed := time.Since(start)
 	var pqErr *pq.Error
 	if !errors.As(err, &pqErr) || pqErr.Code != pqerror.LockNotAvailable {
 		t.Fatalf("startup DDL under a held lock: want lock_not_available (55P03), got %v", err)
+	}
+	if !strings.Contains(pqErr.Where, wantWhere) {
+		t.Fatalf("startup DDL failed at %q, want a statement containing %q", pqErr.Where, wantWhere)
 	}
 	if elapsed < timeout-100*time.Millisecond || elapsed > timeout+30*time.Second {
 		t.Fatalf("startup DDL failed after %s; want about lock_timeout (%s)", elapsed, timeout)
@@ -579,29 +636,257 @@ func TestAccounts_StartupDDLLockTimeoutRollsBack(t *testing.T) {
 	if hint := DB_OPs.StartupMigrationHint(fmt.Errorf("thebedb: profile migration: %w", err)); hint == "" {
 		t.Fatalf("no startup hint for %v", err)
 	}
-	t.Logf("startup DDL failed after %s: %v (where: %s)", elapsed.Round(time.Millisecond), err, pqErr.Where)
-
-	if got := accountIndexes(t, db); !sameAccountIndexes(before, got) {
-		t.Fatalf("failed migration changed the indexes (not rolled back):\nbefore: %v\nafter:  %v", before, got)
+	if err := db.QueryRow(`SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint`, before).Scan(&walBytes); err != nil {
+		t.Fatal(err)
 	}
-	if opts := accountsRelOptions(t, db); opts != beforeOpts {
-		t.Fatalf("failed migration changed accounts options (not rolled back): %q -> %q", beforeOpts, opts)
+	t.Logf("startup DDL failed after %s, %d bytes of WAL: %v (where: %s)", elapsed.Round(time.Millisecond), walBytes, err, strings.Join(strings.Fields(pqErr.Where), " "))
+	return walBytes
+}
+
+// Any failure in the startup DDL rolls back every statement before it. To
+// show that for a lock timeout late in the batch, after the index builds, the
+// accounts ALTER, the trigger DDL and the blocks / transactions ALTERs have
+// run, the test appends one more lock wait, on a table only the test uses,
+// and holds a lock on that table. (A lock on a jmdn table now makes the batch
+// fail at its first statement, the up-front LOCK block, before anything has
+// run: TestAccounts_StartupDDLFailsBeforeBuildWhenBlocked.) Nothing that
+// setUpPreUpgrade set up may have changed, and once the lock is released the
+// unmodified migration applies all of it.
+func TestAccounts_StartupDDLLockTimeoutRollsBack(t *testing.T) {
+	db := freshDB(t)
+	seedAccounts(t, db, 200)
+	setUpPreUpgrade(t, db)
+	if _, err := db.Exec(`CREATE TABLE zz_late_lock (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	before := readSchemaState(t, db)
+
+	migration, timeout := startupMigration(t)
+	holder := holdLock(t, db, "zz_late_lock", "ACCESS SHARE")
+	late := migration + "\nDO $late$ BEGIN LOCK TABLE zz_late_lock IN ACCESS EXCLUSIVE MODE; END $late$;"
+	runBlockedMigration(t, db, late, timeout, `LOCK TABLE zz_late_lock IN ACCESS EXCLUSIVE MODE`)
+
+	if got := readSchemaState(t, db); !sameSchemaState(before, got) {
+		t.Fatalf("failed migration changed the schema (not rolled back):\nbefore: %+v\nafter:  %+v", before, got)
 	}
 
-	// Once the lock is released the same migration completes.
+	// The same batch, once the lock is released, applies every change the
+	// failed attempt had made before it failed.
 	if err := holder.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, migration); err != nil {
+	if _, err := db.Exec(late); err != nil {
 		t.Fatalf("startup DDL after the lock was released: %v", err)
 	}
-	got := accountIndexes(t, db)
-	if _, ok := got["idx_accounts_address_lower"]; ok {
-		t.Fatalf("old index still present: %v", got)
+	got := readSchemaState(t, db)
+	if _, ok := got.Indexes["idx_accounts_address_lower"]; ok {
+		t.Fatalf("old index still present: %v", got.Indexes)
 	}
 	for _, name := range []string{"idx_accounts_address_lower_leaf", "idx_accounts_updated_at"} {
-		if !got[name].Valid {
-			t.Fatalf("%s missing or invalid after the retry: %v", name, got)
+		if !got.Indexes[name].Valid {
+			t.Fatalf("%s missing or invalid after the retry: %v", name, got.Indexes)
 		}
 	}
+	if !strings.Contains(got.AccountsOpts, "autovacuum_vacuum_scale_factor=0.01") || !got.AccountsTrig || got.BlocksHashKey || !got.TxnChainIDCol {
+		t.Fatalf("retry did not apply every change: %+v", got)
+	}
+}
+
+// A session holding only ACCESS SHARE on a jmdn table (an idle-in-transaction
+// reader, a long SELECT, pg_dump) does not block CREATE INDEX, but blocks the
+// ACCESS EXCLUSIVE statements after it. The migration takes those locks
+// first, so a blocked attempt fails at the LOCK block, before it builds the
+// covering index: no schema change and next to no WAL (the build would write
+// at least the index's size). A reader of a contract table does not block it
+// (the batch takes only SHARE there).
+func TestAccounts_StartupDDLFailsBeforeBuildWhenBlocked(t *testing.T) {
+	db := freshDB(t)
+	// Enough rows that a build would write far more WAL than other sessions
+	// on a shared test server are likely to in a few seconds.
+	if _, err := db.Exec(`INSERT INTO accounts (address, did_address, balance_wei, nonce, account_type)
+		SELECT '0x' || lpad(to_hex(g), 40, '0'), 'did:jmdt:test:' || g, (g * 7)::text, g::text, 1
+		  FROM generate_series(1, 50000) g`); err != nil {
+		t.Fatal(err)
+	}
+	setUpPreUpgrade(t, db)
+	var oldIdxBytes int64
+	if err := db.QueryRow(`SELECT pg_relation_size('idx_accounts_address_lower')`).Scan(&oldIdxBytes); err != nil {
+		t.Fatal(err)
+	}
+	migration, timeout := startupMigration(t)
+
+	for _, table := range []string{"accounts", "blocks"} {
+		t.Run("reader on "+table, func(t *testing.T) {
+			before := readSchemaState(t, db)
+			holder := holdLock(t, db, table, "ACCESS SHARE")
+			// Two attempts, as two retries would make.
+			for attempt := 1; attempt <= 2; attempt++ {
+				wal := runBlockedMigration(t, db, migration, timeout, "LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE")
+				// The covering index (same keys plus INCLUDE columns) is
+				// larger than the old index, and a build WAL-logs all of it.
+				if wal > oldIdxBytes/2 {
+					t.Errorf("attempt %d wrote %d bytes of WAL; a covering-index build writes more than %d (did it build before failing?)", attempt, wal, oldIdxBytes)
+				}
+			}
+			if got := readSchemaState(t, db); !sameSchemaState(before, got) {
+				t.Fatalf("blocked migration changed the schema:\nbefore: %+v\nafter:  %+v", before, got)
+			}
+			if err := holder.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	t.Run("reader on contracts does not block", func(t *testing.T) {
+		holdLock(t, db, "contracts", "ACCESS SHARE")
+		holdLock(t, db, "contract_receipts", "ACCESS SHARE")
+		var before string
+		if err := db.QueryRow(`SELECT pg_current_wal_lsn()::text`).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(migration); err != nil {
+			t.Fatalf("startup DDL with readers on the contract tables: %v", err)
+		}
+		var wal int64
+		if err := db.QueryRow(`SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint`, before).Scan(&wal); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("successful upgrade migration (covering-index build included): %d bytes of WAL; old index %d bytes", wal, oldIdxBytes)
+		if !readSchemaState(t, db).Indexes["idx_accounts_address_lower_leaf"].Valid {
+			t.Fatal("covering index not built")
+		}
+	})
+}
+
+// lockConflicts lists, for each table lock mode, the modes it conflicts with
+// (PostgreSQL docs, "Table-Level Locks").
+var lockConflicts = map[string][]string{
+	"AccessShareLock":          {"AccessExclusiveLock"},
+	"RowShareLock":             {"ExclusiveLock", "AccessExclusiveLock"},
+	"RowExclusiveLock":         {"ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ShareUpdateExclusiveLock": {"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ShareLock":                {"RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ShareRowExclusiveLock":    {"RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"ExclusiveLock":            {"RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+	"AccessExclusiveLock":      {"AccessShareLock", "RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+}
+
+// lockCovers reports whether holding mode `held` means a later request for
+// `want` cannot wait on another session: every mode that conflicts with want
+// also conflicts with held, so a session holding it would have blocked held.
+func lockCovers(held, want string) bool {
+	set := map[string]bool{}
+	for _, m := range lockConflicts[held] {
+		set[m] = true
+	}
+	for _, m := range lockConflicts[want] {
+		if !set[m] {
+			return false
+		}
+	}
+	return len(lockConflicts[want]) > 0
+}
+
+// tableLocksAfter runs sql in a transaction and returns the table locks this
+// session then holds in the public schema (table -> modes), then rolls back.
+func tableLocksAfter(t *testing.T, db *sql.DB, sqlText string) map[string][]string {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(sqlText); err != nil {
+		t.Fatalf("run in a transaction: %v", err)
+	}
+	rows, err := tx.Query(`SELECT c.relname, l.mode FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+		WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND l.granted
+		  AND c.relkind IN ('r', 'p') AND c.relnamespace = 'public'::regnamespace`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var rel, mode string
+		if err := rows.Scan(&rel, &mode); err != nil {
+			t.Fatal(err)
+		}
+		out[rel] = append(out[rel], mode)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// The up-front LOCK block takes, on every table the batch locks, a mode that
+// covers every lock the rest of the batch takes there, so no statement after
+// it can wait on another session. Checked on an upgrade boot (the most DDL)
+// and on a current database. On a database without the tables it locks
+// nothing (fresh install).
+func TestAccounts_StartupDDLLocksUpFront(t *testing.T) {
+	migration := thebeprofile.NewJMDNProfile().GetMigration()
+	const endMarker = "$jmdn_lock$;"
+	end := strings.Index(migration, endMarker)
+	if end < 0 {
+		t.Fatalf("migration has no %q (the up-front LOCK block)", endMarker)
+	}
+	prefix := migration[:end+len(endMarker)]
+
+	check := func(t *testing.T, db *sql.DB) {
+		t.Helper()
+		all := tableLocksAfter(t, db, migration)
+		upFront := tableLocksAfter(t, db, prefix)
+		t.Logf("whole batch: %v", all)
+		t.Logf("LOCK block:  %v", upFront)
+		for rel, modes := range all {
+			if len(upFront[rel]) != 1 {
+				t.Errorf("%s: the batch locks it (%v) but the LOCK block holds %v, want one mode", rel, modes, upFront[rel])
+				continue
+			}
+			for _, m := range modes {
+				if !lockCovers(upFront[rel][0], m) {
+					t.Errorf("%s: the batch later takes %s, which the LOCK block's %s does not cover", rel, m, upFront[rel][0])
+				}
+			}
+		}
+		for rel := range upFront {
+			if _, ok := all[rel]; !ok {
+				t.Errorf("%s: locked up front but not by the batch", rel)
+			}
+		}
+		want := map[string]string{
+			"accounts": "AccessExclusiveLock", "blocks": "AccessExclusiveLock", "snapshots": "AccessExclusiveLock",
+			"transactions": "AccessExclusiveLock", "zk_proofs": "AccessExclusiveLock", "l1_finality": "AccessExclusiveLock",
+			"contract_receipts": "ShareLock", "contracts": "ShareLock",
+		}
+		if len(upFront) != len(want) {
+			t.Errorf("LOCK block locked %v, want %v", upFront, want)
+		}
+		for rel, mode := range want {
+			if got := upFront[rel]; len(got) != 1 || got[0] != mode {
+				t.Errorf("LOCK block: %s locked %v, want %s", rel, got, mode)
+			}
+		}
+	}
+
+	t.Run("upgrade boot", func(t *testing.T) {
+		db := freshDB(t)
+		seedAccounts(t, db, 100)
+		setUpPreUpgrade(t, db)
+		check(t, db)
+	})
+	t.Run("current database", func(t *testing.T) {
+		check(t, freshDB(t))
+	})
+	t.Run("fresh database", func(t *testing.T) {
+		db := newTestDB(t)
+		if locks := tableLocksAfter(t, db, prefix); len(locks) != 0 {
+			t.Fatalf("LOCK block on an empty database locked %v, want nothing", locks)
+		}
+		if _, err := db.Exec(migration); err != nil {
+			t.Fatalf("startup DDL on an empty database: %v", err)
+		}
+	})
 }

@@ -1216,7 +1216,33 @@ func main() {
 		sqlEngine := thebeSql.NewSQLEngineFromDB(writeDB)
 		fmt.Fprintln(os.Stderr, "thebedb: sql engine OK")
 
-		db, err := thebedb.New(kvStore, sqlEngine, thebedb.WithProfileRegistry(reg))
+		// A startup that fails on a table lock (a session holds a lock on a
+		// jmdn table: the schema migration timed out or deadlocked and rolled
+		// back as a whole) is retried here, in this process, with backoff
+		// (10s, 20s, 40s, then every 60s, no cap), not by exiting: in docker
+		// mode every exit runs the unit's ExecStopPost `docker compose stop`,
+		// which stops Postgres and kills the session holding the lock (a
+		// pg_dump, an operator's CREATE INDEX CONCURRENTLY). thebedb.New is
+		// safe to call again (DB_OPs.RetryOnStartupLockConflict); kvStore and
+		// sqlEngine are reused, not reopened. Any other error ends startup
+		// below as before. A stop signal during a wait ends the wait.
+		db, err := DB_OPs.RetryOnStartupLockConflict(ctx, DB_OPs.StartupRetryDelay,
+			func() (*thebedb.ThebeDB, error) {
+				return thebedb.New(kvStore, sqlEngine, thebedb.WithProfileRegistry(reg))
+			},
+			func(r DB_OPs.StartupLockRetry) {
+				fmt.Fprintf(os.Stderr, "WARN thebedb: db init attempt %d failed on a table lock, retrying in %s: %v\nWARN thebedb: %s\n", r.Attempt, r.Wait, r.Err, r.Hint) //nolint:forbidigo // CLI output during boot, like the other thebedb init lines; the logger may not be up yet.
+				if logger := mainLogger(); logger != nil {
+					logger.Warn(context.Background(), "thebedb: db init failed on a table lock (another session holds a lock on a jmdn table); retrying. "+r.Hint,
+						ion.Int("attempt", r.Attempt), ion.Duration("retry_in", r.Wait), ion.Err(r.Err))
+				}
+			})
+		if err != nil && ctx.Err() != nil && shutdown.InProgress() {
+			// Stopped while waiting to retry: the signal handler's shutdown
+			// ends the process with its own exit code; exiting here would cut
+			// it short (as at the end of main).
+			select {}
+		}
 		if errors.Is(err, thebedb.ErrDiverged) {
 			// The store's KV log and SQL projection disagree (a KV commit
 			// failed after its SQL commit). Restarting cannot fix it: exit
@@ -1239,15 +1265,9 @@ func main() {
 			os.Exit(exitStoreDiverged)
 		}
 		if err != nil {
+			// A lock failure was retried above and does not end up here,
+			// except when the main context ended during a retry wait.
 			fmt.Fprintf(os.Stderr, "FATAL thebedb: db init failed: %v\n", err)
-			// A lock timeout in the startup migration (rolled back, nothing
-			// applied) gets an operator hint; still exit 1 so systemd retries.
-			if hint := DB_OPs.StartupMigrationHint(err); hint != "" {
-				fmt.Fprintf(os.Stderr, "FATAL thebedb: %s\n", hint) //nolint:forbidigo // CLI output: fatal boot error printed before exit, like the other thebedb init failures; the logger may not be up yet.
-				if logger := mainLogger(); logger != nil {
-					logger.Error(context.Background(), "thebedb: startup schema migration timed out waiting for a table lock and was rolled back; "+hint, err)
-				}
-			}
 			os.Exit(1)
 		}
 		fmt.Fprintln(os.Stderr, "thebedb: db init OK")

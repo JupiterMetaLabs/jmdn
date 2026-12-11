@@ -57,8 +57,8 @@ Not a consensus change; nodes can upgrade one at a time.
   ```
   (Startup then skips them via `IF NOT EXISTS`, and drops the older
   `idx_accounts_address_lower` if it is still there. Let a CONCURRENTLY build
-  finish before restarting jmdn: while it runs, startup waits on its lock and
-  fails on the lock timeout below.)
+  finish before restarting jmdn: while it runs, startup cannot get its locks
+  and waits, retrying, as described below; it starts once the build is done.)
 - **A failed CONCURRENTLY build is handled at startup.** It leaves an INVALID
   index under the name, which `IF NOT EXISTS` would skip. The startup migration
   now drops an invalid `idx_accounts_address_lower_leaf` or `idx_accounts_nonce`
@@ -66,23 +66,75 @@ Not a consensus change; nodes can upgrade one at a time.
   and drops `idx_accounts_address_lower` only once the new index exists and is
   valid. Nothing to do by hand; Postgres logs `jmdn migration: dropping invalid
   index ...` as a WARNING when it happens.
-- **Startup lock timeout (30 s).** The startup migration runs as one
-  transaction with `SET LOCAL lock_timeout = '30s'`. If another session holds a
-  lock on a jmdn table (an open or idle-in-transaction session, a long query, a
-  backup, a CONCURRENTLY build still running), the migration fails after 30 s
-  instead of hanging, the whole migration is rolled back (no schema change is
-  applied), and jmdn exits with `FATAL thebedb: db init failed: ... lock timeout`
-  followed by a `FATAL thebedb: the startup schema migration waited ...` hint.
-  systemd restarts it (exit 1), so it keeps retrying until the lock is free.
-  To find the session holding the lock, run in `psql` on the node's database:
+- **Startup lock timeout (30 s), retried in-process.** The startup migration
+  runs as one transaction. It starts with `SET LOCAL lock_timeout = '30s'` and
+  then takes every table lock it needs, before any other work: `ACCESS
+  EXCLUSIVE` on `accounts`, `blocks`, `snapshots`, `transactions`, `zk_proofs`
+  and `l1_finality` (it drops and recreates indexes, triggers and rules there
+  anyway), and `SHARE` on `contract_receipts` and `contracts` (readers are not
+  blocked there). Tables that do not exist yet (a fresh install) are skipped.
+  If another session holds a lock on one of these tables (an open or
+  idle-in-transaction session that read it, a long query, a backup such as
+  `pg_dump`, a CONCURRENTLY build still running, an autovacuum), the lock wait
+  fails after 30 s with SQLSTATE 55P03, before any index is built, and the
+  whole migration is rolled back: no schema change is applied, and next to no
+  WAL is written (measured on PG 16 with 200k accounts: a blocked attempt wrote
+  0 to 168 bytes; before the locks were taken up front, each blocked attempt
+  rebuilt the covering index first and wrote about 25 MB, roughly 600 MB at
+  4.5M accounts, all held by the CDC slot while jmdn is down).
+  jmdn does **not** exit. It logs
+  `WARN thebedb: db init attempt N failed on a table lock, retrying in ...`
+  followed by a `WARN thebedb:` hint, and runs the ThebeDB startup again in the
+  same process after 10 s, 20 s, 40 s, then every 60 s, with no cap, until the
+  lock is free (a deadlock with another session, SQLSTATE 40P01, is retried the
+  same way). Every other startup error still exits as before. While it waits,
+  the node joins no network and serves no RPC (both start after this step).
+  By install mode:
+  - *Local systemd unit* (Postgres is a host service): the unit stays
+    `active (running)`; `systemctl stop jmdn` ends the wait with the normal
+    shutdown.
+  - *Docker-mode systemd unit* (Postgres in Docker Compose, jmdn on the host):
+    as above. This is why jmdn no longer exits: the unit's `ExecStopPost`
+    runs `docker compose stop` on every exit, which stopped Postgres and ended
+    every session, the lock holder included (a running `pg_dump` failed, and an
+    operator's CREATE INDEX CONCURRENTLY was aborted, leaving an INVALID index
+    that the next start rebuilt write-blocking).
+  - *jmdn in Docker Compose*: the container stays up; its health check reports
+    unhealthy once `start_period` (300 s) has passed while it waits. Docker
+    does not restart a container for being unhealthy.
+
+  To find the session holding the lock, run in `psql` on the node's database.
+  This lists the sessions holding locks on the jmdn tables, leaving out jmdn's
+  own migration session (recognised by its query text) and your own:
   ```sql
-  SELECT l.relation::regclass, l.mode, a.pid, a.state, a.xact_start, a.query
-    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-   WHERE l.relation IS NOT NULL AND a.datname = current_database() AND a.pid <> pg_backend_pid();
+  SELECT DISTINCT a.pid, a.backend_type, a.state, a.xact_start, left(a.query, 120) AS query
+    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid JOIN pg_class c ON c.oid = l.relation
+   WHERE l.granted AND a.datname = current_database() AND a.pid <> pg_backend_pid()
+     AND c.relname IN ('accounts','blocks','snapshots','transactions','zk_proofs','l1_finality','contract_receipts','contracts')
+     AND a.query NOT LIKE '%JMDN PostgreSQL Projection Schema%';
+  ```
+  While an attempt is waiting (up to 30 s of each cycle), this one shows only
+  the sessions that block it:
+  ```sql
+  SELECT b.pid, b.backend_type, b.state, b.xact_start, left(b.query, 120) AS query
+    FROM pg_stat_activity w
+    CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS bp(pid)
+    JOIN pg_stat_activity b ON b.pid = bp.pid
+   WHERE w.datname = current_database() AND w.wait_event_type = 'Lock'
+     AND w.query LIKE '%JMDN PostgreSQL Projection Schema%';
   ```
   Let it finish, or end it with `SELECT pg_terminate_backend(pid)` using the
-  `pid` from that query; jmdn then starts on its next restart. Only lock waits
-  are bounded: the index build itself may take longer than 30 s.
+  `pid` from that query; jmdn then starts at its next attempt. Do not end an
+  `autovacuum worker` whose query ends in `(to prevent wraparound)`: it starts
+  again at once; let it finish (an ordinary autovacuum gives way by itself).
+  Only lock waits are bounded, each on its own: the index build itself may take
+  longer than 30 s.
+  If `lock_timeout` is also set for the database role or the database
+  (`SHOW lock_timeout` in a plain session), the other ThebeDB startup steps can
+  fail the same way. They are retried too, and the hint then names "a ThebeDB
+  startup step other than the schema migration" instead of claiming a
+  rollback of the migration; remove that setting
+  (`ALTER ROLE ... RESET lock_timeout`).
 - Default total is 24 connections per node (was 10). Check `max_connections`
   on any Postgres shared by several nodes.
 

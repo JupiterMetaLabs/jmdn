@@ -53,14 +53,67 @@ const migrationSQL = `
 -- transaction that read it, a long query, a backup) made startup wait
 -- silently for as long as it held it. Now the waiting statement fails after
 -- 30 s with SQLSTATE 55P03 (lock_not_available), the implicit transaction
--- rolls back (no statement of this migration takes effect) and jmdn exits
--- with the error and a hint (DB_OPs.StartupMigrationHint, main.go).
+-- rolls back (no statement of this migration takes effect), and jmdn logs a
+-- warning with a hint and runs the startup again after a backoff, in the same
+-- process (DB_OPs.RetryOnStartupLockConflict, main.go).
 -- SET LOCAL ends with that transaction, so the pooled connection does not
 -- keep it. Only lock waits are bounded, not how long an index build takes.
+-- The limit applies to each lock wait separately, not to the whole batch.
 -- Do not add BEGIN/COMMIT to this batch: it would end the implicit
 -- transaction, and with it this setting and the all-or-nothing rollback.
 -- ================================================================
 SET LOCAL lock_timeout = '30s';
+
+-- ================================================================
+-- 0b) Take every table lock this batch needs before any work. Keep this the
+-- second statement.
+-- A session holding only ACCESS SHARE on a jmdn table (an idle-in-transaction
+-- reader, a long SELECT, pg_dump) does not block CREATE INDEX (SHARE lock),
+-- but does block the ACCESS EXCLUSIVE statements further down (DROP INDEX,
+-- DROP TRIGGER, DROP RULE, ALTER TABLE ... DROP CONSTRAINT / ADD COLUMN). If
+-- the first such wait came after the index builds, every attempt would build
+-- the indexes (write-blocking; on an upgrade boot ~20-60 s and ~600 MB of WAL
+-- at 4.5M accounts), time out and roll it all back. Locking up front makes a
+-- blocked attempt fail here, before it builds or writes anything.
+--
+-- Each table is locked in the strongest mode the batch takes on it anyway
+-- (checked against pg_locks: DB_OPs/thebegateway/accounts_pg_test.go,
+-- TestAccounts_StartupDDLLocksUpFront), and the batch holds every lock until
+-- it commits, so this blocks nothing that the batch would not block later:
+--   ACCESS EXCLUSIVE: accounts, blocks, snapshots, transactions, zk_proofs,
+--                     l1_finality (DROP INDEX / TRIGGER / RULE, ALTER TABLE);
+--   SHARE:            contract_receipts, contracts (CREATE INDEX IF NOT
+--                     EXISTS only; SHARE lets readers through).
+-- The order is the order the batch creates the tables (and so first locks
+-- them); on a database this schema created it is also their OID order, which
+-- is the order pg_dump takes its locks in. A lock wait here that ends in a
+-- deadlock (SQLSTATE 40P01) rolls back like a timeout and is retried the same
+-- way.
+-- A table that does not exist yet (fresh database, or an older one without
+-- the contract tables) is skipped: it has no other users to wait for, and the
+-- CREATE TABLE below holds it exclusively until commit.
+-- A table added to this batch must be added here, in its creation order
+-- (DB_OPs/Tests/thebeprofile/migration_sql_test.go checks it).
+-- ================================================================
+DO $jmdn_lock$
+DECLARE
+    tbl text;
+    rel regclass;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['accounts', 'blocks', 'snapshots', 'transactions', 'zk_proofs', 'l1_finality'] LOOP
+        rel := to_regclass(tbl);
+        IF rel IS NOT NULL THEN
+            EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', rel);
+        END IF;
+    END LOOP;
+    FOREACH tbl IN ARRAY ARRAY['contract_receipts', 'contracts'] LOOP
+        rel := to_regclass(tbl);
+        IF rel IS NOT NULL THEN
+            EXECUTE format('LOCK TABLE %s IN SHARE MODE', rel);
+        END IF;
+    END LOOP;
+END
+$jmdn_lock$;
 
 -- ================================================================
 -- 1) accounts (SQL — Create Update Read)
@@ -104,6 +157,8 @@ CREATE INDEX IF NOT EXISTS idx_accounts_did_address
 -- transaction, so the old index is dropped only once the new one is built. The
 -- first start on an existing database builds it (a one-time, write-blocking
 -- CREATE INDEX: roughly 20-60 s at 4.5M accounts).
+-- Its table locks are all taken first (0b above), so a start blocked by
+-- another session fails before this build, not after it.
 --
 -- Large nodes may pre-build this index and idx_accounts_nonce with CREATE
 -- INDEX CONCURRENTLY (docs/audit/DB-TASK-POOLS.md, Rollout). A CONCURRENTLY
