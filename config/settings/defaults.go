@@ -159,8 +159,14 @@ func DefaultConfig() NodeConfig {
 		// receipts persist via the gateway 2PC path. With this ON, contract txs execute
 		// during apply and the P2.5 HALT-on-divergence is fleet-wide — so run a
 		// HOMOGENEOUS fleet: a heterogeneously-flagged or EVM-less member will fork.
-		// Residual (tracked): NEW-2 commit-before-fold — a successful exec commits
-		// contract state before FoldContractExecution, with no undo on a fold reject.
+		// Residual (tracked): NEW-2 — once an earlier contract tx of a block has
+		// committed contract state, a later fold reject in the same block cannot be
+		// rolled back and block apply halts. From consensus.contract_value_rules_height
+		// a fold reject applies the tx as a revert instead, so it no longer halts.
+		// Below that height the only protection is the sequencer keeping such a tx
+		// out of its proposals (PredictContractCreatedAccounts); a block from any
+		// other producer, or a fold failure the simulation cannot foresee, still
+		// halts. Set the height.
 		Contracts: ContractsSettings{Enabled: true},
 		// Consensus policy: empty block_buddy blocklist by default (no peer is
 		// manually excluded). Populate via jmdn.yaml or JMDN_CONSENSUS_BLOCK_BUDDY.
@@ -263,6 +269,8 @@ func DefaultConfig() NodeConfig {
 			VotePeriodSlack:                 16,
 			LegacyFollow:                    LegacyFollowSettings{CatchUpInterval: 30 * time.Second},
 			EVMUnstampedAccountRevertHeight: 0,
+			ContractValueRulesHeight:        0,
+			TxGasRulesHeight:                0,
 			// Boundary bridging: permissive, as today. See config.go.
 			CommitteeStrictBoundary: false,
 			MaxValidators:           7, // must match config.MaxMainPeers (the voting committee size); never 0

@@ -230,7 +230,11 @@ func (s *SecurityCache) CheckBalanceWithCache(tx *config.Transaction, traceCtx c
 	}
 
 	// Calculate Total Cost (Value + Gas) using consensus formula (EIP-1559 aware).
-	cost := new(big.Int).Set(tx.Value) // Value to transfer
+	// Value to transfer; nil is zero, as on the apply path (parseTransaction).
+	cost := new(big.Int)
+	if tx.Value != nil {
+		cost.Set(tx.Value)
+	}
 	gasCost := config.GasFee(tx.Type, tx.GasLimit, tx.GasPrice, tx.MaxFee, tx.MaxPriorityFee)
 	totalCost := new(big.Int).Add(cost, gasCost)
 

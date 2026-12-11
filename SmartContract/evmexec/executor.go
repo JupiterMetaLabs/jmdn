@@ -26,12 +26,15 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	gethcore "github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 
 	"gossipnode/DB_OPs/contractDB"
 	"gossipnode/SmartContract/internal/evm"
 	"gossipnode/config"
 	"gossipnode/execbridge"
+	"gossipnode/internal/txrules"
 )
 
 // Executor is the apply-path EVM contract executor. Construct it with New and
@@ -117,6 +120,32 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 	gasLimit := config.EffectiveGasLimit(tx.GasLimit)
 	isCreate := tx.To == nil
 
+	// From consensus.tx_gas_rules_height the EVM runs with the gas left after the
+	// intrinsic gas (as go-ethereum's state transition does), and a transaction
+	// whose limit does not cover it is a status-0 revert charged its full limit.
+	// Block validation refuses such a transaction first (txrules.Check), so the
+	// revert branch is a backstop. Below the height the EVM gets the full limit,
+	// as before.
+	gasRules := txrules.Active(bctx.BlockNumber)
+	execGas := gasLimit
+	var ruleIntrinsic uint64
+	if gasRules {
+		ig, ierr := txrules.IntrinsicGas(tx)
+		if ierr == nil {
+			ierr = txrules.CheckStatic(tx)
+		}
+		if ierr != nil {
+			return &execbridge.ExecResult{
+				Handled: true,
+				Success: false,
+				GasUsed: gasLimit,
+				Err:     fmt.Errorf("evmexec: tx %s: %w", tx.Hash.Hex(), ierr),
+			}, nil
+		}
+		ruleIntrinsic = ig
+		execGas = gasLimit - ig
+	}
+
 	det := evm.DetBlockContext{
 		BlockNumber: bctx.BlockNumber,
 		Time:        bctx.Time,
@@ -127,11 +156,20 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 		GetHash:     nil,            // deterministic zero-hash for historical lookups
 	}
 
+	// From consensus.tx_gas_rules_height the intrinsic gas includes the access
+	// list, so the EVM must also honour it, as go-ethereum's StateDB.Prepare
+	// does: warm the sender, the call target, the precompiles, the coinbase
+	// (EIP-3651) and every access-list address and slot before execution.
+	// Below the height nothing is warmed, as before.
+	if gasRules {
+		warmAccessList(cdb, e.evm.ChainConfig.Rules(new(big.Int).SetUint64(bctx.BlockNumber), true, uint64(bctx.Time)), caller, tx.To, bctx.Coinbase, tx.AccessList)
+	}
+
 	var exec *evm.ExecutionResult
 	if isCreate {
-		exec, err = e.evm.DeployContractWithContext(cdb, det, caller, tx.Data, value, gasLimit)
+		exec, err = e.evm.DeployContractWithContext(cdb, det, caller, tx.Data, value, execGas)
 	} else {
-		exec, err = e.evm.ExecuteContractWithContext(cdb, det, caller, *tx.To, tx.Data, value, gasLimit)
+		exec, err = e.evm.ExecuteContractWithContext(cdb, det, caller, *tx.To, tx.Data, value, execGas)
 	}
 
 	// EVM-A16 fail-closed: a non-deterministic state read aborts the tx BEFORE any
@@ -169,12 +207,15 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 			Err:     fmt.Errorf("evmexec: intrinsic gas for tx %s: %w", tx.Hash.Hex(), gerr),
 		}, nil
 	}
+	if gasRules {
+		intrinsic = ruleIntrinsic
+	}
 	gasUsed := intrinsic
 	if exec != nil {
 		gasUsed += exec.GasUsed
 	}
 
-	res := &execbridge.ExecResult{Handled: true, GasUsed: gasUsed}
+	res := &execbridge.ExecResult{Handled: true, GasUsed: gasUsed, StateReads: bridgeKeys(cdb.StateReads())}
 
 	// Carry the EVM logs so the APPLY path can persist the receipt through the
 	// gateway 2PC path (→ SQL contract_receipts), the same synchronous path
@@ -213,9 +254,46 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 
 	res.Success = true
 	res.BalanceChanges = changes
+	res.StateWrites = bridgeKeys(cdb.StateWrites())
+	if n, burned := cdb.SelfBurns(); n > 0 {
+		res.SelfBurns = n
+		res.BurnedValue = burned.ToBig()
+	}
 	res.CommitState = func() (common.Hash, error) { return cdb.CommitToDB(false) }
 	if isCreate {
 		res.ContractAddress = exec.ContractAddr
 	}
 	return res, nil
+}
+
+// bridgeKeys converts ContractDB state keys to the execbridge form.
+func bridgeKeys(ks []contractDB.StateKey) []execbridge.StateKey {
+	out := make([]execbridge.StateKey, len(ks))
+	for i, k := range ks {
+		out[i] = execbridge.StateKey{Addr: k.Addr, Kind: execbridge.StateKeyKind(k.Kind), Slot: k.Slot}
+	}
+	return out
+}
+
+// warmAccessList pre-warms what go-ethereum's StateDB.Prepare warms for a
+// transaction under Berlin/Shanghai rules: the sender, the destination (for a
+// call), the active precompiles, the coinbase (EIP-3651) and the transaction's
+// access list.
+func warmAccessList(cdb *contractDB.ContractDB, rules params.Rules, sender common.Address, dst *common.Address, coinbase common.Address, al config.AccessList) {
+	cdb.AddAddressToAccessList(sender)
+	if dst != nil {
+		cdb.AddAddressToAccessList(*dst)
+	}
+	for _, p := range vm.ActivePrecompiles(rules) {
+		cdb.AddAddressToAccessList(p)
+	}
+	for _, t := range al {
+		cdb.AddAddressToAccessList(t.Address)
+		for _, k := range t.StorageKeys {
+			cdb.AddSlotToAccessList(t.Address, k)
+		}
+	}
+	if rules.IsShanghai {
+		cdb.AddAddressToAccessList(coinbase)
+	}
 }

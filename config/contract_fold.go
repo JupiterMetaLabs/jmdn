@@ -47,6 +47,26 @@ func FoldContractExecution(
 	gasFee *big.Int,
 	recipients []FeeRecipient,
 ) (map[common.Address]*big.Int, error) {
+	return FoldContractExecutionWithBurn(pre, evmAbs, nil, sender, zkvmAddr, coinbase, gasFee, recipients)
+}
+
+// FoldContractExecutionWithBurn is FoldContractExecution for an execution that
+// removed burned wei from circulation (execbridge.ExecResult.BurnedValue: a
+// SELFDESTRUCT naming the contract itself as beneficiary). Conservation then
+// requires the value deltas to sum to exactly -burned: value may leave
+// circulation only by the recorded amount, and never be created. burned nil
+// means 0, which is FoldContractExecution. A negative burned is refused.
+func FoldContractExecutionWithBurn(
+	pre map[common.Address]*big.Int,
+	evmAbs map[common.Address]*big.Int,
+	burned *big.Int,
+	sender, zkvmAddr, coinbase common.Address,
+	gasFee *big.Int,
+	recipients []FeeRecipient,
+) (map[common.Address]*big.Int, error) {
+	if burned != nil && burned.Sign() < 0 {
+		return nil, fmt.Errorf("contract fold: negative burned value %s", burned)
+	}
 	get := func(m map[common.Address]*big.Int, a common.Address) *big.Int {
 		if v, ok := m[a]; ok && v != nil {
 			return v
@@ -68,8 +88,11 @@ func FoldContractExecution(
 		valueSum.Add(valueSum, delta)
 		final[addr] = new(big.Int).Set(abs) // start from the EVM's post-value balance
 	}
+	if burned != nil {
+		valueSum.Add(valueSum, burned)
+	}
 	if valueSum.Sign() != 0 {
-		return nil, fmt.Errorf("contract fold: native value not conserved (delta sum=%s); EVM must not mint or burn coin", valueSum)
+		return nil, fmt.Errorf("contract fold: native value not conserved (delta sum=%s, recorded burn=%s); EVM must not mint coin or burn more than it records", new(big.Int).Sub(valueSum, orZero(burned)), orZero(burned))
 	}
 
 	// ensure returns the working absolute balance for addr, seeding from evmAbs
@@ -113,4 +136,11 @@ func FoldContractExecution(
 		}
 	}
 	return final, nil
+}
+
+func orZero(v *big.Int) *big.Int {
+	if v == nil {
+		return new(big.Int)
+	}
+	return v
 }

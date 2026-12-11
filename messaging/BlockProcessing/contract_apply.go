@@ -57,6 +57,21 @@ func unstampedAccountRevertActive(blockNumber uint64) bool {
 	return h != 0 && blockNumber >= h
 }
 
+// ErrContractValueSettlement marks a contract tx applied as REVERTED because its
+// native value could not be settled (contractValueRulesActive).
+var ErrContractValueSettlement = errors.New("contract value settlement failed")
+
+// contractValueRulesActive reports whether a contract tx at blockNumber settles
+// its native value under the newer rules (consensus.contract_value_rules_height;
+// 0 = off): value removed by a self-beneficiary SELFDESTRUCT is accounted for,
+// and any other settlement failure applies the tx as a revert instead of
+// failing the block. Same fail-closed settings read as
+// unstampedAccountRevertActive.
+func contractValueRulesActive(blockNumber uint64) bool {
+	h := settings.Get().Consensus.ContractValueRulesHeight
+	return h != 0 && blockNumber >= h
+}
+
 // contractExecContext is the ONE constructor of the EVM block environment for a
 // contract tx. Shared by the apply path and the sequencer's pre-consensus
 // prediction so both execute against an identical context.
@@ -283,7 +298,45 @@ func applyContractTx(
 
 	// 5. Fold native value + gas into final absolute balances (fail-closed on
 	//    non-conservation or insolvency).
-	final, ferr := config.FoldContractExecution(pre, evmAbs, sender, zkvmAddr, coinbaseAddr, gasFee, feeRecipients)
+	//
+	//    From consensus.contract_value_rules_height, value removed by a
+	//    self-beneficiary SELFDESTRUCT is accounted for (the fold allows exactly
+	//    that amount to leave circulation), and a fold that still fails applies
+	//    the tx as a status-0 revert instead of failing the block: gas is
+	//    charged, nothing else moves, and no contract state is committed (the
+	//    commit below runs only for a successful tx). Below the height, both
+	//    fail the whole block, as before.
+	valueRules := contractValueRulesActive(blockNumber)
+	var burned *big.Int
+	if valueRules && res.Success && res.BurnedValue != nil {
+		burned = res.BurnedValue
+	}
+	final, ferr := config.FoldContractExecutionWithBurn(pre, evmAbs, burned, sender, zkvmAddr, coinbaseAddr, gasFee, feeRecipients)
+	if ferr != nil && valueRules && res.Success {
+		logger().Warn(span_ctx, "Contract tx value settlement failed — applying as REVERTED",
+			ion.String("tx_hash", tx.Hash.Hex()),
+			ion.String("error", ferr.Error()),
+			ion.Uint64("block_number", blockNumber),
+			ion.String("function", "BlockProcessing.applyContractTx"))
+		res = &execbridge.ExecResult{
+			Handled: true,
+			Success: false,
+			GasUsed: res.GasUsed,
+			Err:     fmt.Errorf("%w: %v", ErrContractValueSettlement, ferr),
+		}
+		evmAbs = map[common.Address]*big.Int{}
+		stage, pre, unstamped, lerr = loadContractTouched(newTxStage(accountsClient), base, accountNonces, isDeploy, common.Address{}, ts)
+		if lerr != nil {
+			return fail("contract tx %s: %w", tx.Hash.Hex(), lerr)
+		}
+		if len(unstamped) > 0 {
+			return fail("contract tx %s: new account %s has no block-carried ART identity", tx.Hash.Hex(), unstamped[0].Hex())
+		}
+		if senderDoc, _ := stage.get(sender); senderDoc != nil && tx.Nonce < senderDoc.TxNonce {
+			return fail("%w: contract tx nonce %d < account nonce %d", ErrStaleNonce, tx.Nonce, senderDoc.TxNonce)
+		}
+		final, ferr = config.FoldContractExecution(pre, evmAbs, sender, zkvmAddr, coinbaseAddr, gasFee, feeRecipients)
+	}
 	if ferr != nil {
 		return fail("contract tx %s fold: %w", tx.Hash.Hex(), ferr)
 	}

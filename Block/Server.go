@@ -25,7 +25,9 @@ import (
 	"gossipnode/config/settings"
 	"gossipnode/explorer/lifecycle"
 	"gossipnode/internal/proposalguard"
+	"gossipnode/internal/txrules"
 	"gossipnode/l1finality"
+	"gossipnode/messaging/BlockProcessing"
 	"gossipnode/metrics"
 	"gossipnode/pkg/gatekeeper"
 
@@ -144,6 +146,24 @@ func submitRawTransaction(c *gin.Context) {
 	})
 }
 
+// checkTxGasRulesAtIngress refuses, at submission, a transaction that could
+// never be valid in a block: its gas limit is below its intrinsic gas, or its
+// creation code is over the EIP-3860 limit (txrules.CheckStatic). Once
+// consensus.tx_gas_rules_height is reached by the next block it also applies
+// the gas price floor. Admission only: block validity is decided by
+// Security.CheckZKBlockValidation.
+func checkTxGasRulesAtIngress(tx *config.Transaction) error {
+	if err := txrules.CheckStatic(tx); err != nil {
+		return fmt.Errorf("invalid transaction: %w", err)
+	}
+	if tip, err := DB_OPs.GetLatestDataCompleteBlock(); err == nil && txrules.Active(tip+1) {
+		if err := txrules.CheckPrice(tx); err != nil {
+			return fmt.Errorf("invalid transaction: %w", err)
+		}
+	}
+	return nil
+}
+
 // checkTransferBasics refuses a transaction the apply path cannot read: a
 // missing value. A remote submission can omit value entirely, and both the
 // signed and internal-deployment paths reach here (SEC-02); a nil value would
@@ -242,6 +262,11 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 	if err := checkTransferBasics(tx); err != nil {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "validation_failed"))
+		return "", err
+	}
+	if err := checkTxGasRulesAtIngress(tx); err != nil {
+		span.RecordError(err)
+		span.SetAttributes(attribute.String("status", "gas_rules_failed"))
 		return "", err
 	}
 
@@ -718,6 +743,24 @@ func processZKBlock(c *gin.Context) {
 		span.RecordError(err)
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration))
+		var refused *BlockProcessing.RefusedTxsError
+		if errors.As(err, &refused) {
+			// The orchestrator drops the listed transactions, requeues the ones
+			// marked retry (acceptable in a later block), and proposes the rest.
+			span.SetAttributes(attribute.String("status", "tx_refused"))
+			logger().Warn(spanCtx, "Refusing proposal: block carries transactions that cannot be proposed",
+				ion.Int64("block_number", blockNumberAttr),
+				ion.Int("refused", len(refused.Txs)),
+				ion.String("first_tx", refused.Txs[0].Hash.Hex()),
+				ion.String("first_reason", refused.Txs[0].Reason),
+				ion.String("function", "BlockServer.processZKBlock"))
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"error":       err.Error(),
+				"reason":      "tx_refused",
+				"refused_txs": refusedTxsJSON(refused),
+			})
+			return
+		}
 		code, stat := http.StatusInternalServerError, "account_nonce_enrichment_failed"
 		if errors.Is(err, errProposalPrediction) {
 			code, stat = http.StatusServiceUnavailable, "execution_prediction_failed"

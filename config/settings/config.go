@@ -642,6 +642,31 @@ type ConsensusSettings struct {
 	// Below it (and at 0, the default) the legacy whole-block failure is kept.
 	EVMUnstampedAccountRevertHeight uint64 `mapstructure:"evm_unstamped_account_revert_height" yaml:"evm_unstamped_account_revert_height"`
 
+	// ContractValueRulesHeight changes how a contract transaction's native value
+	// is settled (messaging/BlockProcessing/contract_apply.go). From this height:
+	//   - value a contract removes from circulation with a SELFDESTRUCT that
+	//     names itself as beneficiary is accounted for (the transaction applies,
+	//     and that value is gone, as on Ethereum before Cancun);
+	//   - a contract transaction whose value settlement fails any other way is
+	//     applied as a status-0 revert (gas charged, nonce bumped, no other
+	//     effect) instead of failing its whole block.
+	// Below it (and at 0, the default) both fail the whole block, as before.
+	//
+	// A FLEET-AGREED consensus parameter: every node that applies blocks must
+	// carry the same value, set in one coordinated upgrade, to a height the
+	// chain has not reached yet.
+	ContractValueRulesHeight uint64 `mapstructure:"contract_value_rules_height" yaml:"contract_value_rules_height"`
+
+	// TxGasRulesHeight enforces the transaction gas rules of internal/txrules
+	// from this height on: the gas limit covers the intrinsic gas (data,
+	// creation, access list), creation code is at most 49152 bytes (EIP-3860),
+	// and the effective gas price is at least txrules.MinGasPriceWei. The EVM
+	// then runs with the gas left after the intrinsic gas, as on Ethereum. A
+	// block carrying a transaction that breaks a rule is invalid.
+	//
+	// A FLEET-AGREED consensus parameter, like ContractValueRulesHeight. 0 = off.
+	TxGasRulesHeight uint64 `mapstructure:"tx_gas_rules_height" yaml:"tx_gas_rules_height"`
+
 	// CommitteeStrictBoundary stops a node bridging an epoch CHANGE with a cached
 	// committee snapshot when the seed is unreachable.
 	//
