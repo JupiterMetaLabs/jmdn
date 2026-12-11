@@ -159,8 +159,20 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		msg.Data.SetACK(ack)
 	}
 
+	// VERIFY_SUBSCRIPTION replies and this node's own echoes carry the same
+	// stage as the sequencer's request but are only for the sequencer's
+	// reply collector (VerificationService.VerifySubscriptions). Ignore them
+	// silently here, before the sequencer check, so an honest round never
+	// reaches the Warn below.
+	if isVerifySubscriptionReplyOrEcho(s.pubSub.Host.ID(), msg) {
+		return nil
+	}
+
 	// H5 (2026-10-22 audit): these control messages belong to the sequencer.
 	if !sequencerControlAllowed(msg) {
+		if h := sequencerControlDropHook.Load(); h != nil {
+			(*h)(msg)
+		}
 		logger().Warn(logger_ctx, "Dropping sequencer-only control message not published by the sequencer",
 			ion.String("stage", msg.Data.ACK.Stage),
 			ion.String("sender", msg.Sender.String()),
@@ -424,18 +436,10 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		return nil
 
 	case config.Type_VerifySubscription:
-		// Prevent self-loops
-		if msg.Sender == s.pubSub.Host.ID() {
-			return nil
-		}
-
-		// Prevent responding to other nodes' responses
-		// The Sequencer sends "Verify Subscription", we reply with "Subscription verified"
-		// We only want to answer the request, not other responses
-		if msg.Data.Message == "Subscription verified" {
-			return nil
-		}
-
+		// Only the sequencer's request gets here: replies and this node's own
+		// echoes were ignored before the sequencer check
+		// (isVerifySubscriptionReplyOrEcho), and requests from other peers
+		// were dropped by it where a pin is enforced.
 		logger().Info(logger_ctx, "Processing verify subscription request from pubsub", //hotpath:ok once per round (one VERIFY_SUBSCRIPTION per round)
 			ion.String("topic", config.PubSub_ConsensusChannel),
 			ion.String("sender", msg.Sender.String()),
@@ -659,6 +663,16 @@ func messageRoutingContext(ctx context.Context) context.Context {
 type routeHook func(context.Context, *AVCStruct.GossipMessage)
 
 var routeMessageHook atomic.Pointer[routeHook]
+
+// sequencerControlDropHook observes each message handleReceivedMessage drops
+// because it is a sequencer-only control message not published by the
+// sequencer (the path that logs a Warn). Tests only; nil in production.
+var sequencerControlDropHook atomic.Pointer[func(*AVCStruct.GossipMessage)]
+
+// verifySubscriptionReply is the Message text of a validator's reply to the
+// sequencer's VERIFY_SUBSCRIPTION request. The reply carries the same ACK
+// stage as the request, so this text is what tells the two apart.
+const verifySubscriptionReply = "Subscription verified"
 
 // routingHandlerKey is the SubscriptionManager handler key of the
 // message-routing handler HandleStreamSubscriptionRequest registers for gps.
@@ -1003,7 +1017,7 @@ func (s *SubscriptionService) handleVerifySubscriptionRequest(logger_ctx context
 
 	responseMsg := AVCStruct.NewMessageBuilder(nil).
 		SetSender(s.pubSub.Host.ID()).
-		SetMessage("Subscription verified").
+		SetMessage(verifySubscriptionReply).
 		SetTimestamp(time.Now().UTC().Unix()).
 		SetACK(ack)
 
@@ -1161,12 +1175,12 @@ func (s *SubscriptionService) handleL1CommitRange(logger_ctx context.Context, ms
 // control messages pass only when gossipsub signed them (SenderAuthenticated)
 // and the publisher is the sequencer; every other stage passes unchanged.
 //
-// VERIFY_SUBSCRIPTION is one of them: only the sequencer sends it
+// VERIFY_SUBSCRIPTION is one of them: only the sequencer sends the request
 // (Sequencer.VerifySubscriptions -> VerificationService), and each one makes a
 // validator log and publish a reply, so from any other peer it would be a
-// per-message log and publish lever on every subscribed validator. The
-// validators' own "Subscription verified" replies carry the same stage and are
-// dropped here too; they were already ignored below.
+// per-message log and publish lever on every subscribed validator. Validators'
+// replies carry the same stage; handleReceivedMessage ignores them (and its own
+// echoes) silently before calling this, so only requests are checked here.
 func sequencerControlAllowed(msg *AVCStruct.GossipMessage) bool {
 	switch msg.Data.ACK.Stage {
 	case config.Type_BFTRequest, config.Type_EndPubSub, config.Type_AskForSubscription, config.Type_VerifySubscription:
@@ -1174,4 +1188,17 @@ func sequencerControlAllowed(msg *AVCStruct.GossipMessage) bool {
 		return ok
 	}
 	return true
+}
+
+// isVerifySubscriptionReplyOrEcho reports whether msg is a VERIFY_SUBSCRIPTION
+// message this node must ignore without acting or logging: a validator's
+// "Subscription verified" reply (it shares the request's stage), or this
+// node's own publication coming back (self, the node's own reply or, on the
+// sequencer, its own request). Only the sequencer's reply collector uses
+// replies.
+func isVerifySubscriptionReplyOrEcho(self peer.ID, msg *AVCStruct.GossipMessage) bool {
+	if msg.Data == nil || msg.Data.ACK == nil || msg.Data.ACK.Stage != config.Type_VerifySubscription {
+		return false
+	}
+	return msg.Sender == self || msg.Data.Message == verifySubscriptionReply
 }
