@@ -39,7 +39,7 @@ telemetry gate already blocks in new code, and paths outside message handling.
 
 ## Result
 
-88 findings: 56 to Debug and 32 kept at Info with a
+87 findings: 56 to Debug and 31 kept at Info with a
 `//hotpath:ok <reason>` naming a bounded rate. Message text is unchanged, so
 journal searches keep working at debug level.
 
@@ -48,7 +48,9 @@ request, START/END_PUBSUB, VERIFY_SUBSCRIPTION and its reply, consensus
 result) and L1 finality applied. They are the round's lifecycle, and with the
 handler count at 1 (#333) they appear once per round. "Sending verification
 response" in particular is the per-round count the beta.7 Gate A check
-compares with `handlers_count`.
+compares with `handlers_count`. (An 88th line, "Successfully unsubscribed from
+consensus channel", was removed with the END_PUBSUB unsubscribe: a validator
+now keeps its consensus subscription.)
 
 Kept at Debug, not Warn: "Received message with unknown stage" (both services)
 and "Unknown vote phase". They are unexpected input, but any peer that publishes
@@ -65,7 +67,6 @@ make a peer-triggerable per-message line visible on default-configured nodes
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Processing BFT_REQUEST | Info, `//hotpath:ok once per round` |
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Processing START_PUBSUB | Info, `//hotpath:ok once per round` |
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Processing END_PUBSUB | Info, `//hotpath:ok once per round` |
-| `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Successfully unsubscribed | Info, `//hotpath:ok once per round` |
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Processing SUBMIT_VOTE | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Received own vote | Debug |
 | `MessagePassing/Service/subscriptionService.go` | `handleReceivedMessage` | Received vote message via pubsub | Debug |
