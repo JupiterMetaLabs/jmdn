@@ -197,6 +197,13 @@ const (
 	sqlGetBlockHashes = `
         SELECT block_number, block_hash FROM blocks WHERE block_number = ANY($1)`
 
+	// sqlGetBlockHashRange: one range scan of blocks_pkey, two columns. No
+	// extra_data (JSONB, may be TOASTed), no proof, no transactions.
+	sqlGetBlockHashRange = `
+        SELECT block_number, block_hash FROM blocks
+        WHERE block_number BETWEEN $1 AND $2
+        ORDER BY block_number`
+
 	sqlGetAccountByDID = `
         SELECT address, did_address, balance_wei, nonce, tx_nonce, tx_count_sent, account_type, metadata,
                created_at, updated_at
@@ -772,6 +779,38 @@ func (r *thebeReader) GetBlockHashes(ctx context.Context, numbers []uint64) (map
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("GetBlockHashes: rows: %w", err)
+	}
+	return out, nil
+}
+
+// GetBlockHashRange returns (block_number, block_hash) of every block in
+// [from, to] inclusive, ascending; heights with no block are absent. from > to
+// returns an empty result without a query. Heights above math.MaxInt64 cannot
+// be stored (BIGINT) and are not sent to Postgres.
+// Time: O(to-from+1) — single range scan on the blocks primary key.
+func (r *thebeReader) GetBlockHashRange(ctx context.Context, from, to uint64) ([]BlockHashRef, error) {
+	if from > to || from > math.MaxInt64 {
+		return []BlockHashRef{}, nil
+	}
+	if to > math.MaxInt64 {
+		to = math.MaxInt64
+	}
+	rows, err := r.db.QueryContext(ctx, sqlGetBlockHashRange, int64(from), int64(to)) //nolint:gosec // both bounded by math.MaxInt64 above.
+	if err != nil {
+		return nil, fmt.Errorf("GetBlockHashRange: query: %w", err)
+	}
+	defer rows.Close()
+	out := make([]BlockHashRef, 0, min(to-from+1, 64))
+	for rows.Next() {
+		var n int64
+		var hash string
+		if err := rows.Scan(&n, &hash); err != nil {
+			return nil, fmt.Errorf("GetBlockHashRange: scan: %w", err)
+		}
+		out = append(out, BlockHashRef{BlockNumber: uint64(n), BlockHash: strings.TrimSpace(hash)}) //nolint:gosec // block_number is a non-negative BIGINT.
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("GetBlockHashRange: rows: %w", err)
 	}
 	return out, nil
 }

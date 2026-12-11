@@ -18,6 +18,10 @@ type Service interface {
 	BlockNumber(ctx context.Context) (*big.Int, error)
 	BlockByNumber(ctx context.Context, num *big.Int, fullTx bool) (*Types.Block, error)
 	BlockByHash(ctx context.Context, hash string, fullTx bool) (*Types.Block, error)
+	// BlockHashes returns the height and hash of every stored block in
+	// [from, to], ascending, omitting heights with no block
+	// (jmdt_getBlockHashes). Reads two columns of the blocks rows only.
+	BlockHashes(ctx context.Context, from, to uint64) ([]Types.BlockHashEntry, error)
 	Balance(ctx context.Context, addr string, block *big.Int, network string) (*big.Int, error)
 	Call(ctx context.Context, msg Types.CallMsg, block *big.Int) ([]byte, error)
 	GetTransactionCount(ctx context.Context, addr string, block string) (*big.Int, error)

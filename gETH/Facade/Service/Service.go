@@ -298,6 +298,27 @@ func (s *ServiceImpl) BlockByHash(ctx context.Context, hash string, fullTx bool)
 	return block, nil
 }
 
+// blockHashRangeFn is the DB read behind BlockHashes; a seam for tests.
+var blockHashRangeFn = DB_OPs.GetBlockHashRange
+
+// BlockHashes implements jmdt_getBlockHashes: one two-column range read
+// (DB_OPs.GetBlockHashRange), no proof, transactions, L1 finality, receipts
+// or cache. Each Hash is the bytes BlockByNumber puts in Header.Hash.
+func (s *ServiceImpl) BlockHashes(ctx context.Context, from, to uint64) ([]Types.BlockHashEntry, error) {
+	refs, err := blockHashRangeFn(ctx, nil, from, to)
+	if err != nil {
+		if logErr := Logger.LogData(ctx, fmt.Sprintf("BlockHashes failed: %v", err), "BlockHashes", -1); logErr != nil {
+			logger().Error(ctx, "Failed to log BlockHashes error", logErr)
+		}
+		return nil, err
+	}
+	out := make([]Types.BlockHashEntry, len(refs))
+	for i, r := range refs {
+		out[i] = Types.BlockHashEntry{Number: r.Number, Hash: r.Hash.Bytes()}
+	}
+	return out, nil
+}
+
 // LatestL1CommitBlock returns the most recent block that has L1 commit data.
 //
 // Fast path (O(1)): Block/Server.go maintains an atomic cache of the latest
