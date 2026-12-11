@@ -31,14 +31,16 @@ func TestLatestBlockMarker(t *testing.T) {
 	}
 }
 
-// The committed-tip marker advancing raises jmdn_block_height (the FastSync,
-// DataSync and tip-repair paths reach the metric through it).
+// The committed-tip marker advancing raises jmdn_block_height (tip repair
+// reaches the metric through it).
 func TestUpdateLatestBlockMonotonic_RaisesBlockHeight(t *testing.T) {
 	h := newTipChainHandle()
 	SetGlobalHandle(h)
 	t.Cleanup(func() { SetGlobalHandle(nil) })
 
-	const height = uint64(1) << 41 // above anything another test noted
+	// Above anything noted so far: the gauge is process-wide and only rises,
+	// so a fixed height would fail under -count=2 or -shuffle.
+	height := uint64(testutil.ToFloat64(metrics.BlockHeightGauge)) + 1<<20
 	if _, moved, err := UpdateLatestBlockMonotonic(height); err != nil || !moved {
 		t.Fatalf("advance: moved=%v err=%v", moved, err)
 	}

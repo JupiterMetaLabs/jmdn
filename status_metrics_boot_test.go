@@ -23,10 +23,15 @@ func stubStatusBoot(t *testing.T, marker uint64, markerErr error, anchor uint64,
 
 func blockHeightMetric() float64 { return testutil.ToFloat64(metrics.BlockHeightGauge) }
 
+// freshHeightBase returns a height above anything jmdn_block_height holds.
+// The gauge is process-wide and only rises, so each test takes its heights
+// from here rather than fixed values (-count=2 and -shuffle reorder them).
+func freshHeightBase() uint64 { return uint64(blockHeightMetric()) + 1<<20 }
+
 // The boot seed takes the higher of the marker and the applied anchor, and
 // loads the halt record once.
 func TestSeedNodeStatusMetrics(t *testing.T) {
-	base := uint64(1) << 42
+	base := freshHeightBase()
 	loads := stubStatusBoot(t, base+3, nil, base+7, true, nil, nil)
 	if err := seedNodeStatusMetrics(context.Background()); err != nil {
 		t.Fatal(err)
@@ -49,7 +54,7 @@ func TestSeedNodeStatusMetrics(t *testing.T) {
 
 // A failed read is returned (and logged); the reads that worked still count.
 func TestSeedNodeStatusMetrics_Errors(t *testing.T) {
-	base := uint64(1) << 43
+	base := freshHeightBase()
 	loads := stubStatusBoot(t, 0, errors.New("kv down"), base, true, nil, errors.New("halt record unreadable"))
 	if err := seedNodeStatusMetrics(context.Background()); err == nil {
 		t.Fatal("want the read errors")

@@ -51,8 +51,8 @@ func CachedCommittedTip() (tip uint64, known bool) {
 }
 
 // noteTip raises cachedTip monotonically, and jmdn_block_height with it: the
-// marker covers the paths that commit blocks without the live apply (FastSync
-// session end, DataSync, tip repair).
+// marker covers blocks committed without a live apply in this process (tip
+// repair: blocks applied in an earlier run whose marker write failed).
 func noteTip(v uint64) {
 	metrics.NoteBlockHeight(v)
 	for {

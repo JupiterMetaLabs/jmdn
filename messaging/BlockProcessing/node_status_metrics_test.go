@@ -105,7 +105,9 @@ func TestProcessBlock_StatusMetrics(t *testing.T) {
 	t.Cleanup(func() { diskCheck = prev })
 
 	coinbase, zkvm := acctA, acctZ
-	const height = uint64(1) << 40 // above anything another test noted
+	// Above anything noted so far: the gauge is process-wide and only rises,
+	// so a fixed height would fail under -count=2 or -shuffle.
+	height := uint64(testutil.ToFloat64(metrics.BlockHeightGauge)) + 1<<20
 	blk := &config.ZKBlock{BlockNumber: height, BlockHash: common.HexToHash("0x5a7e"), CoinbaseAddr: &coinbase, ZKVMAddr: &zkvm}
 
 	beforePhases, beforeTotal := phaseCounts(t)
@@ -157,7 +159,8 @@ func TestProcessBlock_StatusMetrics(t *testing.T) {
 	}
 }
 
-func haltedGauge() float64 { return testutil.ToFloat64(metrics.BlockApplyHaltedGauge) }
+func haltedGauge() float64    { return testutil.ToFloat64(metrics.BlockApplyHaltedGauge) }
+func haltKnownGauge() float64 { return testutil.ToFloat64(metrics.BlockApplyHaltKnownGauge) }
 
 // jmdn_block_apply_halted follows the halt: set on a halt, on loading a halt
 // recorded before a restart, and cleared by ClearApplyHalt.
@@ -220,5 +223,66 @@ func TestApplyHalt_GaugeOnErrors(t *testing.T) {
 	}
 	if haltedGauge() != 0 {
 		t.Fatalf("halted gauge %v after an unreadable record, want 0", haltedGauge())
+	}
+}
+
+// jmdn_block_apply_halt_known tells "not halted" from "halt state unknown":
+// 0 at start and while the halt record cannot be read (block apply refuses
+// every block then, with jmdn_block_apply_halted at 0), 1 once it is read.
+func TestApplyHalt_KnownGauge(t *testing.T) {
+	recorded := resetApplyHaltForTest(t)
+	if haltKnownGauge() != 0 {
+		t.Fatalf("halt_known %v on a fresh start, want 0", haltKnownGauge())
+	}
+
+	// The record cannot be read: unknown, and apply fails closed.
+	readOK := recordedApplyHalt
+	recordedApplyHalt = func() (string, error) { return "", errors.New("kv unavailable") }
+	if _, err := ApplyHaltReason(); err == nil {
+		t.Fatal("want a read error")
+	}
+	if haltKnownGauge() != 0 || haltedGauge() != 0 {
+		t.Fatalf("unreadable record: halt_known %v halted %v, want 0 0", haltKnownGauge(), haltedGauge())
+	}
+
+	// A successful load: known, not halted.
+	recordedApplyHalt = readOK
+	if haltReason(t) != "" {
+		t.Fatal("halted with an empty record")
+	}
+	if haltKnownGauge() != 1 || haltedGauge() != 0 {
+		t.Fatalf("after a load: halt_known %v halted %v, want 1 0", haltKnownGauge(), haltedGauge())
+	}
+
+	// Restart with a recorded halt: a successful load gives known and halted.
+	*recorded = "block 11 failed"
+	simulateRestart()
+	if haltReason(t) != "block 11 failed" || haltKnownGauge() != 1 || haltedGauge() != 1 {
+		t.Fatalf("after loading a halt: halt_known %v halted %v, want 1 1", haltKnownGauge(), haltedGauge())
+	}
+
+	// A clear erases the record: known, not halted. The record is read again
+	// on the next check; if that read fails, the state is unknown again.
+	if _, err := ClearApplyHalt(); err != nil {
+		t.Fatal(err)
+	}
+	if haltKnownGauge() != 1 || haltedGauge() != 0 {
+		t.Fatalf("after clear: halt_known %v halted %v, want 1 0", haltKnownGauge(), haltedGauge())
+	}
+	recordedApplyHalt = func() (string, error) { return "", errors.New("kv unavailable") }
+	if _, err := ApplyHaltReason(); err == nil {
+		t.Fatal("want a read error")
+	}
+	if haltKnownGauge() != 0 {
+		t.Fatalf("unreadable record after clear: halt_known %v, want 0", haltKnownGauge())
+	}
+
+	// A halt in this process is known even while the record cannot be read.
+	haltApply(context.Background(), "block 12 failed")
+	if _, err := ApplyHaltReason(); err == nil {
+		t.Fatal("want a read error")
+	}
+	if haltKnownGauge() != 1 || haltedGauge() != 1 {
+		t.Fatalf("halted with an unreadable record: halt_known %v halted %v, want 1 1", haltKnownGauge(), haltedGauge())
 	}
 }

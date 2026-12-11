@@ -23,12 +23,15 @@ var (
 //
 //   - jmdn_block_height from the stored tip: the latest_block marker and the
 //     applied anchor, whichever is higher (two sync-KV reads, no SQL);
-//   - jmdn_block_apply_halted from the halt record, by loading it now
-//     (BlockProcessing.ApplyHaltStatus) instead of at the first block apply,
-//     which would otherwise leave a node halted before this start reading 0.
+//   - jmdn_block_apply_halted and jmdn_block_apply_halt_known from the halt
+//     record, by loading it now (BlockProcessing.ApplyHaltStatus) instead of
+//     at the first block apply, which would otherwise leave a node halted
+//     before this start reading halted 0 (with halt_known 0) until a block
+//     arrives.
 //
 // Call once, after the ThebeDB handle is set. A failed read is logged (WARN)
-// and leaves that metric to be set by the first block; it changes nothing else.
+// and leaves that metric to be set by the first block (halt_known stays 0, so
+// a scraper sees the halt state as unknown); it changes nothing else.
 func seedNodeStatusMetrics(ctx context.Context) error {
 	var errs []error
 	tip, err := statusBootTipMarker()

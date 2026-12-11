@@ -7,10 +7,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"gossipnode/config/version"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -57,12 +59,17 @@ func TestNoteBlockHeight_ConcurrentLeavesMax(t *testing.T) {
 	}
 }
 
-func TestBlockApplyHaltedGauge_Transitions(t *testing.T) {
-	t.Cleanup(func() { BlockApplyHaltedGauge.Set(0) })
-	for _, v := range []float64{0, 1, 1, 0} {
-		BlockApplyHaltedGauge.Set(v)
-		if got := testutil.ToFloat64(BlockApplyHaltedGauge); got != v {
-			t.Fatalf("halted %v, want %v", got, v)
+func TestBlockApplyHaltGauges_Transitions(t *testing.T) {
+	t.Cleanup(func() { BlockApplyHaltedGauge.Set(0); BlockApplyHaltKnownGauge.Set(0) })
+	for name, g := range map[string]prometheus.Gauge{
+		"jmdn_block_apply_halted":     BlockApplyHaltedGauge,
+		"jmdn_block_apply_halt_known": BlockApplyHaltKnownGauge,
+	} {
+		for _, v := range []float64{0, 1, 1, 0} {
+			g.Set(v)
+			if got := testutil.ToFloat64(g); got != v {
+				t.Fatalf("%s %v, want %v", name, got, v)
+			}
 		}
 	}
 }
@@ -98,17 +105,30 @@ func TestBlockApplyDurationBuckets(t *testing.T) {
 	}
 }
 
+// testIsSequencer is what jmdn_node_is_sequencer reads in this test binary.
+// RegisterNodeIsSequencer keeps the first func registered in a process, so
+// every test registers the same func (testIsSequencer.Load) and sets the
+// switch: whichever test registers first, under -shuffle or -count=2, the
+// registered func is that one.
+var testIsSequencer atomic.Bool
+
+// useTestIsSequencer registers testIsSequencer and sets it to v for the test.
+func useTestIsSequencer(t *testing.T, v bool) {
+	t.Helper()
+	RegisterNodeIsSequencer(testIsSequencer.Load)
+	prev := testIsSequencer.Swap(v)
+	t.Cleanup(func() { testIsSequencer.Store(prev) })
+}
+
 // jmdn_node_is_sequencer follows the function it was registered with, read
 // at scrape time; a second registration is a no-op (no duplicate panic).
 func TestRegisterNodeIsSequencer(t *testing.T) {
-	var mu sync.Mutex
-	isSeq := false
-	RegisterNodeIsSequencer(func() bool { mu.Lock(); defer mu.Unlock(); return isSeq })
+	useTestIsSequencer(t, false)
 	RegisterNodeIsSequencer(func() bool { return true }) // ignored
 	expect := func(v string) {
 		t.Helper()
 		want := `
-# HELP jmdn_node_is_sequencer 1 if this node holds the registered sequencer sign key (it runs as the sequencer), 0 otherwise
+# HELP jmdn_node_is_sequencer 1 if this node holds the registered sequencer sign key (registered when this node starts consensus for a block it produces; docs/metrics.md), 0 otherwise
 # TYPE jmdn_node_is_sequencer gauge
 jmdn_node_is_sequencer ` + v + `
 `
@@ -117,9 +137,7 @@ jmdn_node_is_sequencer ` + v + `
 		}
 	}
 	expect("0")
-	mu.Lock()
-	isSeq = true
-	mu.Unlock()
+	testIsSequencer.Store(true)
 	expect("1")
 }
 
@@ -128,7 +146,7 @@ jmdn_node_is_sequencer ` + v + `
 func TestNodeStatusMetrics_ServedOnMetricsEndpoint(t *testing.T) {
 	resetBlockHeightForTest(t)
 	NoteBlockHeight(123456)
-	RegisterNodeIsSequencer(func() bool { return false })
+	useTestIsSequencer(t, false)
 	BlockApplyDurationSeconds.WithLabelValues(BlockApplyPhaseTotal).Observe(21.5)
 
 	srv := httptest.NewServer(promhttp.HandlerFor(DefaultRegistry, promhttp.HandlerOpts{}))
@@ -147,6 +165,7 @@ func TestNodeStatusMetrics_ServedOnMetricsEndpoint(t *testing.T) {
 		"jmdn_block_height 123456",
 		`jmdn_block_apply_duration_seconds_bucket{phase="total",le="30"}`,
 		"jmdn_block_apply_halted ",
+		"jmdn_block_apply_halt_known ",
 		"jmdn_build_info{",
 		"jmdn_node_is_sequencer ",
 		"process_start_time_seconds ",

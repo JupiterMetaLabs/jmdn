@@ -16,16 +16,25 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// blockHeight is the highest block number this node has applied or committed
-// in this process (see NoteBlockHeight). Read lock-free at scrape time.
+// blockHeight is this node's committed tip in this process: the highest block
+// it has applied, or the latest_block marker, whichever is higher (see
+// NoteBlockHeight). Read lock-free at scrape time.
 var blockHeight atomic.Uint64
 
 // BlockHeightGauge reports blockHeight. A GaugeFunc, so concurrent applies
 // (blocks with different hashes apply in parallel) cannot leave a lower value
 // behind by setting the gauge out of order: the atomic only ever rises.
+//
+// It follows the latest_block marker as well as the applies because the marker
+// is the tip consensus builds on (a live block is admitted at marker+1), and
+// it is the only signal for blocks committed without a live apply in this
+// process (tip repair, the boot seed). Every marker writer in this build
+// advances it only after the block's apply+store succeeded; the one writer
+// that stores without applying (the retired FastSync DataSync writer,
+// DB_OPs/Nodeinfo/thebe_data_writer.go) has no caller. docs/metrics.md.
 var BlockHeightGauge = factory.NewGaugeFunc(prometheus.GaugeOpts{
 	Name: "jmdn_block_height",
-	Help: "Highest block number this node has applied (successful block apply, or the committed-tip marker advancing); seeded from the stored tip at boot",
+	Help: "Committed tip of this node: the highest block it has applied, or the latest_block committed-tip marker, whichever is higher; seeded from the stored tip at boot",
 }, func() float64 { return float64(blockHeight.Load()) })
 
 // NoteBlockHeight raises jmdn_block_height to n if n is higher. Safe to call
@@ -69,7 +78,18 @@ var BlockApplyDurationSeconds = factory.NewHistogramVec(
 // BlockProcessing on every halt transition, under the halt's own mutex.
 var BlockApplyHaltedGauge = factory.NewGauge(prometheus.GaugeOpts{
 	Name: "jmdn_block_apply_halted",
-	Help: "1 while block apply is halted on this node (it holds a partially applied block and must be rebuilt), 0 otherwise",
+	Help: "1 while block apply is halted on this node (it holds a partially applied block and must be rebuilt), 0 otherwise; read it with jmdn_block_apply_halt_known",
+})
+
+// BlockApplyHaltKnownGauge is 1 while jmdn_block_apply_halted is the node's
+// real halt state, 0 while that state is unknown: before the halt record is
+// first read in this process, and after a read of it failed while the node is
+// not halted in this process (block apply then fails closed, refusing every
+// block, while jmdn_block_apply_halted reads 0).
+// Set by BlockProcessing beside BlockApplyHaltedGauge, under the halt's mutex.
+var BlockApplyHaltKnownGauge = factory.NewGauge(prometheus.GaugeOpts{
+	Name: "jmdn_block_apply_halt_known",
+	Help: "1 when jmdn_block_apply_halted is the node's known halt state; 0 before the halt record is first read, or after a read of it failed while not halted (block apply then refuses every block)",
 })
 
 // BuildInfoGauge is always 1; its labels identify the running binary.
@@ -102,12 +122,13 @@ var registerNodeIsSequencerOnce sync.Once
 // RegisterNodeIsSequencer registers jmdn_node_is_sequencer, read from
 // isSequencer at scrape time. isSequencer must be cheap and non-blocking
 // (main passes seednode.IsSequencer: an uncontended read lock). Registers
-// once; later calls are no-ops.
+// once per process; later calls are no-ops (tests register one func that
+// reads a test switch, so their order does not matter).
 func RegisterNodeIsSequencer(isSequencer func() bool) {
 	registerNodeIsSequencerOnce.Do(func() {
 		factory.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "jmdn_node_is_sequencer",
-			Help: "1 if this node holds the registered sequencer sign key (it runs as the sequencer), 0 otherwise",
+			Help: "1 if this node holds the registered sequencer sign key (registered when this node starts consensus for a block it produces; docs/metrics.md), 0 otherwise",
 		}, func() float64 {
 			if isSequencer() {
 				return 1
