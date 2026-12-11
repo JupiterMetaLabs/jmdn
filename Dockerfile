@@ -17,12 +17,11 @@
 # Base images are pinned by digest (multi-arch index) so a rebuilt tag upstream
 # cannot change what we ship. To update: pick the new tag, read its index
 # digest (docker buildx imagetools inspect <image>:<tag>), replace both here.
-# go1.27.4 fixed GO-2026-6859 (net/http MaxBytesReader header race, an HTTP/1
+# go1.27.5 fixes GO-2026-7039, -7049, -7051 and -7052 (net/http, HTTP/2 and
+# mime/multipart denial-of-service fixes). go1.27.4 fixed GO-2026-6859 (net/http
+# MaxBytesReader header race, an HTTP/1
 # server crash) — reachable here from gatekeeper.ServeHTTP, rpc.WSServer and
-# metrics.StartMetricsServer, i.e. the public RPC surface. go1.27.5 fixes
-# GO-2026-7037/7038/7039/7049/7051/7052 (net/http, http2, mime/multipart,
-# encoding/json), reachable from the same RPC surface and the node's own
-# outbound HTTP clients.
+# metrics.StartMetricsServer, i.e. the public RPC surface.
 #
 # The builder image is what pins the stdlib, NOT the `toolchain` line in go.mod:
 # GOTOOLCHAIN=local is set below, so the go command will not switch toolchains
