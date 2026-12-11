@@ -57,6 +57,8 @@ func PredictContractCreatedAccounts(ctx context.Context, block *config.ZKBlock) 
 		seen[a] = struct{}{}
 		out = append(out, a)
 	}
+	valueRules := contractValueRulesActive(block.BlockNumber)
+	var refused []RefusedTx
 	for i := range block.Transactions {
 		tx := block.Transactions[i]
 		if !ex.IsContractTx(&tx) {
@@ -69,6 +71,16 @@ func PredictContractCreatedAccounts(ctx context.Context, block *config.ZKBlock) 
 		if res == nil || !res.Handled || !res.Success {
 			continue
 		}
+		// Below consensus.contract_value_rules_height a self-beneficiary
+		// SELFDESTRUCT makes the value fold fail at apply, which fails the
+		// whole block after the committee certified it. Keep such a tx out of
+		// the proposal. Refused whatever the amount: the simulation runs
+		// against the pre-block state, so a balance of 0 here can be non-zero
+		// at apply.
+		if res.SelfBurns > 0 && !valueRules {
+			refused = append(refused, RefusedTx{Hash: tx.Hash, Reason: "contract execution destroys a contract with itself as beneficiary"})
+			continue
+		}
 		for _, a := range sortedAddrs(res.BalanceChanges) {
 			add(a)
 		}
@@ -76,5 +88,28 @@ func PredictContractCreatedAccounts(ctx context.Context, block *config.ZKBlock) 
 			add(res.ContractAddress)
 		}
 	}
+	if len(refused) > 0 {
+		return nil, &RefusedTxsError{Txs: refused}
+	}
 	return out, nil
+}
+
+// RefusedTx is a transaction the sequencer keeps out of a proposal, with why.
+type RefusedTx struct {
+	Hash   common.Hash
+	Reason string
+}
+
+// RefusedTxsError reports the transactions that keep a block from being
+// proposed. The rest of the block is acceptable: the caller tells the
+// orchestrator which transactions to drop so it can propose the others.
+type RefusedTxsError struct {
+	Txs []RefusedTx
+}
+
+func (e *RefusedTxsError) Error() string {
+	if len(e.Txs) == 0 {
+		return "transactions refused"
+	}
+	return fmt.Sprintf("%d transaction(s) refused, first %s: %s", len(e.Txs), e.Txs[0].Hash.Hex(), e.Txs[0].Reason)
 }

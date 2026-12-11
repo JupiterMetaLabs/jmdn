@@ -265,3 +265,17 @@ consensus:
   # applies blocks (sequencer, validators, RPC and exchange nodes), a height
   # not yet reached, set in one coordinated restart. 0 = off.
   evm_unstamped_account_revert_height: 0
+  # From this height on, a contract transaction settles its native value under
+  # the newer rules: value a contract removes with a SELFDESTRUCT naming itself
+  # as beneficiary is accounted for, and any other failure to settle the value
+  # applies that transaction as a status-0 revert (gas charged) instead of
+  # failing its whole block. Fleet-agreed: the same value on every node that
+  # applies blocks, a height not yet reached, set in one coordinated restart.
+  # 0 = off.
+  contract_value_rules_height: 0
+  # From this height on, transactions must follow the gas rules: gas limit at
+  # least the intrinsic gas, creation code at most 49152 bytes, effective gas
+  # price at least 1 gwei; the EVM runs with the gas left after the intrinsic
+  # gas. A block with a transaction that breaks a rule is invalid.
+  # Fleet-agreed, like contract_value_rules_height. 0 = off.
+  tx_gas_rules_height: 0

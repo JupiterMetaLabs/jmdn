@@ -114,6 +114,9 @@ func (c *ContractDB) SubBalance(addr common.Address, amount *uint256.Int, reason
 	prev := obj.getBalance()
 	c.journal.append(balanceChange{account: &addr, prev: prev})
 	obj.subBalance(amount)
+	if reason == tracing.BalanceDecreaseSelfdestruct {
+		c.recordSelfDestructDebit(addr, amount)
+	}
 	if l := logger(); l != nil {
 		l.Debug(context.Background(), "SubBalance",
 			ion.String("addr", addr.Hex()),
@@ -132,6 +135,9 @@ func (c *ContractDB) AddBalance(addr common.Address, amount *uint256.Int, reason
 	prev := obj.getBalance()
 	c.journal.append(balanceChange{account: &addr, prev: prev})
 	obj.addBalance(amount)
+	if reason == tracing.BalanceIncreaseSelfdestruct {
+		c.sdCredited = true
+	}
 	if l := logger(); l != nil {
 		l.Debug(context.Background(), "AddBalance",
 			ion.String("addr", addr.Hex()),
@@ -286,10 +292,43 @@ func (c *ContractDB) Suicide(addr common.Address) bool {
 	c.journal.append(suicideChange{
 		account:     &addr,
 		prev:        obj.suicided,
+		prevDeleted: obj.deleted,
 		prevbalance: obj.getBalance(),
 	})
 	obj.suicide()
 	return true
+}
+
+// recordSelfDestructDebit is called for the contract-side debit of a
+// SELFDESTRUCT. go-ethereum credits the beneficiary first (AddBalance with
+// BalanceIncreaseSelfdestruct) unless the beneficiary is the contract itself,
+// then debits the contract (SubBalance with BalanceDecreaseSelfdestruct). A
+// debit with no preceding credit is a self-beneficiary SELFDESTRUCT, whose
+// amount leaves circulation; it is recorded even when the amount is zero, so a
+// caller can tell that such a SELFDESTRUCT ran.
+func (c *ContractDB) recordSelfDestructDebit(addr common.Address, amount *uint256.Int) {
+	credited := c.sdCredited
+	c.sdCredited = false
+	if credited {
+		return
+	}
+	amt := new(uint256.Int)
+	if amount != nil {
+		amt.Set(amount)
+	}
+	c.journal.append(selfBurnChange{prevLen: len(c.selfBurns)})
+	c.selfBurns = append(c.selfBurns, selfBurn{addr: addr, amount: amt})
+}
+
+// SelfBurns reports the self-beneficiary SELFDESTRUCTs of the execution that
+// were not reverted: how many ran, and the total value they took out of
+// circulation.
+func (c *ContractDB) SelfBurns() (count int, total *uint256.Int) {
+	total = new(uint256.Int)
+	for _, b := range c.selfBurns {
+		total.Add(total, b.amount)
+	}
+	return len(c.selfBurns), total
 }
 
 func (c *ContractDB) SelfDestruct(addr common.Address) {

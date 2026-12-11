@@ -7,6 +7,24 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Two fleet-agreed activation heights for contract and gas settlement, both off (`0`) by default.**
+  - `consensus.contract_value_rules_height`: from this height, value that a contract removes with a `SELFDESTRUCT` naming itself as beneficiary is settled as removed (as on Ethereum before Cancun), and a contract transaction whose value cannot be settled any other way is applied as a status-0 revert (gas charged, nonce bumped, nothing else) instead of failing its whole block.
+  - `consensus.tx_gas_rules_height`: from this height, a transaction's gas limit must cover its intrinsic gas (calldata, creation, access list), creation code is at most 49,152 bytes (EIP-3860), and the effective gas price is at least 1 gwei; a block with a transaction that breaks one is invalid. The EVM then runs with the gas left after the intrinsic gas, so `gasUsed` never exceeds the limit.
+  - Both are consensus rules: every node that applies blocks (sequencer, validators, RPC and exchange nodes) must carry the same value, set in one coordinated restart, to a height not yet reached.
+- **The sequencer names the transactions it will not propose.** When a block carries a transaction that cannot be proposed, `/api/process-block` answers `422` with `"reason": "tx_refused"` and `"refused_txs": [{"hash", "reason"}]` (gRPC: `FailedPrecondition`, `tx_refused: <hashes>`), so the orchestrator can drop those and propose the rest. Below `contract_value_rules_height` this includes a contract transaction whose execution destroys a contract with itself as beneficiary; from `tx_gas_rules_height` it includes any transaction that breaks the gas rules.
+
+### Changed
+
+- **Transaction submission refuses a gas limit below the intrinsic gas and creation code over 49,152 bytes**, which no block could include on Ethereum. From `tx_gas_rules_height` it also refuses an effective gas price below 1 gwei.
+
+### Fixed
+
+- **The block-ingest gRPC service decodes integer fields as big-endian bytes only.** A value whose bytes were also printable ASCII (48 is `"0"`, 100 is `"d"`) used to be read as text. A zero value now decodes to 0 instead of nil, and a contract deployment no longer fails the response after consensus has started.
+- **Balance validation treats a transaction with no value as a zero-value transaction**, as block apply does, instead of failing.
+- **Reverting a call frame that ran `SELFDESTRUCT` now also restores the contract's deleted flag.**
+
 ## [3.0.0-beta.7] - 2026-12-10
 
 A consensus-path fix for validators (one handler per consensus message instead of one per round since start), cleaner shutdowns, and a needrestart override in the node scripts. No consensus rule, protocol, schema, block format or configuration change.

@@ -66,6 +66,14 @@ type ExecResult struct {
 	Logs            []*gethtypes.Log            // EVM logs, persisted with the receipt by the apply path
 	Err             error
 
+	// SelfBurns counts the SELFDESTRUCTs that named the destroyed contract
+	// itself as beneficiary and were not reverted, and BurnedValue is the
+	// native value they removed from circulation (go-ethereum credits no
+	// account for it before Cancun). Set on a successful execution only;
+	// BurnedValue is nil when SelfBurns is 0.
+	SelfBurns   int
+	BurnedValue *big.Int
+
 	// CommitState durably commits the contract-state changes produced by this
 	// execution and returns the deterministic post-commit root. It is set only on a
 	// successful, non-reverted execution (nil otherwise). NEW-2 (commit-after-fold):

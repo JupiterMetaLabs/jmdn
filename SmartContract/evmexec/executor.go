@@ -32,6 +32,7 @@ import (
 	"gossipnode/SmartContract/internal/evm"
 	"gossipnode/config"
 	"gossipnode/execbridge"
+	"gossipnode/internal/txrules"
 )
 
 // Executor is the apply-path EVM contract executor. Construct it with New and
@@ -117,6 +118,32 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 	gasLimit := config.EffectiveGasLimit(tx.GasLimit)
 	isCreate := tx.To == nil
 
+	// From consensus.tx_gas_rules_height the EVM runs with the gas left after the
+	// intrinsic gas (as go-ethereum's state transition does), and a transaction
+	// whose limit does not cover it is a status-0 revert charged its full limit.
+	// Block validation refuses such a transaction first (txrules.Check), so the
+	// revert branch is a backstop. Below the height the EVM gets the full limit,
+	// as before.
+	gasRules := txrules.Active(bctx.BlockNumber)
+	execGas := gasLimit
+	var ruleIntrinsic uint64
+	if gasRules {
+		ig, ierr := txrules.IntrinsicGas(tx)
+		if ierr == nil {
+			ierr = txrules.CheckStatic(tx)
+		}
+		if ierr != nil {
+			return &execbridge.ExecResult{
+				Handled: true,
+				Success: false,
+				GasUsed: gasLimit,
+				Err:     fmt.Errorf("evmexec: tx %s: %w", tx.Hash.Hex(), ierr),
+			}, nil
+		}
+		ruleIntrinsic = ig
+		execGas = gasLimit - ig
+	}
+
 	det := evm.DetBlockContext{
 		BlockNumber: bctx.BlockNumber,
 		Time:        bctx.Time,
@@ -129,9 +156,9 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 
 	var exec *evm.ExecutionResult
 	if isCreate {
-		exec, err = e.evm.DeployContractWithContext(cdb, det, caller, tx.Data, value, gasLimit)
+		exec, err = e.evm.DeployContractWithContext(cdb, det, caller, tx.Data, value, execGas)
 	} else {
-		exec, err = e.evm.ExecuteContractWithContext(cdb, det, caller, *tx.To, tx.Data, value, gasLimit)
+		exec, err = e.evm.ExecuteContractWithContext(cdb, det, caller, *tx.To, tx.Data, value, execGas)
 	}
 
 	// EVM-A16 fail-closed: a non-deterministic state read aborts the tx BEFORE any
@@ -168,6 +195,9 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 			Success: false,
 			Err:     fmt.Errorf("evmexec: intrinsic gas for tx %s: %w", tx.Hash.Hex(), gerr),
 		}, nil
+	}
+	if gasRules {
+		intrinsic = ruleIntrinsic
 	}
 	gasUsed := intrinsic
 	if exec != nil {
@@ -213,6 +243,10 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 
 	res.Success = true
 	res.BalanceChanges = changes
+	if n, burned := cdb.SelfBurns(); n > 0 {
+		res.SelfBurns = n
+		res.BurnedValue = burned.ToBig()
+	}
 	res.CommitState = func() (common.Hash, error) { return cdb.CommitToDB(false) }
 	if isCreate {
 		res.ContractAddress = exec.ContractAddr

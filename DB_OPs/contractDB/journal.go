@@ -120,15 +120,32 @@ func (ch storageChange) dirtied() *common.Address { return ch.account }
 type suicideChange struct {
 	account     *common.Address
 	prev        bool
+	prevDeleted bool
 	prevbalance *uint256.Int
 }
 
 func (ch suicideChange) revert(s *ContractDB) {
 	obj := s.getStateObject(*ch.account)
 	obj.suicided = ch.prev
+	obj.deleted = ch.prevDeleted
 	obj.setBalance(ch.prevbalance)
 }
 func (ch suicideChange) dirtied() *common.Address { return ch.account }
+
+// ----
+
+// selfBurn is one self-beneficiary SELFDESTRUCT (see ContractDB.selfBurns).
+type selfBurn struct {
+	addr   common.Address
+	amount *uint256.Int
+}
+
+type selfBurnChange struct {
+	prevLen int
+}
+
+func (ch selfBurnChange) revert(s *ContractDB)     { s.selfBurns = s.selfBurns[:ch.prevLen] }
+func (ch selfBurnChange) dirtied() *common.Address { return nil }
 
 // ----
 

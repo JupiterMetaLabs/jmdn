@@ -86,6 +86,16 @@ type ContractDB struct {
 	logs       []*types.Log
 	accessList *accessList
 
+	// Self-beneficiary SELFDESTRUCT tracking. Under the pre-Cancun opcode a
+	// contract that names itself as beneficiary loses its balance without any
+	// account being credited (go-ethereum skips AddBalance when this ==
+	// beneficiary), so the value leaves circulation. sdCredited is set by the
+	// beneficiary credit of the SELFDESTRUCT being executed and cleared by its
+	// debit; selfBurns lists each debit that had no credit. selfBurns is
+	// journaled, so a reverted call frame drops its entries.
+	sdCredited bool
+	selfBurns  []selfBurn
+
 	// Current transaction context (for storage metadata timestamps)
 	currentTxHash common.Hash
 	currentBlock  uint64
