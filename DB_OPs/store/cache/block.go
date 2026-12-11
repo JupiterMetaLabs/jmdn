@@ -132,6 +132,11 @@ func (s *cachedBlockStore) GetBlockHashes(ctx context.Context, numbers []uint64)
 	return s.inner.GetBlockHashes(ctx, numbers)
 }
 
+// GetBlockHashRange delegates directly — a two-column range read, not cached.
+func (s *cachedBlockStore) GetBlockHashRange(ctx context.Context, from, to uint64) ([]thebegateway.BlockHashRef, error) {
+	return s.inner.GetBlockHashRange(ctx, from, to)
+}
+
 // StoreL1Finality delegates directly — L1 finality writes are not cached.
 func (s *cachedBlockStore) StoreL1Finality(ctx context.Context, rec *thebegateway.L1FinalityRecord) error {
 	return s.inner.StoreL1Finality(ctx, rec)

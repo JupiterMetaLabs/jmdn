@@ -260,6 +260,54 @@ func GetZKBlockHeaderByNumber(blockNumber uint64) (*config.ZKBlock, error) {
 	return blk, nil
 }
 
+// MaxBlockHashRange bounds one GetBlockHashRange call (to-from+1). The RPC
+// layer enforces the same limit (jmdt_getBlockHashes).
+const MaxBlockHashRange = 64
+
+// BlockHashAt is one block's height and hash.
+type BlockHashAt struct {
+	Number uint64
+	Hash   common.Hash
+}
+
+// GetBlockHashRange returns the height and hash of every stored block in
+// [from, to], ascending; heights with no block (above the tip, pruned) are
+// absent. It reads only block_number and block_hash: one range scan of the
+// blocks primary key, no ZK proof, transactions, L1 finality or cache.
+//
+// Hash is the stored block_hash parsed exactly as blockRecordToZKBlock parses
+// it (common.HexToHash), so it equals ZKBlock.BlockHash from
+// GetZKBlockByNumber and the "hash" of eth_getBlockByNumber.
+//
+// A range wider than MaxBlockHashRange, or from > to, is an error. The read
+// runs under ctx with the 5 s per-read deadline used by the block reads here.
+func GetBlockHashRange(ctx context.Context, mainDBClient *config.PooledConnection, from, to uint64) ([]BlockHashAt, error) {
+	if from > to {
+		return nil, fmt.Errorf("GetBlockHashRange: from(%d) > to(%d)", from, to)
+	}
+	if to-from >= MaxBlockHashRange {
+		return nil, fmt.Errorf("GetBlockHashRange: range %d..%d exceeds %d heights", from, to, MaxBlockHashRange)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h, err := getHandle(mainDBClient)
+	if err != nil {
+		return nil, fmt.Errorf("GetBlockHashRange: %w", err)
+	}
+	refs, err := h.GetBlockHashRange(ctx, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("GetBlockHashRange(%d,%d): %w", from, to, err)
+	}
+	out := make([]BlockHashAt, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, BlockHashAt{Number: r.BlockNumber, Hash: common.HexToHash(r.BlockHash)})
+	}
+	return out, nil
+}
+
 // ReadZKBlockByNumber retrieves a ZK block by number using ThebeDB.
 // Delegates to GetZKBlockByNumber (ThebeDB-backed).
 //
