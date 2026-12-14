@@ -10,6 +10,11 @@
 // would cancel it. RetryOnStartupLockConflict runs the ThebeDB startup again
 // in the same process after a backoff, and StartupMigrationHint says what
 // happened and how to find the session holding the lock or the index build.
+// Each retry also names the sessions holding a conflicting lock
+// (StartupLockHolders, one catalog query per failed attempt), and from the
+// 5th failure in a row on it is marked Stuck, which main logs at ERROR
+// instead of WARN, with the jmdn_startup_db_lock_failures gauge counting the
+// failures, so a node that waits here for long gets noticed.
 //
 // It retries in-process rather than exiting for systemd to restart: in docker
 // mode the unit's ExecStopPost runs `docker compose stop` on every exit,
@@ -24,6 +29,7 @@ package DB_OPs
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,6 +37,8 @@ import (
 
 	"github.com/lib/pq"
 	"github.com/lib/pq/pqerror"
+
+	"gossipnode/metrics"
 )
 
 // startupMigrationMarker is a line of the migration's header comment
@@ -131,21 +139,153 @@ func StartupRetryDelay(n int) time.Duration {
 	}
 }
 
+// startupStuckAttempts is the number of lock failures in a row after which a
+// startup counts as stuck: from that failed attempt on, StartupLockRetry.Stuck
+// is true and main logs each retry at ERROR instead of WARN (jmdn keeps
+// retrying). With StartupRetryDelay, the 5th failure comes after about
+// 280 s when every attempt waits its full 30 s lock_timeout (5 x 30 s of
+// waiting plus 10+20+40+60 s of backoff), or about 130 s when every attempt
+// fails at once on a running index build. A var only so tests can lower it.
+var startupStuckAttempts = 5
+
+// startupLockHoldersTimeout bounds StartupLockHolders' catalog query.
+const startupLockHoldersTimeout = 5 * time.Second
+
+// startupLockHoldersQuery lists the sessions holding a lock that conflicts
+// with the migration's up-front LOCK block (thebeprofile/schema.go, 0b): any
+// granted lock on the tables it locks ACCESS EXCLUSIVE, and a lock stronger
+// than SHARE on the ones it locks SHARE ($2). Table names and modes must
+// match that block (TestStartupLockHoldersTablesMatchMigration).
+//
+// It reads pg_locks, not pg_blocking_pids(): by the time the attempt's error
+// reaches Go, its transaction has rolled back and its session waits for
+// nothing, so there is no waiter to ask about. One catalog query, no table
+// lock. A role that is not a superuser or a member of pg_read_all_stats sees
+// less of another role's session: its state, transaction start, client
+// address and backend type come back NULL (left out of the line), its query as
+// "<insufficient privilege>"; pid, user, application_name and the locks
+// still show.
+const startupLockHoldersQuery = `
+SELECT a.pid,
+       coalesce(a.usename::text, ''),
+       coalesce(a.application_name, ''),
+       coalesce(host(a.client_addr), CASE WHEN a.client_port = -1 THEN 'local' ELSE '' END),
+       coalesce(a.backend_type, ''),
+       coalesce(a.state, ''),
+       coalesce(extract(epoch FROM clock_timestamp() - a.xact_start)::float8, -1),
+       left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 120),
+       string_agg(DISTINCT l.relation::regclass::text || ' ' || l.mode, ', '),
+       count(*) OVER ()
+  FROM pg_locks l
+  JOIN pg_stat_activity a ON a.pid = l.pid
+ WHERE l.locktype = 'relation' AND l.granted
+   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+   AND l.pid <> pg_backend_pid()
+   AND (l.relation IN (SELECT to_regclass(t) FROM unnest($1::text[]) AS t)
+        OR (l.relation IN (SELECT to_regclass(t) FROM unnest($2::text[]) AS t)
+            AND l.mode NOT IN ('AccessShareLock', 'RowShareLock', 'ShareLock')))
+ GROUP BY a.pid, a.usename, a.application_name, a.client_addr, a.client_port, a.backend_type, a.state, a.xact_start, a.query
+ ORDER BY a.xact_start NULLS LAST, a.pid
+ LIMIT 5`
+
+// startupLockExclusiveTables and startupLockShareTables are the tables the
+// migration's up-front LOCK block locks ACCESS EXCLUSIVE and SHARE.
+var (
+	startupLockExclusiveTables = []string{"accounts", "blocks", "snapshots", "transactions", "zk_proofs", "l1_finality"}
+	startupLockShareTables     = []string{"contract_receipts", "contracts"}
+)
+
+// StartupLockHolders lists, on one line, the sessions that hold a lock the
+// startup migration's LOCK block conflicts with (at most 5, oldest
+// transaction first): pid, user, application_name, client address, state,
+// transaction age, the locks, and the first 120 characters of the query.
+// It returns "" when there is none (the holder ended in the meantime, or the
+// conflict was with an index build that has no lock left) and a short note
+// when the query fails. It runs one catalog query on db, bounded by 5 s.
+func StartupLockHolders(ctx context.Context, db *sql.DB) string {
+	if db == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, startupLockHoldersTimeout)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, startupLockHoldersQuery, pq.Array(startupLockExclusiveTables), pq.Array(startupLockShareTables))
+	if err != nil {
+		return "(could not list them: " + err.Error() + ")"
+	}
+	defer rows.Close()
+	var out []string
+	total := 0
+	for rows.Next() {
+		var (
+			pid                                             int
+			user, app, client, backend, state, query, locks string
+			xactAge                                         float64
+		)
+		if err := rows.Scan(&pid, &user, &app, &client, &backend, &state, &xactAge, &query, &locks, &total); err != nil {
+			return "(could not list them: " + err.Error() + ")"
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "pid=%d user=%q app=%q", pid, user, app)
+		if client != "" {
+			fmt.Fprintf(&b, " client=%s", client)
+		}
+		if backend != "" && backend != "client backend" {
+			fmt.Fprintf(&b, " type=%q", backend)
+		}
+		if state != "" {
+			fmt.Fprintf(&b, " state=%q", state)
+		}
+		if xactAge >= 0 {
+			fmt.Fprintf(&b, " xact_age=%s", (time.Duration(xactAge * float64(time.Second))).Round(time.Second))
+		}
+		fmt.Fprintf(&b, " locks=%q query=%q", locks, query)
+		out = append(out, b.String())
+	}
+	if err := rows.Err(); err != nil {
+		return "(could not list them: " + err.Error() + ")"
+	}
+	if total > len(out) {
+		out = append(out, fmt.Sprintf("and %d more", total-len(out)))
+	}
+	return strings.Join(out, "; ")
+}
+
 // StartupLockRetry describes one failed startup attempt, for the caller's
-// warning before the retry.
+// log line before the retry.
 type StartupLockRetry struct {
 	Attempt int           // failed attempt, from 1
 	Wait    time.Duration // wait before the next attempt
+	Elapsed time.Duration // since the first attempt started
 	Err     error         // the attempt's error
 	Hint    string        // StartupMigrationHint(Err)
+	Holders string        // the holders func's answer (StartupLockHolders); "" when none were found
+	Stuck   bool          // Attempt >= startupStuckAttempts (5): log at ERROR, not WARN
+}
+
+// Message is the retry's log line (without the level and the hint): the
+// attempt, the error, and the sessions holding a conflicting lock.
+func (r StartupLockRetry) Message() string {
+	holders := r.Holders
+	if holders == "" {
+		holders = "none found now (the holder may have just ended)"
+	}
+	prefix := ""
+	if r.Stuck {
+		prefix = fmt.Sprintf("startup stuck for %s: ", r.Elapsed.Round(time.Second))
+	}
+	return fmt.Sprintf("%sdb init attempt %d failed on a table lock, retrying in %s: %v; sessions holding a conflicting lock: %s",
+		prefix, r.Attempt, r.Wait, r.Err, holders)
 }
 
 // RetryOnStartupLockConflict calls open until it succeeds or fails with an
 // error other than a Postgres lock timeout or deadlock, and returns that
-// result. After a lock failure it calls onRetry (to log a warning), waits
-// delay(n) before the n-th retry, and calls open again. It retries without a
-// cap: the failure is transient (some session holds a lock on a jmdn table),
-// and exiting does not help it (see the file comment). It returns early, with
+// result. After a lock failure it asks holders (if not nil) for the sessions
+// holding a conflicting lock, sets the jmdn_startup_db_lock_failures gauge to
+// the number of failures in a row, calls onRetry (to log the retry: WARN, or
+// ERROR once Stuck), waits delay(n) before the n-th retry, and calls open
+// again. On success it sets the gauge back to 0. It retries without a cap:
+// the failure is transient (some session holds a lock on a jmdn table), and
+// exiting does not help it (see the file comment). It returns early, with
 // the last error joined with ctx's error, when ctx ends during a wait.
 //
 // open must be safe to call again after a lock failure. thebedb.New is: it
@@ -153,20 +293,27 @@ type StartupLockRetry struct {
 // the SQL engine stay the caller's), and each step it runs is idempotent
 // (InitSchema is CREATE TABLE IF NOT EXISTS; the migration is one transaction
 // that rolled back as a whole; the divergence checks only read).
-func RetryOnStartupLockConflict[T any](ctx context.Context, delay func(n int) time.Duration, open func() (T, error), onRetry func(StartupLockRetry)) (T, error) {
+func RetryOnStartupLockConflict[T any](ctx context.Context, delay func(n int) time.Duration, open func() (T, error), holders func(context.Context) string, onRetry func(StartupLockRetry)) (T, error) {
+	start := time.Now()
 	for attempt := 1; ; attempt++ {
 		v, err := open()
 		if err == nil {
+			metrics.SetStartupDBLockFailures(0)
 			return v, nil
 		}
 		if _, ok := isStartupLockConflict(err); !ok {
 			return v, err
 		}
-		wait := delay(attempt)
-		if onRetry != nil {
-			onRetry(StartupLockRetry{Attempt: attempt, Wait: wait, Err: err, Hint: StartupMigrationHint(err)})
+		metrics.SetStartupDBLockFailures(attempt)
+		r := StartupLockRetry{Attempt: attempt, Wait: delay(attempt), Elapsed: time.Since(start), Err: err,
+			Hint: StartupMigrationHint(err), Stuck: attempt >= startupStuckAttempts}
+		if holders != nil {
+			r.Holders = holders(ctx)
 		}
-		timer := time.NewTimer(wait)
+		if onRetry != nil {
+			onRetry(r)
+		}
+		timer := time.NewTimer(r.Wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

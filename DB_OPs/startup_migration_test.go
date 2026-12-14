@@ -10,8 +10,10 @@ import (
 
 	"github.com/lib/pq"
 	"github.com/lib/pq/pqerror"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"gossipnode/DB_OPs/thebeprofile"
+	"gossipnode/metrics"
 )
 
 func lockTimeoutErr() error {
@@ -159,6 +161,7 @@ func TestRetryOnStartupLockConflict_RetriesLockErrors(t *testing.T) {
 			}
 			return "db", nil
 		},
+		nil,
 		func(r StartupLockRetry) { retries = append(retries, r) })
 	if err != nil || got != "db" {
 		t.Fatalf("got (%q, %v), want (\"db\", nil)", got, err)
@@ -187,6 +190,7 @@ func TestRetryOnStartupLockConflict_OtherErrorsReturnAtOnce(t *testing.T) {
 		calls := 0
 		_, err := RetryOnStartupLockConflict(context.Background(), noDelay,
 			func() (int, error) { calls++; return 0, e },
+			func(context.Context) string { t.Errorf("%s: holders called", name); return "" },
 			func(StartupLockRetry) { t.Errorf("%s: onRetry called", name) })
 		if calls != 1 || !errors.Is(err, sentinel) {
 			t.Errorf("%s: calls=%d err=%v, want one call and the error unchanged", name, calls, err)
@@ -203,11 +207,106 @@ func TestRetryOnStartupLockConflict_ContextEndsWait(t *testing.T) {
 	start := time.Now()
 	_, err := RetryOnStartupLockConflict(ctx, func(int) time.Duration { return time.Hour },
 		func() (int, error) { calls++; return 0, lockErr },
+		nil,
 		func(StartupLockRetry) { cancel() })
 	if calls != 1 || !errors.Is(err, context.Canceled) || !errors.Is(err, lockErr) {
 		t.Fatalf("calls=%d err=%v, want one call and an error wrapping both the lock error and context.Canceled", calls, err)
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("the wait did not end with the context (%s)", time.Since(start))
+	}
+}
+
+// From the startupStuckAttempts-th failure in a row on, a retry is Stuck (main
+// logs it at ERROR); before it, it is not. Each failure asks holders once and
+// carries its answer; the gauge counts the failures and goes back to 0 on
+// success.
+func TestRetryOnStartupLockConflict_EscalatesAfterN(t *testing.T) {
+	defer func(n int) { startupStuckAttempts = n }(startupStuckAttempts)
+	startupStuckAttempts = 3
+	lockErr := fmt.Errorf("thebedb: profile migration: %w", lockTimeoutErr())
+	calls, holderCalls := 0, 0
+	var retries []StartupLockRetry
+	var gauge []float64
+	_, err := RetryOnStartupLockConflict(context.Background(), noDelay,
+		func() (int, error) {
+			calls++
+			if calls <= 4 {
+				return 0, lockErr
+			}
+			return 1, nil
+		},
+		func(ctx context.Context) string {
+			holderCalls++
+			if ctx == nil {
+				t.Error("holders got a nil context")
+			}
+			return fmt.Sprintf(`pid=%d app="explorer"`, holderCalls)
+		},
+		func(r StartupLockRetry) {
+			retries = append(retries, r)
+			gauge = append(gauge, testutil.ToFloat64(metrics.StartupDBLockFailuresGauge))
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(retries) != 4 || holderCalls != 4 {
+		t.Fatalf("retries=%d holder calls=%d, want 4 and 4", len(retries), holderCalls)
+	}
+	for i, r := range retries {
+		wantStuck := r.Attempt >= 3
+		if r.Stuck != wantStuck {
+			t.Errorf("attempt %d: Stuck=%v, want %v", r.Attempt, r.Stuck, wantStuck)
+		}
+		if want := fmt.Sprintf(`pid=%d app="explorer"`, i+1); r.Holders != want || !strings.Contains(r.Message(), want) {
+			t.Errorf("attempt %d: Holders=%q message=%q, want %q in both", r.Attempt, r.Holders, r.Message(), want)
+		}
+		if got := strings.HasPrefix(r.Message(), "startup stuck for "); got != wantStuck {
+			t.Errorf("attempt %d: message %q, want the stuck prefix %v", r.Attempt, r.Message(), wantStuck)
+		}
+		if gauge[i] != float64(r.Attempt) {
+			t.Errorf("attempt %d: gauge %v during the retry", r.Attempt, gauge[i])
+		}
+		if i > 0 && r.Elapsed < retries[i-1].Elapsed {
+			t.Errorf("attempt %d: Elapsed went back (%s < %s)", r.Attempt, r.Elapsed, retries[i-1].Elapsed)
+		}
+	}
+	if v := testutil.ToFloat64(metrics.StartupDBLockFailuresGauge); v != 0 {
+		t.Errorf("gauge after success = %v, want 0", v)
+	}
+}
+
+// The default threshold is 5 failures in a row (documented in
+// docs/audit/DB-TASK-POOLS.md and docs/metrics.md).
+func TestStartupStuckAttemptsDefault(t *testing.T) {
+	if startupStuckAttempts != 5 {
+		t.Fatalf("startupStuckAttempts = %d, want 5 (update the docs if this changes)", startupStuckAttempts)
+	}
+}
+
+func TestStartupLockRetryMessage_NoHolders(t *testing.T) {
+	m := StartupLockRetry{Attempt: 2, Wait: 20 * time.Second, Err: errors.New("pq: canceling statement due to lock timeout")}.Message()
+	for _, want := range []string{"db init attempt 2 failed on a table lock, retrying in 20s", "lock timeout", "none found now"} {
+		if !strings.Contains(m, want) {
+			t.Errorf("message lacks %q: %s", want, m)
+		}
+	}
+}
+
+// The holders query must name the same tables, with the same split between
+// ACCESS EXCLUSIVE and SHARE, as the migration's up-front LOCK block.
+func TestStartupLockHoldersTablesMatchMigration(t *testing.T) {
+	mig := thebeprofile.NewJMDNProfile().GetMigration()
+	quote := func(ts []string) string { return "ARRAY['" + strings.Join(ts, "', '") + "']" }
+	for _, want := range []string{
+		quote(startupLockExclusiveTables) + " LOOP",
+		quote(startupLockShareTables) + " LOOP",
+	} {
+		if !strings.Contains(mig, want) {
+			t.Errorf("migration lacks %s", want)
+		}
+	}
+	if !strings.Contains(mig, "ACCESS EXCLUSIVE MODE', rel)") || !strings.Contains(mig, "IN SHARE MODE', rel)") {
+		t.Error("migration lock modes changed; update startupLockHoldersQuery's conflict filter")
 	}
 }

@@ -1232,15 +1232,32 @@ func main() {
 		// is safe to call again (DB_OPs.RetryOnStartupLockConflict); kvStore
 		// and sqlEngine are reused, not reopened. Any other error ends startup
 		// below as before. A stop signal during a wait ends the wait.
+		// Each retry is logged with the sessions holding a conflicting lock
+		// (one catalog query per failed attempt), at WARN, and at ERROR from
+		// the 5th failure in a row on, so a node stuck here gets noticed; the
+		// jmdn_startup_db_lock_failures gauge counts them (the metrics server
+		// is already serving: it starts above).
 		db, err := DB_OPs.RetryOnStartupLockConflict(ctx, DB_OPs.StartupRetryDelay,
 			func() (*thebedb.ThebeDB, error) {
 				return thebedb.New(kvStore, sqlEngine, thebedb.WithProfileRegistry(reg))
 			},
+			func(hctx context.Context) string { return DB_OPs.StartupLockHolders(hctx, writeDB) },
 			func(r DB_OPs.StartupLockRetry) {
-				fmt.Fprintf(os.Stderr, "WARN thebedb: db init attempt %d failed on a table lock, retrying in %s: %v\nWARN thebedb: %s\n", r.Attempt, r.Wait, r.Err, r.Hint) //nolint:forbidigo // CLI output during boot, like the other thebedb init lines; the logger may not be up yet.
+				level := "WARN"
+				if r.Stuck {
+					level = "ERROR"
+				}
+				fmt.Fprintf(os.Stderr, "%s thebedb: %s\n%s thebedb: %s\n", level, r.Message(), level, r.Hint) //nolint:forbidigo // CLI output during boot, like the other thebedb init lines; the logger may not be up yet.
 				if logger := mainLogger(); logger != nil {
-					logger.Warn(context.Background(), "thebedb: db init failed on a table lock (another session holds a lock on a jmdn table); retrying. "+r.Hint,
-						ion.Int("attempt", r.Attempt), ion.Duration("retry_in", r.Wait), ion.Err(r.Err))
+					fields := []ion.Field{ion.Int("attempt", r.Attempt), ion.Duration("retry_in", r.Wait),
+						ion.Duration("blocked_for", r.Elapsed), ion.String("lock_holders", r.Holders)}
+					if r.Stuck {
+						logger.Error(context.Background(), "thebedb: startup stuck: db init keeps failing on a table lock (another session holds a lock on a jmdn table); still retrying. "+r.Hint,
+							r.Err, fields...)
+					} else {
+						logger.Warn(context.Background(), "thebedb: db init failed on a table lock (another session holds a lock on a jmdn table); retrying. "+r.Hint,
+							append(fields, ion.Err(r.Err))...)
+					}
 				}
 			})
 		if err != nil && ctx.Err() != nil && shutdown.InProgress() {
