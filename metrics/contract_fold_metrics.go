@@ -24,7 +24,15 @@ const (
 // committed; a block rolled back after that and applied again counts it again.
 // Every node that applies the block counts the same transactions, so the
 // series rise together across nodes.
+// All three reason series are created at init, so increase() and rate() see
+// the 0 before the first revert (often the only one). docs/block-apply-halt.md.
 var ContractFoldRevertsTotal = factory.NewCounterVec(prometheus.CounterOpts{
 	Name: "jmdn_contract_fold_reverts_total",
 	Help: "Contract transactions applied as a revert because their native value could not be settled, by reason",
 }, []string{"reason"})
+
+func init() {
+	for _, reason := range []string{ContractFoldRevertValueNotConserved, ContractFoldRevertInsolvent, ContractFoldRevertOther} {
+		ContractFoldRevertsTotal.WithLabelValues(reason)
+	}
+}
