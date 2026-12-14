@@ -696,13 +696,16 @@ func TestAccounts_StartupDDLLockTimeoutRollsBack(t *testing.T) {
 // reader, a long SELECT, pg_dump) does not block CREATE INDEX, but blocks the
 // ACCESS EXCLUSIVE statements after it. The migration takes those locks
 // first, so a blocked attempt fails at the LOCK block, before it builds the
-// covering index: no schema change and next to no WAL (the build would write
-// at least the index's size). A reader of a contract table does not block it
-// (the batch takes only SHARE there).
+// covering index: the error's context is the LOCK statement (the second
+// statement; only SET LOCAL runs before it) and the schema is unchanged. The
+// WAL written during each attempt is logged for information only: it is
+// counted server-wide, so other sessions on a shared test server add to it.
+// A reader of a contract table does not block it (the batch takes only SHARE
+// there).
 func TestAccounts_StartupDDLFailsBeforeBuildWhenBlocked(t *testing.T) {
 	db := freshDB(t)
-	// Enough rows that a build would write far more WAL than other sessions
-	// on a shared test server are likely to in a few seconds.
+	// Enough rows that the logged WAL of a build (several MB) stands out from
+	// that of a blocked attempt.
 	if _, err := db.Exec(`INSERT INTO accounts (address, did_address, balance_wei, nonce, account_type)
 		SELECT '0x' || lpad(to_hex(g), 40, '0'), 'did:jmdt:test:' || g, (g * 7)::text, g::text, 1
 		  FROM generate_series(1, 50000) g`); err != nil {
@@ -722,11 +725,7 @@ func TestAccounts_StartupDDLFailsBeforeBuildWhenBlocked(t *testing.T) {
 			// Two attempts, as two retries would make.
 			for attempt := 1; attempt <= 2; attempt++ {
 				wal := runBlockedMigration(t, db, migration, timeout, "LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE")
-				// The covering index (same keys plus INCLUDE columns) is
-				// larger than the old index, and a build WAL-logs all of it.
-				if wal > oldIdxBytes/2 {
-					t.Errorf("attempt %d wrote %d bytes of WAL; a covering-index build writes more than %d (did it build before failing?)", attempt, wal, oldIdxBytes)
-				}
+				t.Logf("attempt %d: %d bytes of WAL server-wide (informational; a covering-index build writes more than the old index's %d bytes)", attempt, wal, oldIdxBytes)
 			}
 			if got := readSchemaState(t, db); !sameSchemaState(before, got) {
 				t.Fatalf("blocked migration changed the schema:\nbefore: %+v\nafter:  %+v", before, got)
@@ -756,6 +755,231 @@ func TestAccounts_StartupDDLFailsBeforeBuildWhenBlocked(t *testing.T) {
 			t.Fatal("covering index not built")
 		}
 	})
+}
+
+// openAsNewRole creates a login role that is not a superuser and not in
+// pg_read_all_stats (like jmdn's role on a local install), with every
+// privilege on the tables in db's database, and returns a connection to that
+// database as the role. The role is dropped at test end. Creating it needs a
+// superuser (or CREATEROLE) DSN.
+func openAsNewRole(t *testing.T, db *sql.DB) *sql.DB {
+	t.Helper()
+	var dbName string
+	if err := db.QueryRow(`SELECT current_database()`).Scan(&dbName); err != nil {
+		t.Fatal(err)
+	}
+	role := fmt.Sprintf("jmdn_pgtest_%d", time.Now().UnixNano())
+	password := fmt.Sprintf("pw%d", time.Now().UnixNano())
+	if _, err := db.Exec(fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s'`, role, password)); err != nil {
+		t.Fatalf("create test role (needs a superuser DSN): %v", err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(`DROP OWNED BY ` + role + `; DROP ROLE IF EXISTS ` + role) })
+	if _, err := db.Exec(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ` + role); err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSpace(os.Getenv("JMDN_TEST_PG_DSN"))
+	roleDB, err := sql.Open("postgres", base+" dbname="+dbName+" user="+role+" password="+password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = roleDB.Close() })
+	var ok bool
+	if err := roleDB.QueryRow(`SELECT current_user = $1 AND NOT rolsuper FROM pg_roles WHERE rolname = current_user`, role).Scan(&ok); err != nil || !ok {
+		t.Fatalf("connect as test role %s: not connected as that role, or it is a superuser (err %v)", role, err)
+	}
+	return roleDB
+}
+
+// waitForIndexBuild waits until an index build on table in db's database
+// reports phase (pg_stat_progress_create_index; db must be allowed to see its
+// relid, e.g. a superuser).
+func waitForIndexBuild(t *testing.T, db *sql.DB, table, phase string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	last := ""
+	for {
+		var got string
+		err := db.QueryRow(`SELECT phase FROM pg_stat_progress_create_index
+			WHERE relid = $1::regclass AND datname = current_database()`, table).Scan(&got)
+		switch {
+		case err == nil:
+			if got == phase {
+				return
+			}
+			last = got
+		case !errors.Is(err, sql.ErrNoRows):
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("index build on %s did not reach phase %q (last seen %q)", table, phase, last)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// An operator's CREATE INDEX CONCURRENTLY on accounts (the documented
+// pre-build) holds SHARE UPDATE EXCLUSIVE on it for the whole build and, in
+// its later phases, waits for every transaction with an older snapshot to
+// end. A startup attempt waiting for its lock on accounts holds such a
+// snapshot, so the two deadlocked and Postgres cancelled the build (40P01),
+// leaving an INVALID index that the migration then rebuilt write-blocking.
+// The LOCK block now checks for a running index build first and fails at
+// once with 55P03, and the retry starts jmdn once the build is done.
+//
+// The build is held in its first wait by a writer, released 1 s after the
+// attempt starts (an attempt that waited for its lock would then be in the
+// deadlock), or in its last wait by a session holding an old snapshot. The
+// attempt runs as the superuser and as a role that Postgres hides the build's
+// relid from (jmdn's role on a local install). Then the build completes with
+// a valid index, and the migration succeeds and keeps that index. The same
+// holds for a table of the block's SHARE loop (contracts: SHARE conflicts with
+// the build's SHARE UPDATE EXCLUSIVE too).
+func TestAccounts_StartupDDLDoesNotWaitOnIndexBuild(t *testing.T) {
+	migration, timeout := startupMigration(t)
+	const (
+		writerHolds   = "waiting for writers before build"
+		snapshotHolds = "waiting for old snapshots"
+		leafIndex     = "idx_accounts_address_lower_leaf"
+	)
+	for _, tc := range []struct {
+		name         string
+		table        string
+		index        string // built CONCURRENTLY
+		phase        string // where the build is held
+		unprivileged bool
+	}{
+		{"writer holds the build, superuser", "accounts", leafIndex, writerHolds, false},
+		{"writer holds the build, unprivileged role", "accounts", leafIndex, writerHolds, true},
+		{"old snapshot holds the build, superuser", "accounts", leafIndex, snapshotHolds, false},
+		{"old snapshot holds the build, unprivileged role", "accounts", leafIndex, snapshotHolds, true},
+		{"build on contracts, unprivileged role", "contracts", "zz_contracts_name", snapshotHolds, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := freshDB(t)
+			if _, err := db.Exec(`INSERT INTO accounts (address, did_address, balance_wei, nonce, account_type)
+				SELECT '0x' || lpad(to_hex(g), 40, '0'), 'did:jmdt:test:' || g, (g * 7)::text, g::text, 1
+				  FROM generate_series(1, 20000) g`); err != nil {
+				t.Fatal(err)
+			}
+			// Upgrade state: the covering index is missing (the operator is
+			// pre-building it) and the old index is still there.
+			if _, err := db.Exec(`DROP INDEX idx_accounts_address_lower_leaf;
+				CREATE INDEX idx_accounts_address_lower ON accounts(LOWER(address), address)`); err != nil {
+				t.Fatal(err)
+			}
+			migDB := db
+			if tc.unprivileged {
+				migDB = openAsNewRole(t, db)
+			}
+
+			ctx := context.Background()
+			var holder *sql.Tx
+			if tc.phase == writerHolds {
+				holder = holdLock(t, db, tc.table, "ROW EXCLUSIVE")
+			} else {
+				var err error
+				holder, err = db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = holder.Rollback() })
+				if _, err := holder.Exec(`SELECT 1`); err != nil { // takes the transaction snapshot
+					t.Fatal(err)
+				}
+			}
+
+			cicConn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cicCtx, cancelCIC := context.WithCancel(ctx)
+			cicDone := make(chan error, 1)
+			go func() {
+				_, err := cicConn.ExecContext(cicCtx, map[string]string{
+					leafIndex:           `CREATE INDEX CONCURRENTLY idx_accounts_address_lower_leaf ON accounts(LOWER(address), address) INCLUDE (balance_wei, tx_nonce, tx_count_sent)`,
+					"zz_contracts_name": `CREATE INDEX CONCURRENTLY zz_contracts_name ON contracts(name)`,
+				}[tc.index])
+				cicDone <- err
+			}()
+			// On an early failure, end the blocker and the build before
+			// closing the build's connection (Close waits for its query).
+			t.Cleanup(func() {
+				_ = holder.Rollback()
+				cancelCIC()
+				select {
+				case <-cicDone:
+				case <-time.After(30 * time.Second):
+				}
+				_ = cicConn.Close()
+			})
+			waitForIndexBuild(t, db, tc.table, tc.phase)
+
+			released := make(chan struct{})
+			if tc.phase == writerHolds {
+				time.AfterFunc(time.Second, func() { _ = holder.Rollback(); close(released) })
+			}
+			start := time.Now()
+			_, err = migDB.Exec(migration)
+			elapsed := time.Since(start)
+			var pqErr *pq.Error
+			if !errors.As(err, &pqErr) || pqErr.Code != pqerror.LockNotAvailable {
+				// nil: it waited, the build was cancelled in the deadlock and
+				// the migration built the index itself.
+				t.Fatalf("startup DDL during an index build (after %s): want lock_not_available (55P03), got %v", elapsed.Round(time.Millisecond), err)
+			}
+			wantMsg := "jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table " + tc.table + " (pid "
+			if !strings.HasPrefix(pqErr.Message, wantMsg) || !strings.Contains(pqErr.Where, "at RAISE") {
+				t.Fatalf("startup DDL failed with %q at %q; want %q... raised by the LOCK block", pqErr.Message, pqErr.Where, wantMsg)
+			}
+			if elapsed > timeout/2 {
+				t.Fatalf("startup DDL failed after %s; want at once, not after waiting (lock_timeout %s)", elapsed, timeout)
+			}
+			hint := DB_OPs.StartupMigrationHint(fmt.Errorf("thebedb: profile migration: %w", err))
+			for _, want := range []string{"index build is running", "table " + tc.table + " (pid", "pg_stat_progress_create_index", "retries on its own"} {
+				if !strings.Contains(hint, want) {
+					t.Errorf("hint lacks %q: %s", want, hint)
+				}
+			}
+			t.Logf("startup DDL failed after %s: %v (detail: %s)", elapsed.Round(time.Millisecond), err, pqErr.Detail)
+
+			if tc.phase == writerHolds {
+				<-released
+			} else if err := holder.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-cicDone:
+				cicDone <- err // for the cleanup
+				if err != nil {
+					t.Fatalf("CREATE INDEX CONCURRENTLY failed (cancelled by the startup attempt?): %v", err)
+				}
+			case <-time.After(60 * time.Second):
+				t.Fatal("CREATE INDEX CONCURRENTLY did not finish within 60 s of its blocker ending")
+			}
+			var built accountIndex
+			if err := db.QueryRow(`SELECT c.oid::bigint, pg_get_indexdef(i.indexrelid), i.indisvalid
+				FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1`, tc.index).Scan(&built.OID, &built.Def, &built.Valid); err != nil || !built.Valid {
+				t.Fatalf("index %s built CONCURRENTLY is missing or INVALID: %+v (err %v)", tc.index, built, err)
+			}
+
+			// The next attempt (jmdn's retry) succeeds and keeps that index.
+			// It runs as the owner of the tables, as jmdn's role is (the test
+			// role owns none, and DROP INDEX needs the owner).
+			if _, err := db.Exec(migration); err != nil {
+				t.Fatalf("startup DDL after the build: %v", err)
+			}
+			if tc.table != "accounts" {
+				return
+			}
+			got := accountIndexes(t, db)
+			if leaf := got[leafIndex]; leaf != built {
+				t.Fatalf("startup DDL rebuilt the index built CONCURRENTLY: before %+v, after %+v", built, leaf)
+			}
+			if _, ok := got["idx_accounts_address_lower"]; ok {
+				t.Fatalf("old index still present after the startup DDL: %v", got)
+			}
+		})
+	}
 }
 
 // lockConflicts lists, for each table lock mode, the modes it conflicts with

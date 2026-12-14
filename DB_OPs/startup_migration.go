@@ -4,15 +4,21 @@
 // implicit transaction under SET LOCAL lock_timeout and takes its table locks
 // first, so a session holding a lock on a jmdn table makes it fail with
 // SQLSTATE 55P03 (or 40P01 on a deadlock) before it builds anything, and the
-// whole migration rolls back. RetryOnStartupLockConflict runs the ThebeDB
-// startup again in the same process after a backoff, and StartupMigrationHint
-// says what happened and how to find the session holding the lock.
+// whole migration rolls back. It also fails at once with 55P03, without
+// waiting, when an index build (CREATE INDEX CONCURRENTLY, REINDEX) is running
+// on one of its tables: waiting would deadlock with the build and Postgres
+// would cancel it. RetryOnStartupLockConflict runs the ThebeDB startup again
+// in the same process after a backoff, and StartupMigrationHint says what
+// happened and how to find the session holding the lock or the index build.
 //
 // It retries in-process rather than exiting for systemd to restart: in docker
 // mode the unit's ExecStopPost runs `docker compose stop` on every exit,
 // which stops Postgres and ends every session, including the one holding the
-// lock (a pg_dump, or an operator's CREATE INDEX CONCURRENTLY, which then
-// leaves an INVALID index behind).
+// lock (a pg_dump, an operator's CREATE INDEX CONCURRENTLY, which then leaves
+// an INVALID index behind). This protects them only while jmdn keeps running:
+// a deploy tool that restarts or rolls back a node that has not finished
+// booting (jmdt-ops' boot gate) still runs ExecStopPost; see
+// docs/audit/DB-TASK-POOLS.md, Rollout.
 
 package DB_OPs
 
@@ -38,6 +44,12 @@ const startupMigrationMarker = "JMDN PostgreSQL Projection Schema"
 // steps (InitSchema, the divergence reads) use other prefixes.
 const thebeMigrationErrPrefix = "thebedb: profile migration:"
 
+// startupIndexBuildMsg starts the error the migration's up-front LOCK block
+// raises (SQLSTATE 55P03) when an index build is running on a table it is
+// about to lock (thebeprofile/schema.go, 0b). StartupMigrationHint uses it to
+// give that case its own hint.
+const startupIndexBuildMsg = "jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table"
+
 // isStartupLockConflict reports whether err is a lock timeout (55P03) or a
 // deadlock (40P01) reported by Postgres.
 func isStartupLockConflict(err error) (*pq.Error, bool) {
@@ -51,19 +63,32 @@ func isStartupLockConflict(err error) (*pq.Error, bool) {
 // StartupMigrationHint returns an operator hint for err, an error returned by
 // thebedb.New, or "" when there is nothing specific to add. Only a lock
 // timeout (SQLSTATE 55P03, lock_not_available) or a deadlock (40P01) has a
-// hint; RetryOnStartupLockConflict retries exactly those errors.
+// hint; RetryOnStartupLockConflict retries exactly those errors. The 55P03
+// the migration raises itself when an index build is running on one of its
+// tables gets a hint of its own.
 func StartupMigrationHint(err error) string {
 	pqErr, ok := isStartupLockConflict(err)
 	if !ok {
 		return ""
 	}
-	what := "timed out waiting for a table lock (SQLSTATE 55P03)"
-	if pqErr.Code == pqerror.TRDeadlockDetected {
-		what = "was cancelled in a lock deadlock with another session (SQLSTATE 40P01)"
-	}
 	where := ""
 	if pqErr.Where != "" {
 		where = fmt.Sprintf(" (at: %s)", strings.Join(strings.Fields(pqErr.Where), " "))
+	}
+	if pqErr.Code == pqerror.LockNotAvailable && strings.HasPrefix(pqErr.Message, startupIndexBuildMsg) {
+		return "The startup schema migration stopped without waiting for a table lock (SQLSTATE 55P03)" + where +
+			" because an index build is running on that table: " + pqErr.Message + "." +
+			" It was rolled back as a whole: it applied no schema change." +
+			" Waiting for the lock while a CREATE INDEX CONCURRENTLY runs would deadlock with it, and Postgres would cancel the build." +
+			" Let the build finish; follow it with:" +
+			" SELECT pid, datname, relid::regclass, command, phase, blocks_done, blocks_total FROM pg_stat_progress_create_index;" +
+			" (relid shows only to a superuser, a member of pg_read_all_stats or the build's own role)." +
+			" Do not cancel or terminate the build to let jmdn start: it leaves an INVALID index behind, which startup rebuilds with writes blocked if it is one of jmdn's." +
+			" jmdn retries on its own and starts once the build is done. See docs/audit/DB-TASK-POOLS.md, Rollout."
+	}
+	what := "timed out waiting for a table lock (SQLSTATE 55P03)"
+	if pqErr.Code == pqerror.TRDeadlockDetected {
+		what = "was cancelled in a lock deadlock with another session (SQLSTATE 40P01)"
 	}
 	step := "The startup schema migration " + what + where + " and was rolled back as a whole: it applied no schema change." +
 		" It takes its table locks first, with lock_timeout 30s per lock, so it fails before building any index."
@@ -76,7 +101,7 @@ func StartupMigrationHint(err error) string {
 	}
 	return step +
 		" Another session holds a lock on a jmdn table: an open or idle-in-transaction session, a long query," +
-		" a backup (pg_dump), a CREATE INDEX CONCURRENTLY still running, or an autovacuum." +
+		" a backup (pg_dump), or an autovacuum." +
 		" List the sessions holding locks on the jmdn tables (jmdn's own waiting migration excluded) with:" +
 		" SELECT DISTINCT a.pid, a.backend_type, a.state, a.xact_start, left(a.query, 120) AS query" +
 		" FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid JOIN pg_class c ON c.oid = l.relation" +
@@ -84,7 +109,8 @@ func StartupMigrationHint(err error) string {
 		" AND c.relname IN ('accounts','blocks','snapshots','transactions','zk_proofs','l1_finality','contract_receipts','contracts')" +
 		" AND a.query NOT LIKE '%" + startupMigrationMarker + "%';" +
 		" let it finish, or end it with SELECT pg_terminate_backend(PID) (the pid it shows)." +
-		" Do not end an autovacuum shown as \"(to prevent wraparound)\": it starts again; let it finish." +
+		" Do not end an autovacuum shown as \"(to prevent wraparound)\": it starts again; let it finish," +
+		" and do not end a CREATE INDEX CONCURRENTLY or REINDEX: it leaves an INVALID index behind, which startup rebuilds with writes blocked if it is one of jmdn's." +
 		" jmdn retries on its own and starts once the lock is free. See docs/audit/DB-TASK-POOLS.md, Rollout."
 }
 

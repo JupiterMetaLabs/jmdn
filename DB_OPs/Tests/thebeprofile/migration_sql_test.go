@@ -167,10 +167,13 @@ func TestStartupMigration_InvalidIndexGuardOrder(t *testing.T) {
 // index build, so a start blocked by another session fails before it builds
 // or writes anything. Every table the batch creates must be in it, in the
 // order the batch creates them (the order the batch first locks them), and
-// each must be skipped when it does not exist yet. The modes are checked
-// against what the batch really takes in pg_locks by
-// DB_OPs/thebegateway/accounts_pg_test.go, TestAccounts_StartupDDLLocksUpFront
-// (pgtest).
+// each must be skipped when it does not exist yet. Before each LOCK it must
+// check for an index build running on the table and fail at once with
+// lock_not_available if there is one (waiting would deadlock with a CREATE
+// INDEX CONCURRENTLY). The modes are checked against what the batch really
+// takes in pg_locks by DB_OPs/thebegateway/accounts_pg_test.go,
+// TestAccounts_StartupDDLLocksUpFront, and the index-build check by
+// TestAccounts_StartupDDLDoesNotWaitOnIndexBuild (pgtest).
 func TestStartupMigration_LocksTablesUpFront(t *testing.T) {
 	stmts := migrationStatements(t)
 	if len(stmts) < 2 {
@@ -180,13 +183,27 @@ func TestStartupMigration_LocksTablesUpFront(t *testing.T) {
 	if !strings.HasPrefix(lockBlock, "DO $jmdn_lock$") {
 		t.Fatalf("second statement = %.120q, want the DO $jmdn_lock$ block", lockBlock)
 	}
-	for _, want := range []string{
-		"rel := to_regclass(tbl); IF rel IS NOT NULL THEN EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', rel);",
-		"rel := to_regclass(tbl); IF rel IS NOT NULL THEN EXECUTE format('LOCK TABLE %s IN SHARE MODE', rel);",
-	} {
-		if !strings.Contains(lockBlock, want) {
-			t.Errorf("lock block lacks %q: %s", want, lockBlock)
+	// The same index-build check, right before each LOCK, in both loops.
+	const buildCheck = "rel := to_regclass(tbl); IF rel IS NOT NULL THEN" +
+		" SELECT p.pid INTO builder FROM pg_stat_progress_create_index p JOIN pg_locks l ON l.pid = p.pid" +
+		" WHERE l.locktype = 'relation' AND l.granted AND l.relation = rel" +
+		" AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) LIMIT 1;" +
+		" IF builder IS NOT NULL THEN RAISE EXCEPTION 'jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table % (pid %); not waiting for its lock', rel, builder" +
+		" USING ERRCODE = 'lock_not_available',"
+	loops := strings.Split(lockBlock, "END LOOP;")
+	if len(loops) != 3 {
+		t.Fatalf("lock block has %d loops, want 2: %s", len(loops)-1, lockBlock)
+	}
+	for i, mode := range []string{"ACCESS EXCLUSIVE", "SHARE"} {
+		body := loops[i]
+		lock := "END IF; EXECUTE format('LOCK TABLE %s IN " + mode + " MODE', rel); END IF;"
+		check, lk := strings.Index(body, buildCheck), strings.Index(body, lock)
+		if check < 0 || lk < 0 || check > lk || strings.Count(body, "EXECUTE") != 1 {
+			t.Errorf("loop %d: want the index-build check, then LOCK ... IN %s MODE: %s", i+1, mode, body)
 		}
+	}
+	if n := strings.Count(lockBlock, "EXECUTE format('LOCK TABLE"); n != 2 {
+		t.Errorf("lock block has %d LOCK statements, want 2 (one per loop): %s", n, lockBlock)
 	}
 	arrays := regexp.MustCompile(`FOREACH tbl IN ARRAY ARRAY\[([^\]]*)\]`).FindAllStringSubmatch(lockBlock, -1)
 	if len(arrays) != 2 {

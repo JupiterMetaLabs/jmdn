@@ -94,21 +94,64 @@ SET LOCAL lock_timeout = '30s';
 -- CREATE TABLE below holds it exclusively until commit.
 -- A table added to this batch must be added here, in its creation order
 -- (DB_OPs/Tests/thebeprofile/migration_sql_test.go checks it).
+--
+-- Before locking a table, the block checks that no index build (CREATE INDEX,
+-- REINDEX, CONCURRENTLY or not) is running on it, and if one is, fails at
+-- once with SQLSTATE 55P03 instead of waiting. Waiting for the lock while a
+-- CREATE INDEX CONCURRENTLY runs deadlocks with it: the waiting attempt holds
+-- a snapshot, the build later waits for every older snapshot to end, and
+-- Postgres cancels the build (40P01), leaving an INVALID index that this batch
+-- would then rebuild write-blocking. Failing fast ends the attempt within
+-- milliseconds (the locks it took on earlier tables go with it), so the
+-- build is not left waiting on it; jmdn retries after its backoff
+-- (DB_OPs.RetryOnStartupLockConflict) and starts once the build is done.
+-- A build is found by the session that runs it
+-- (pg_stat_progress_create_index) holding a lock on the table (pg_locks),
+-- not by pg_stat_progress_create_index.relid: Postgres hides relid from a
+-- role that is not a superuser, a member of pg_read_all_stats or the
+-- build's own role (jmdn's role on a local install), while pid and pg_locks
+-- are visible to every role. A build that starts between the check and the
+-- LOCK can still deadlock with it (a window of microseconds per table).
 -- ================================================================
 DO $jmdn_lock$
 DECLARE
     tbl text;
     rel regclass;
+    builder integer;
 BEGIN
     FOREACH tbl IN ARRAY ARRAY['accounts', 'blocks', 'snapshots', 'transactions', 'zk_proofs', 'l1_finality'] LOOP
         rel := to_regclass(tbl);
         IF rel IS NOT NULL THEN
+            SELECT p.pid INTO builder
+              FROM pg_stat_progress_create_index p
+              JOIN pg_locks l ON l.pid = p.pid
+             WHERE l.locktype = 'relation' AND l.granted AND l.relation = rel
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             LIMIT 1;
+            IF builder IS NOT NULL THEN
+                RAISE EXCEPTION 'jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table % (pid %); not waiting for its lock', rel, builder
+                    USING ERRCODE = 'lock_not_available',
+                          DETAIL = 'Waiting for the lock while a CREATE INDEX CONCURRENTLY runs would deadlock with it and Postgres would cancel the build. Nothing was changed.',
+                          HINT = 'Let the build finish (SELECT * FROM pg_stat_progress_create_index); jmdn retries on its own.';
+            END IF;
             EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', rel);
         END IF;
     END LOOP;
     FOREACH tbl IN ARRAY ARRAY['contract_receipts', 'contracts'] LOOP
         rel := to_regclass(tbl);
         IF rel IS NOT NULL THEN
+            SELECT p.pid INTO builder
+              FROM pg_stat_progress_create_index p
+              JOIN pg_locks l ON l.pid = p.pid
+             WHERE l.locktype = 'relation' AND l.granted AND l.relation = rel
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             LIMIT 1;
+            IF builder IS NOT NULL THEN
+                RAISE EXCEPTION 'jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table % (pid %); not waiting for its lock', rel, builder
+                    USING ERRCODE = 'lock_not_available',
+                          DETAIL = 'Waiting for the lock while a CREATE INDEX CONCURRENTLY runs would deadlock with it and Postgres would cancel the build. Nothing was changed.',
+                          HINT = 'Let the build finish (SELECT * FROM pg_stat_progress_create_index); jmdn retries on its own.';
+            END IF;
             EXECUTE format('LOCK TABLE %s IN SHARE MODE', rel);
         END IF;
     END LOOP;

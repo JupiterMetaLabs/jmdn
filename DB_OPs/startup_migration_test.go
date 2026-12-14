@@ -93,6 +93,38 @@ func TestStartupMigrationMarkerIsInMigrationHeader(t *testing.T) {
 	}
 }
 
+// The up-front LOCK block raises the index-build error in both of its table
+// loops, with the text the hint recognises.
+func TestStartupIndexBuildMsgIsInMigration(t *testing.T) {
+	m := thebeprofile.NewJMDNProfile().GetMigration()
+	if n := strings.Count(m, "RAISE EXCEPTION '"+startupIndexBuildMsg+" "); n != 2 {
+		t.Fatalf("migration raises %q %d times, want 2 (once per table loop of the LOCK block); update startupIndexBuildMsg", startupIndexBuildMsg, n)
+	}
+}
+
+// The 55P03 the migration raises when an index build runs on one of its
+// tables gets its own hint: let the build finish, do not end it.
+func TestStartupMigrationHint_IndexBuild(t *testing.T) {
+	err := fmt.Errorf("thebedb: profile migration: %w", &pq.Error{Code: pqerror.LockNotAvailable,
+		Message: startupIndexBuildMsg + " accounts (pid 4242); not waiting for its lock",
+		Where:   "PL/pgSQL function inline_code_block line 12 at RAISE"})
+	hint := StartupMigrationHint(err)
+	for _, want := range []string{"55P03", "index build is running", "table accounts (pid 4242)", "rolled back", "applied no schema change",
+		"deadlock", "pg_stat_progress_create_index", "Do not cancel or terminate the build", "retries on its own", "DB-TASK-POOLS.md",
+		"at RAISE"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint lacks %q: %s", want, hint)
+		}
+	}
+	if strings.Contains(hint, "timed out") || strings.Contains(hint, "pg_terminate_backend") {
+		t.Errorf("index-build hint reads like a lock timeout or suggests ending a session: %s", hint)
+	}
+	// Retried like any other lock conflict.
+	if _, ok := isStartupLockConflict(err); !ok {
+		t.Fatal("index-build error is not treated as a lock conflict, so it would not be retried")
+	}
+}
+
 func TestStartupRetryDelay(t *testing.T) {
 	want := []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second, 60 * time.Second}
 	for i, w := range want {

@@ -1216,15 +1216,21 @@ func main() {
 		sqlEngine := thebeSql.NewSQLEngineFromDB(writeDB)
 		fmt.Fprintln(os.Stderr, "thebedb: sql engine OK")
 
-		// A startup that fails on a table lock (a session holds a lock on a
-		// jmdn table: the schema migration timed out or deadlocked and rolled
-		// back as a whole) is retried here, in this process, with backoff
-		// (10s, 20s, 40s, then every 60s, no cap), not by exiting: in docker
-		// mode every exit runs the unit's ExecStopPost `docker compose stop`,
-		// which stops Postgres and kills the session holding the lock (a
-		// pg_dump, an operator's CREATE INDEX CONCURRENTLY). thebedb.New is
-		// safe to call again (DB_OPs.RetryOnStartupLockConflict); kvStore and
-		// sqlEngine are reused, not reopened. Any other error ends startup
+		// A startup that fails on a table lock is retried here, in this
+		// process, with backoff (10s, 20s, 40s, then every 60s, no cap), not
+		// by exiting. The schema migration rolled back as a whole (SQLSTATE
+		// 55P03 or 40P01) because a session holds a lock on a jmdn table and
+		// the 30s lock wait timed out or deadlocked, or because an index
+		// build (CREATE INDEX [CONCURRENTLY], REINDEX) runs on one: the
+		// migration then fails at once without waiting, since waiting would
+		// deadlock with a CONCURRENTLY build and Postgres would cancel the
+		// build. Exiting would not help: in docker mode every exit runs the
+		// unit's ExecStopPost `docker compose stop`, which stops Postgres and
+		// kills the session holding the lock (a pg_dump, a CONCURRENTLY
+		// build). A deploy tool that times out and restarts or rolls back the
+		// node still does (docs/audit/DB-TASK-POOLS.md, Rollout). thebedb.New
+		// is safe to call again (DB_OPs.RetryOnStartupLockConflict); kvStore
+		// and sqlEngine are reused, not reopened. Any other error ends startup
 		// below as before. A stop signal during a wait ends the wait.
 		db, err := DB_OPs.RetryOnStartupLockConflict(ctx, DB_OPs.StartupRetryDelay,
 			func() (*thebedb.ThebeDB, error) {

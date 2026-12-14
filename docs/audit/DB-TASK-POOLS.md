@@ -56,9 +56,26 @@ Not a consensus change; nodes can upgrade one at a time.
   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_accounts_nonce ON accounts(nonce);
   ```
   (Startup then skips them via `IF NOT EXISTS`, and drops the older
-  `idx_accounts_address_lower` if it is still there. Let a CONCURRENTLY build
-  finish before restarting jmdn: while it runs, startup cannot get its locks
-  and waits, retrying, as described below; it starts once the build is done.)
+  `idx_accounts_address_lower` if it is still there.)
+  Let a CONCURRENTLY build finish before you upgrade or restart jmdn. If jmdn
+  starts while an index build (`CREATE INDEX`, `REINDEX`, CONCURRENTLY or not)
+  runs on one of its tables, the startup migration finds it
+  (`pg_stat_progress_create_index`, matched through the build's table lock in
+  `pg_locks`, so it works for a role that is not a superuser too) and stops at
+  once, without waiting for that table's lock: waiting would deadlock with a
+  CONCURRENTLY build, and Postgres would cancel the build (SQLSTATE 40P01),
+  leaving an INVALID index for startup to rebuild with writes blocked. The
+  attempt fails with SQLSTATE 55P03 and
+  `jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table <table> (pid <pid>); not waiting for its lock`,
+  applies no schema change, and is retried as described below (10 s, 20 s,
+  40 s, then every 60 s); jmdn starts at the first attempt after the build is
+  done. Two gaps remain: a build that starts in the moment between that check
+  and the lock can still deadlock with the migration (Postgres cancels one of
+  the two: a cancelled attempt is retried, a cancelled build leaves an INVALID
+  index, see the next item); and a jmdn binary without this check (any
+  release before it) waits for the lock with no bound and can get the build
+  cancelled the same way. A deploy that times out and rolls back can also end
+  the build: see *Deploy tools* below.
 - **A failed CONCURRENTLY build is handled at startup.** It leaves an INVALID
   index under the name, which `IF NOT EXISTS` would skip. The startup migration
   now drops an invalid `idx_accounts_address_lower_leaf` or `idx_accounts_nonce`
@@ -75,13 +92,15 @@ Not a consensus change; nodes can upgrade one at a time.
   blocked there). Tables that do not exist yet (a fresh install) are skipped.
   If another session holds a lock on one of these tables (an open or
   idle-in-transaction session that read it, a long query, a backup such as
-  `pg_dump`, a CONCURRENTLY build still running, an autovacuum), the lock wait
-  fails after 30 s with SQLSTATE 55P03, before any index is built, and the
-  whole migration is rolled back: no schema change is applied, and next to no
-  WAL is written (measured on PG 16 with 200k accounts: a blocked attempt wrote
-  0 to 168 bytes; before the locks were taken up front, each blocked attempt
-  rebuilt the covering index first and wrote about 25 MB, roughly 600 MB at
-  4.5M accounts, all held by the CDC slot while jmdn is down).
+  `pg_dump`, an autovacuum), the lock wait fails after 30 s with SQLSTATE
+  55P03, before any index is built, and the whole migration is rolled back
+  (an index build on the table is not waited for at all; the attempt fails
+  at once, as described in the first item): no schema change is applied, and
+  next to no WAL is written (measured on PG 16 with 200k accounts: a blocked
+  attempt wrote 0 to 168 bytes; before the locks were taken up front, each
+  blocked attempt rebuilt the covering index first and wrote about 25 MB,
+  roughly 600 MB at 4.5M accounts, all held by the CDC slot while jmdn is
+  down).
   jmdn does **not** exit. It logs
   `WARN thebedb: db init attempt N failed on a table lock, retrying in ...`
   followed by a `WARN thebedb:` hint, and runs the ThebeDB startup again in the
@@ -98,10 +117,53 @@ Not a consensus change; nodes can upgrade one at a time.
     runs `docker compose stop` on every exit, which stopped Postgres and ended
     every session, the lock holder included (a running `pg_dump` failed, and an
     operator's CREATE INDEX CONCURRENTLY was aborted, leaving an INVALID index
-    that the next start rebuilt write-blocking).
+    that the next start rebuilt write-blocking). This protects the lock holder
+    only while nothing else stops or restarts jmdn: a manual
+    `systemctl restart` or `stop` runs `ExecStopPost` too, and so does a
+    deploy tool's rollback (*Deploy tools* below).
   - *jmdn in Docker Compose*: the container stays up; its health check reports
     unhealthy once `start_period` (300 s) has passed while it waits. Docker
     does not restart a container for being unhealthy.
+
+  *Deploy tools.* jmdn's own retry keeps the lock holder alive only while
+  jmdn keeps running. A deploy tool that gives up on a node still waiting on
+  a lock acts on its own:
+  - *jmdt-ops v3 deploy (managed fleet).* Its health gate (`wait_boot.sh`)
+    waits `jmdn_v3_boot_timeout_s` (180 s) for `boot verification passed`.
+    A node waiting on a lock logs only the WARN lines above, which match no
+    failure pattern, so the gate reports TIMEOUT, and the deploy's rescue
+    restores `jmdn.bak` and restarts the unit on the previous binary. In
+    docker mode that restart runs `ExecStopPost` (`docker compose stop`):
+    Postgres stops and the lock holder ends (a `pg_dump` fails, a
+    CONCURRENTLY build is cancelled and leaves an INVALID index). In local
+    mode Postgres keeps running, but a previous binary without this change
+    runs its migration with no lock timeout and no index-build check: it
+    waits on the same lock without a bound (and, with a CONCURRENTLY build
+    running, can deadlock with it and get it cancelled), so the rollback's
+    own gate times out too (a previous binary with this change retries the
+    same way, and its gate times out the same way).
+  - *`Scripts/deploy.sh` (systemd).* It waits up to `STORE_OPEN_TIMEOUT`
+    (300 s) for `thebedb: db init OK`; if jmdn is still running without it,
+    it warns and keeps the new binary (no rollback), and jmdn keeps retrying.
+  - *`Scripts/docker-deploy.sh`.* It polls the container's health for up to
+    about 6.5 minutes. The waiting container turns unhealthy once
+    `start_period` (300 s) and three failed checks have passed, and the script
+    then rolls back to the previous image (`docker compose up -d jmdn`;
+    Postgres is not stopped). A previous image without this change waits on
+    the lock without a bound, as above.
+  - *`Scripts/jmdn_v3base_node_bootstrap.sh`, step 10.* It gives up after
+    3 minutes ("no boot verification result") and exits; jmdn keeps running
+    and retrying.
+
+  **Before an upgrade or a fleet deploy, clear the lock holders on the node.**
+  Let backups (`pg_dump`) and `CREATE INDEX CONCURRENTLY` / `REINDEX` builds
+  finish, and do not start one, or a long transaction on a jmdn table, until
+  the deploy has passed. End long-running and idle-in-transaction sessions on
+  the jmdn tables. Check first with the first query below (it should list
+  nothing, or only an ordinary `autovacuum worker`, which gives way by itself)
+  and with
+  `SELECT pid, datname, relid::regclass, command, phase FROM pg_stat_progress_create_index;`
+  (it should list no build in the node's database).
 
   To find the session holding the lock, run in `psql` on the node's database.
   This lists the sessions holding locks on the jmdn tables, leaving out jmdn's
@@ -127,6 +189,14 @@ Not a consensus change; nodes can upgrade one at a time.
   `pid` from that query; jmdn then starts at its next attempt. Do not end an
   `autovacuum worker` whose query ends in `(to prevent wraparound)`: it starts
   again at once; let it finish (an ordinary autovacuum gives way by itself).
+  Do not end a `CREATE INDEX CONCURRENTLY` or `REINDEX` either: it leaves an
+  INVALID index behind (rebuilt by startup, with writes blocked, if it is one
+  of jmdn's). When the WARN says `a CREATE INDEX (or REINDEX) is in progress
+  on table ...`, the attempt did not wait at all: follow the build with
+  `SELECT pid, datname, relid::regclass, command, phase, blocks_done, blocks_total FROM pg_stat_progress_create_index;`
+  (`relid` shows only to a superuser, a member of `pg_read_all_stats` or the
+  build's own role) and let it finish; jmdn starts at its next attempt after
+  that.
   Only lock waits are bounded, each on its own: the index build itself may take
   longer than 30 s.
   If `lock_timeout` is also set for the database role or the database
