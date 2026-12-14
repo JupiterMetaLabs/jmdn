@@ -13,8 +13,8 @@ package DB_OPs
 // There is no cap on transactions per block.
 //
 // These tests pin what the single-read rewrite must preserve — index,
-// cumulative gas, block identity — and the property that makes it a saving:
-// every receipt references ONE proof rather than owning a copy of it.
+// cumulative gas, block identity — and that no receipt depends on the block's
+// proof, so the RPC block reads need not load it at all.
 //
 // No DB handle is set here, so generateReceiptFromTransaction takes its
 // documented fallback path (getHandle errors, the persisted EVM receipt is
@@ -22,6 +22,7 @@ package DB_OPs
 // transfer takes in production too.
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -56,7 +57,10 @@ func blockWithTxs(n int, proof []byte) *config.ZKBlock {
 func TestReceiptsFromOneBlockRead_IndexAndCumulativeGas(t *testing.T) {
 	blk := blockWithTxs(3, []byte("proof"))
 
-	crs := resolveReceipts(blk, uint64(len(blk.Transactions)-1), nil)
+	crs, err := resolveReceipts(blk, uint64(len(blk.Transactions)-1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	used := gasUsedFrom(blk, crs)
 	var running uint64
 	for i := range blk.Transactions {
@@ -78,28 +82,26 @@ func TestReceiptsFromOneBlockRead_IndexAndCumulativeGas(t *testing.T) {
 	}
 }
 
-// The point of the rewrite: one block read means one proof. Every receipt must
-// reference the SAME backing array, not a per-receipt copy — N copies of a
-// multi-megabyte proof is the cost this change removes.
-func TestReceiptsFromOneBlockRead_ShareOneProof(t *testing.T) {
-	proof := []byte("a-stark-proof-stands-in-for-megabytes")
-	blk := blockWithTxs(4, proof)
-
-	receipts := make([]*config.Receipt, len(blk.Transactions))
-	for i := range blk.Transactions {
-		receipts[i] = generateReceiptFromTransaction(&blk.Transactions[i], blk, uint64(i), 0, nil)
+// A receipt does not carry the block's proof (config.Receipt has no proof
+// field) and nothing in it depends on the proof: the receipts built from a
+// block with its proof equal those built from the same block without it. The
+// RPC block reads (GetZKBlockByNumberForRPC / GetZKBlockByHashForRPC) rely on
+// this to skip the proof read.
+func TestReceiptsFromOneBlockRead_IndependentOfProof(t *testing.T) {
+	with, err := ReceiptsOfStoredBlock(nil, blockWithTxs(4, []byte("a-stark-proof-stands-in-for-megabytes")))
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	for i, r := range receipts {
-		if len(r.ZKProof) != len(proof) {
-			t.Fatalf("receipt %d: proof not carried (len %d)", i, len(r.ZKProof))
-		}
-		// Same backing array as the block's, so N receipts hold one proof.
-		if &r.ZKProof[0] != &blk.StarkProof[0] {
-			t.Fatalf("receipt %d: proof was copied instead of shared", i)
-		}
-		if r.ZKStatus != blk.Status {
-			t.Fatalf("receipt %d: ZKStatus = %q, want %q", i, r.ZKStatus, blk.Status)
+	without, err := ReceiptsOfStoredBlock(nil, blockWithTxs(4, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(with, without) {
+		t.Fatal("receipts depend on the block's proof")
+	}
+	for i, r := range with {
+		if r.ZKStatus != "committed" {
+			t.Fatalf("receipt %d: ZKStatus = %q, want the block status", i, r.ZKStatus)
 		}
 	}
 }
@@ -113,7 +115,10 @@ func TestReceiptsOfStoredBlock(t *testing.T) {
 	proof := []byte("a-stark-proof-stands-in-for-megabytes")
 	blk := blockWithTxs(3, proof)
 
-	got := ReceiptsOfStoredBlock(nil, blk)
+	got, err := ReceiptsOfStoredBlock(nil, blk)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 3 {
 		t.Fatalf("want one receipt per transaction, got %d", len(got))
 	}
@@ -133,26 +138,21 @@ func TestReceiptsOfStoredBlock(t *testing.T) {
 		if r.CumulativeGasUsed != running {
 			t.Fatalf("receipt %d: CumulativeGasUsed = %d, want %d", i, r.CumulativeGasUsed, running)
 		}
-		// One block read means one proof: every receipt references the block's,
-		// not a copy of it.
-		if &r.ZKProof[0] != &blk.StarkProof[0] {
-			t.Fatalf("receipt %d: proof was copied instead of shared", i)
-		}
 	}
 }
 
 // An empty block yields no receipts — asserted through the function, not
 // through a slice the test built.
 func TestReceiptsOfStoredBlock_EmptyBlock(t *testing.T) {
-	if got := ReceiptsOfStoredBlock(nil, blockWithTxs(0, nil)); len(got) != 0 {
-		t.Fatalf("want no receipts for an empty block, got %d", len(got))
+	if got, err := ReceiptsOfStoredBlock(nil, blockWithTxs(0, nil)); err != nil || len(got) != 0 {
+		t.Fatalf("want no receipts and no error for an empty block, got %d, %v", len(got), err)
 	}
 }
 
 // A nil block must not panic: GetReceiptsofBlock returns an error before
 // reaching here, but the function is exported and callers can get this wrong.
 func TestReceiptsOfStoredBlock_NilBlock(t *testing.T) {
-	if got := ReceiptsOfStoredBlock(nil, nil); got != nil {
-		t.Fatalf("want nil for a nil block, got %d receipts", len(got))
+	if got, err := ReceiptsOfStoredBlock(nil, nil); got != nil || err != nil {
+		t.Fatalf("want nil for a nil block, got %d receipts, %v", len(got), err)
 	}
 }

@@ -110,7 +110,6 @@ func (b *thebeBackend) GetReceipt(ctx context.Context, txHash string) (*config.R
 		ContractAddress:   contractAddress,
 		Logs:              logs,
 		LogsBloom:         logsBloom,
-		ZKProof:           nil,
 		ZKStatus:          "",
 	}, nil
 }

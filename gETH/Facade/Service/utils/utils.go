@@ -13,9 +13,17 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-// Convert ZKBlock to Block - May required to review this piece
-func ConvertZKBlockToBlock(zkBlock *config.ZKBlock) *Types.Block {
-	Header := ConvertZKBlockToblockheader(*zkBlock)
+// ConvertZKBlockToBlock converts a stored block to the RPC block view. It
+// fails when the header cannot be built (ConvertZKBlockToblockheader): a
+// persisted-receipt read error, or a receipt the receipts root cannot encode.
+func ConvertZKBlockToBlock(zkBlock *config.ZKBlock) (*Types.Block, error) {
+	if zkBlock == nil {
+		return nil, fmt.Errorf("ConvertZKBlockToBlock: nil block")
+	}
+	Header, err := ConvertZKBlockToblockheader(*zkBlock)
+	if err != nil {
+		return nil, err
+	}
 
 	return &Types.Block{
 		Header:          &Header,
@@ -27,7 +35,7 @@ func ConvertZKBlockToBlock(zkBlock *config.ZKBlock) *Types.Block {
 		ExcessBlobGas:   nil,
 		L1TxHash:        zkBlock.L1TxHash,
 		L1BlockNumber:   zkBlock.L1BlockNumber,
-	}
+	}, nil
 }
 
 // Convert Transaction to Tx - May required to review this piece
@@ -165,22 +173,32 @@ func ConvertBalance(balance string) (*big.Int, error) {
 	return balanceInt, nil
 }
 
-// Conversion
-func ConvertZKBlockToblockheader(ZKBlock config.ZKBlock) Types.BlockHeader {
+// ConvertZKBlockToblockheader builds the RPC block header, including the
+// receipts root and logs bloom computed from the block's receipts. A
+// persisted-receipt read error (DB_OPs.ReceiptsOfStoredBlock) or a receipts
+// root error is returned rather than answered with a header built from
+// substitute values.
+func ConvertZKBlockToblockheader(ZKBlock config.ZKBlock) (Types.BlockHeader, error) {
 	// First Compute the Receipts.
 	//
 	// Built from the block already in hand. This used to call
 	// GetReceiptsofBlock(nil, ZKBlock.BlockNumber), re-reading from storage the
 	// very block it was passed — and that read, before the single-read rewrite,
 	// was itself one of N+1. Every caller of ConvertZKBlockToBlock holds a full
-	// block (ReadZKBlockByNumber / GetZKBlockByNumber / GetZKBlockByHash), so
-	// there is nothing to re-read.
-	Receipts := DB_OPs.ReceiptsOfStoredBlock(nil, &ZKBlock)
+	// block with its transactions (the RPC reads GetZKBlockByNumberForRPC /
+	// GetZKBlockByHashForRPC, or GetZKBlockByNumber / GetZKBlockByHash), so
+	// there is nothing to re-read. Nothing here uses the block's ZK proof, so
+	// the RPC reads do not load it.
+	Receipts, err := DB_OPs.ReceiptsOfStoredBlock(nil, &ZKBlock)
+	if err != nil {
+		return Types.BlockHeader{}, fmt.Errorf("block %d header: %w", ZKBlock.BlockNumber, err)
+	}
 
-	// Second Compute the Receipt hash
+	// Second Compute the receipts root: Ethereum's receipts trie root over
+	// the receipts eth_getTransactionReceipt returns (GenerateReceiptRoot).
 	Receiptshash, err := utils.GenerateReceiptRoot(Receipts)
 	if err != nil {
-		return Types.BlockHeader{}
+		return Types.BlockHeader{}, fmt.Errorf("block %d receipts root: %w", ZKBlock.BlockNumber, err)
 	}
 
 	LogsBloom := utils.GenerateBlockLogsBloom(Receipts)
@@ -207,5 +225,5 @@ func ConvertZKBlockToblockheader(ZKBlock config.ZKBlock) Types.BlockHeader {
 		BaseFee:             baseFee,
 		ExtraData:           []byte(ZKBlock.ExtraData),
 		Hash:                ZKBlock.BlockHash.Bytes(),
-	}
+	}, nil
 }
