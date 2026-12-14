@@ -304,6 +304,9 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 		res.SelfBurns = n
 		res.BurnedValue = burned.ToBig()
 	}
+	// deleteEmptyObjects stays false: committed state must not depend on the
+	// stateObject deleted flag, whose revert behaviour changed in beta.8 without
+	// an activation height (TestRevertedSelfDestruct_ApplyCommitMatchesBeta7).
 	res.CommitState = func() (common.Hash, error) { return cdb.CommitToDB(false) }
 	if isCreate {
 		res.ContractAddress = exec.ContractAddr
