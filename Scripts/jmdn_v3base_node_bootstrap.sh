@@ -46,6 +46,14 @@ BUCKET="${BUCKET:-jmdt-v3-snapshots}"
 PREFIX="${PREFIX:-jmdn-transfer/canary-22454}"
 BUCKET_REGION="${BUCKET_REGION:-us-east-1}"
 EXPECT_HEIGHT="${EXPECT_HEIGHT:-22454}"
+# Fleet-agreed consensus activation heights this release runs with. Every node
+# that applies blocks must carry the same values; the snapshot is below all of
+# them, so a node from this script replays through each one. The values come
+# from the config template (never set here, so the template stays the single
+# source); the run stops before writing the node config when the template
+# differs. Bump with JMDN_REF in the PR that prepares each tag. A key missing
+# from the template counts as 0, its default.
+EXPECT_CONSENSUS="${EXPECT_CONSENSUS:-contract_value_rules_height=29050 tx_gas_rules_height=0 header_binding_from_height=24800 compact_certificate_from_height=22500 period_cap_raise_from_height=22464 evm_unstamped_account_revert_height=22464}"
 EXPECT_PGDUMP_SHA="${EXPECT_PGDUMP_SHA:-14de757ab98a853dd710c4a4f13fbf138d29fffc9424d5fff9ac72d170798f36}"
 EXPECT_TAR_SHA="${EXPECT_TAR_SHA:-fb4d331d07ad38ce1e04ff86f43730c372c5e8f4a92636f4fcb7ce4f8b992fcd}"
 CANARY_PEER_ID="12D3KooWFci5zowS2aWhTPxY89HxqzAZ6gGtr4BEo9dzrCJfPuD2"
@@ -246,6 +254,19 @@ if ! done_phase 03-deps || ! done_phase 07-config; then
     ok "downloaded to $CANARY_YAML (0600; removed after step 7)"
   fi
   python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' "$CANARY_YAML" || die "$CANARY_YAML does not parse"
+  heights=$(EXPECT="$EXPECT_CONSENSUS" python3 - "$CANARY_YAML" <<'PY'
+import os, sys, yaml
+c = (yaml.safe_load(open(sys.argv[1])) or {}).get("consensus") or {}
+bad = []
+for pair in os.environ["EXPECT"].split():
+    key, want = pair.split("=", 1)
+    got = c.get(key, 0)
+    if str(got) != want:
+        bad.append(f"consensus.{key}: template has {got!r}, this release needs {want}")
+print("\n".join(bad))
+PY
+) || die "could not read consensus heights from $CANARY_YAML"
+  [ -z "$heights" ] || { printf '%s\n' "$heights"; die "the config template's consensus heights differ from this release's (above); update $CONFIG_S3 first, a node with other values diverges from the chain"; }
 fi
 
 # ---- 2. source: jmdn + private sister repos (HTTPS) -----------------------------
