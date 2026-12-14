@@ -127,5 +127,5 @@ The full VAPT report is available on request — contact security@jupitermeta.io
 To report a vulnerability, see [SECURITY.md](./SECURITY.md).
 
 ---
-**Document Version**: Based on JMDT White Paper 1.3 | Updated Oct 2026
+**Document Version**: Based on JMDT White Paper 3.0 | Updated Dec 2026
 **Copyright**: © 2026 JMDT | Jupiter Meta Labs Foundation | Seychelles
