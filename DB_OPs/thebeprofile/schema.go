@@ -61,6 +61,20 @@ const migrationSQL = `
 -- The limit applies to each lock wait separately, not to the whole batch.
 -- Do not add BEGIN/COMMIT to this batch: it would end the implicit
 -- transaction, and with it this setting and the all-or-nothing rollback.
+-- Not covered: the ThebeDB steps around this batch. thebedb.New runs
+-- SQLEngine.InitSchema (CREATE TABLE IF NOT EXISTS __sys_projection_state,
+-- __sys_quarantine, projection_state) before it, and the divergence reads
+-- (SELECTs on __sys_quarantine and __sys_projection_state) after it, each on
+-- the pool with context.Background() and no lock_timeout; ThebeDB v0.2.0
+-- offers no way to set one on them short of a pool-wide setting, which jmdn
+-- does not use. On a database already set up, InitSchema takes no lock on
+-- those tables (only ACCESS SHARE on the schema), so it waits only behind
+-- DROP/ALTER SCHEMA, or on a first boot behind another session creating the
+-- same table; the divergence reads wait only behind an ACCESS EXCLUSIVE lock
+-- on those two tables (VACUUM FULL, TRUNCATE, ALTER TABLE). Only ThebeDB uses
+-- them. Such a wait is silent and unbounded, as this batch's was before the
+-- lock_timeout. TestThebeInitSchemaDoesNotWaitOnTableLocks_PG
+-- (DB_OPs/startup_migration_pg_test.go) checks the InitSchema part.
 -- ================================================================
 SET LOCAL lock_timeout = '30s';
 

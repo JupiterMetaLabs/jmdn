@@ -283,3 +283,31 @@ func TestStartupLockHolders_ShareTablesListOnlyConflicts_PG(t *testing.T) {
 		t.Fatalf("a writer on contracts is not listed: %q", h)
 	}
 }
+
+// ThebeDB's own InitSchema runs before the migration, outside its
+// lock_timeout, and jmdn cannot set one on it (thebedb.New runs it on the
+// pool with context.Background()). On a database it already set up it is
+// CREATE TABLE IF NOT EXISTS on existing tables, which takes no lock on them:
+// even an ACCESS EXCLUSIVE lock held on all three does not make it wait.
+// This pins that (ThebeDB v0.2.0, PG 16) so the gap documented in
+// thebeprofile/schema.go and docs/audit/DB-TASK-POOLS.md stays as described.
+func TestThebeInitSchemaDoesNotWaitOnTableLocks_PG(t *testing.T) {
+	_, db := newStartupTestDB(t, "startupinitschema")
+	sqlEngine := thebeSql.NewSQLEngineFromDB(db)
+	if err := sqlEngine.InitSchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`LOCK TABLE __sys_projection_state, __sys_quarantine, projection_state IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sqlEngine.InitSchema(ctx); err != nil {
+		t.Fatalf("InitSchema waited on (or failed behind) a lock on its existing tables: %v", err)
+	}
+}

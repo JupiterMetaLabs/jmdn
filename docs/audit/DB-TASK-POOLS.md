@@ -232,6 +232,25 @@ Not a consensus change; nodes can upgrade one at a time.
   startup step other than the schema migration" instead of claiming a
   rollback of the migration; remove that setting
   (`ALTER ROLE ... RESET lock_timeout`).
+  **Not bounded: ThebeDB's own startup steps.** `thebedb.New` runs
+  `InitSchema` (`CREATE TABLE IF NOT EXISTS` on its own tables
+  `__sys_projection_state`, `__sys_quarantine`, `projection_state`) before
+  the migration and the divergence reads (`SELECT`s on `__sys_quarantine` and
+  `__sys_projection_state`) after it. Each runs on the pool with no
+  `lock_timeout`, and ThebeDB v0.2.0 offers no way to set one on them short of
+  a pool-wide setting, which jmdn does not use (it would bound every query
+  of the node). On a database already set up, `InitSchema` takes no lock on
+  those tables (only ACCESS SHARE on the schema; checked on PG 16 by
+  `TestThebeInitSchemaDoesNotWaitOnTableLocks_PG`), so it can wait only
+  behind a `DROP SCHEMA` / `ALTER SCHEMA`, or on a first boot behind another
+  session creating the same table. The divergence reads wait only behind an
+  ACCESS EXCLUSIVE lock on those two tables (`VACUUM FULL`, `TRUNCATE`,
+  `ALTER TABLE`). Only ThebeDB uses these tables, so neither is expected; if
+  one happens, startup hangs silently after `thebedb: sql engine OK`, with no
+  WARN and no retry, and the second query above does not show it (it looks
+  for the migration's session): list the waiting session with
+  `SELECT pid, wait_event_type, left(query, 80) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock';`
+  and its blockers with `SELECT pg_blocking_pids(<that pid>);`.
 - Default total is 24 connections per node (was 10). Check `max_connections`
   on any Postgres shared by several nodes.
 
