@@ -36,9 +36,12 @@ set -euo pipefail
 # The jmdn release to build: the release that ships this script (RELEASING.md:
 # bump it in the PR that prepares each tag). Its unit template, installed in
 # phase 6, carries RestartPreventExitStatus=65. Schema since the canary build
-# (9031eeb5): additive only (the nonce index idx_txn_from_block_nonce, built
-# at the first boot), so a snapshot from an older build still restores.
-JMDN_REF="${JMDN_REF:-v3.0.0-beta.7}"
+# (9031eeb5): indexes and table settings only, applied by the startup
+# migration at the first boot (the nonce index idx_txn_from_block_nonce; from
+# v3.0.0-beta.8 idx_accounts_address_lower_leaf, which replaces
+# idx_accounts_address_lower, and autovacuum settings on accounts), so a
+# snapshot from an older build still restores.
+JMDN_REF="${JMDN_REF:-v3.0.0-beta.8}"
 BUCKET="${BUCKET:-jmdt-v3-snapshots}"
 PREFIX="${PREFIX:-jmdn-transfer/canary-22454}"
 BUCKET_REGION="${BUCKET_REGION:-us-east-1}"
