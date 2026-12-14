@@ -48,7 +48,25 @@ Setting the revert height makes that one transaction a status-0 revert instead: 
 
 A node still on the old value fails a block that contains such a transaction. If an earlier contract transaction in that block succeeded, it halts, and a restart does not lift that; otherwise it lags until it is restarted with the new value.
 
-Other failures after a successful contract transaction can still halt a node: a stale nonce, a fee the sender cannot pay, or a storage error. Those need their own investigation.
+### Native value not conserved (a contract destroyed with itself as beneficiary)
+
+The reason contains `contract fold: native value not conserved (delta sum=-N, recorded burn=0)`. A contract transaction destroyed a contract (`SELFDESTRUCT`) naming that contract itself as beneficiary, which removes its balance without crediting any account. While `consensus.contract_value_rules_height` is `0` (the default), settling that transaction's value fails and its whole block fails. If an earlier contract transaction in the same block succeeded, the node halts.
+
+Setting `consensus.contract_value_rules_height` settles that value as removed (as on Ethereum before Cancun), and the block applies. It is fleet-agreed, with the same three rules as the revert height above: the same value on every node that applies blocks, a height not yet reached, and every node restarted with it before the chain reaches it.
+
+Below the height, the sequencer keeps such a transaction out of its proposal. It simulates each contract transaction against the state before the block, so it also holds back, for a later block, any contract transaction that reads what an earlier transaction of the same block writes, calls code created earlier in the block, or comes from a sender with a transaction already held back (it is listed in `refused_txs` with `"retry": true`, and the orchestrator requeues it). A block that still carries such a transaction, from a sequencer without that check, fails at apply on every node, and when an earlier contract transaction in it succeeded (such as the deployment) every node halts. On the apply side, only the height closes this case.
+
+From the height, a contract transaction whose value cannot be settled for any other reason is applied as a status-0 revert instead of failing its block (gas charged, nonce bumped, nothing else). Each such revert is counted in `jmdn_contract_fold_reverts_total{reason}`:
+
+- `value_not_conserved`: the execution created value, or removed more than it recorded. That is an accounting defect in the node, not something the sender did. It is also logged at ERROR (`Contract tx native value NOT CONSERVED`, with the block, the transaction, `delta_sum` and `recorded_burn`). Alert on any increase and report it with that log line.
+- `insolvent`: an account would end with a negative balance, normally a sender that cannot pay its value plus gas.
+- `other`: any other settlement failure.
+
+Every node applies the same reverts, so the counter rises on every node at the same block.
+
+### Other failures
+
+Other failures after a successful contract transaction can still halt a node: a stale nonce, a storage error, a sender that cannot pay even the gas fee, and, below `contract_value_rules_height`, any failure to settle the transaction's value (value not conserved, or a sender that cannot pay its value plus gas). From that height a failure to settle the value reverts that one transaction instead (see above). Those that still halt need their own investigation.
 
 ### A full disk
 
@@ -81,7 +99,9 @@ ThebeDB latches the store when a KV commit fails after its SQL commit (a full di
 ## How to recover
 
 1. **Leave the halt in place.** Do not clear it to get the node going again: its state is wrong until it is rebuilt.
-2. **Prevent a repeat first.** If the reason is the identity case above, activate the revert height fleet-wide before the sequencer produces blocks again. The transactions of the failed block may be proposed again, and on the old value they would halt it again.
+2. **Prevent a repeat first.** The transactions of the failed block may be proposed again, and on the old value they would halt the fleet again. Before the sequencer produces blocks again, activate fleet-wide:
+   - the revert height (`consensus.evm_unstamped_account_revert_height`), if the reason contains `has no block-carried ART identity`;
+   - `consensus.contract_value_rules_height`, if the reason contains `native value not conserved`.
 3. **Rebuild the node's state.** Treat it like any node whose state diverged:
    - stop the node;
    - wipe its ThebeDB store (`thebe.kv_path`, which also holds the write outbox `outbox.db`, and its Postgres database in `thebe.sql_dsn`), along with its other storage directories;
