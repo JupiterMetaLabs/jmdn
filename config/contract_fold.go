@@ -17,11 +17,56 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"math/big"
+	"sort"
 
 	"github.com/ethereum/go-ethereum/common"
 )
+
+// Classes of fold failure. Every error the fold returns is a *FoldError that
+// unwraps to exactly one of these, so a caller can tell an accounting defect
+// (value not conserved) from a sender that cannot pay (insolvent) with
+// errors.Is. The error text is unchanged by the class.
+var (
+	// ErrValueNotConserved: the value deltas do not sum to minus the recorded
+	// burn, i.e. the execution created native coin or removed more than it
+	// recorded. With a correct executor this does not happen; it points at an
+	// accounting defect in the executor or the contract state DB.
+	ErrValueNotConserved = errors.New("contract fold: native value not conserved")
+
+	// ErrFoldInsolvent: an account would end with a negative balance (the
+	// sender cannot pay its value plus gas, or an underflow).
+	ErrFoldInsolvent = errors.New("contract fold: account would end negative")
+
+	// ErrFoldInvalidInput: a negative burned value or gas fee was passed in.
+	ErrFoldInvalidInput = errors.New("contract fold: invalid input")
+)
+
+// FoldError is the error FoldContractExecution and FoldContractExecutionWithBurn
+// return. Class is one of ErrValueNotConserved, ErrFoldInsolvent or
+// ErrFoldInvalidInput (errors.Is matches it); the other fields carry the
+// numbers for logging and are set only for their class.
+type FoldError struct {
+	Class error
+
+	// ErrValueNotConserved: the sum of the EVM's value deltas, and the burn
+	// the execution recorded (0 when none). Conserved means DeltaSum == -Burned.
+	DeltaSum *big.Int
+	Burned   *big.Int
+
+	// ErrFoldInsolvent: the lowest-addressed account that would end negative,
+	// and that balance.
+	Account common.Address
+	Balance *big.Int
+
+	msg string
+}
+
+func (e *FoldError) Error() string { return e.msg }
+func (e *FoldError) Unwrap() error { return e.Class }
 
 // FoldContractExecution reconciles a contract tx's EVM value movements and its
 // protocol gas fee into final ABSOLUTE ledger balances, deterministically.
@@ -39,7 +84,9 @@ import (
 //
 // Returns the final absolute balances for exactly the touched accounts.
 // Fail-closed errors: value not conserved (mint/burn), or an ending negative
-// balance (insolvent sender / underflow).
+// balance (insolvent sender / underflow). Each is a *FoldError whose class
+// (ErrValueNotConserved, ErrFoldInsolvent, ErrFoldInvalidInput) errors.Is
+// matches.
 func FoldContractExecution(
 	pre map[common.Address]*big.Int,
 	evmAbs map[common.Address]*big.Int,
@@ -47,6 +94,26 @@ func FoldContractExecution(
 	gasFee *big.Int,
 	recipients []FeeRecipient,
 ) (map[common.Address]*big.Int, error) {
+	return FoldContractExecutionWithBurn(pre, evmAbs, nil, sender, zkvmAddr, coinbase, gasFee, recipients)
+}
+
+// FoldContractExecutionWithBurn is FoldContractExecution for an execution that
+// removed burned wei from circulation (execbridge.ExecResult.BurnedValue: a
+// SELFDESTRUCT naming the contract itself as beneficiary). Conservation then
+// requires the value deltas to sum to exactly -burned: value may leave
+// circulation only by the recorded amount, and never be created. burned nil
+// means 0, which is FoldContractExecution. A negative burned is refused.
+func FoldContractExecutionWithBurn(
+	pre map[common.Address]*big.Int,
+	evmAbs map[common.Address]*big.Int,
+	burned *big.Int,
+	sender, zkvmAddr, coinbase common.Address,
+	gasFee *big.Int,
+	recipients []FeeRecipient,
+) (map[common.Address]*big.Int, error) {
+	if burned != nil && burned.Sign() < 0 {
+		return nil, &FoldError{Class: ErrFoldInvalidInput, msg: fmt.Sprintf("contract fold: negative burned value %s", burned)}
+	}
 	get := func(m map[common.Address]*big.Int, a common.Address) *big.Int {
 		if v, ok := m[a]; ok && v != nil {
 			return v
@@ -68,8 +135,18 @@ func FoldContractExecution(
 		valueSum.Add(valueSum, delta)
 		final[addr] = new(big.Int).Set(abs) // start from the EVM's post-value balance
 	}
+	if burned != nil {
+		valueSum.Add(valueSum, burned)
+	}
 	if valueSum.Sign() != 0 {
-		return nil, fmt.Errorf("contract fold: native value not conserved (delta sum=%s); EVM must not mint or burn coin", valueSum)
+		deltaSum := new(big.Int).Sub(valueSum, orZero(burned))
+		burn := new(big.Int).Set(orZero(burned))
+		return nil, &FoldError{
+			Class:    ErrValueNotConserved,
+			DeltaSum: deltaSum,
+			Burned:   burn,
+			msg:      fmt.Sprintf("contract fold: native value not conserved (delta sum=%s, recorded burn=%s); EVM must not mint coin or burn more than it records", deltaSum, burn),
+		}
 	}
 
 	// ensure returns the working absolute balance for addr, seeding from evmAbs
@@ -93,7 +170,7 @@ func FoldContractExecution(
 	// NEW-10: a negative gas fee is never valid. Fail closed instead of silently
 	// skipping the charge (which would make the tx free) or crediting the sender.
 	if fee.Sign() < 0 {
-		return nil, fmt.Errorf("contract fold: negative gasFee %s is invalid", fee)
+		return nil, &FoldError{Class: ErrFoldInvalidInput, msg: fmt.Sprintf("contract fold: negative gasFee %s is invalid", fee)}
 	}
 	if fee.Sign() > 0 {
 		ensure(sender).Sub(ensure(sender), fee)
@@ -106,11 +183,31 @@ func FoldContractExecution(
 	}
 
 	// 3. Solvency: no account may end negative (sender could not afford value+gas,
-	//    or an underflow slipped through). Fail closed.
+	//    or an underflow slipped through). Fail closed. The lowest negative
+	//    address is reported, so every node names the same account (the text
+	//    reaches the receipt's revert reason from contract_value_rules_height).
+	var negative []common.Address
 	for addr, bal := range final {
 		if bal.Sign() < 0 {
-			return nil, fmt.Errorf("contract fold: account %s would end with a negative balance %s (insufficient funds for value+gas)", addr.Hex(), bal)
+			negative = append(negative, addr)
+		}
+	}
+	if len(negative) > 0 {
+		sort.Slice(negative, func(i, j int) bool { return bytes.Compare(negative[i][:], negative[j][:]) < 0 })
+		addr, bal := negative[0], final[negative[0]]
+		return nil, &FoldError{
+			Class:   ErrFoldInsolvent,
+			Account: addr,
+			Balance: new(big.Int).Set(bal),
+			msg:     fmt.Sprintf("contract fold: account %s would end with a negative balance %s (insufficient funds for value+gas)", addr.Hex(), bal),
 		}
 	}
 	return final, nil
+}
+
+func orZero(v *big.Int) *big.Int {
+	if v == nil {
+		return new(big.Int)
+	}
+	return v
 }

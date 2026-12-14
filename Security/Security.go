@@ -12,6 +12,7 @@ import (
 
 	"gossipnode/DB_OPs"
 	"gossipnode/config"
+	"gossipnode/internal/txrules"
 
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/common"
@@ -144,6 +145,10 @@ func CheckZKBlockValidation(zkBlock *config.ZKBlock) (bool, error) {
 		tx := &zkBlock.Transactions[i]
 		if err := CheckTransactionShape(tx); err != nil {
 			return false, fmt.Errorf("transaction %d: %w", i, err)
+		}
+		// Gas rules (consensus.tx_gas_rules_height; no-op below it).
+		if err := txrules.Check(tx, zkBlock.BlockNumber); err != nil {
+			return false, fmt.Errorf("transaction %d (%s): %w", i, tx.Hash.Hex(), err)
 		}
 		accountsSet.Add(*tx.From)
 		if tx.To != nil {

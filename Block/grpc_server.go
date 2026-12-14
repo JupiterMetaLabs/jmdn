@@ -21,6 +21,7 @@ import (
 	"gossipnode/config/settings"
 	"gossipnode/explorer/lifecycle"
 	"gossipnode/internal/proposalguard"
+	"gossipnode/messaging/BlockProcessing"
 	"gossipnode/pkg/gatekeeper"
 
 	"github.com/JupiterMetaLabs/goroutine-orchestrator/manager/interfaces"
@@ -176,6 +177,18 @@ func (s *BlockServer) ProcessBlock(ctx context.Context, req *pb.ProcessBlockRequ
 			s.logger.Error(ctx, "gRPC: refusing to propose — account-nonce stamping failed", err,
 				ion.Uint64("block_number", block.BlockNumber))
 		}
+		var refused *BlockProcessing.RefusedTxsError
+		if errors.As(err, &refused) {
+			var drop, retry []string
+			for _, t := range refused.Txs {
+				if t.Retry {
+					retry = append(retry, t.Hash.Hex())
+				} else {
+					drop = append(drop, t.Hash.Hex())
+				}
+			}
+			return nil, status.Errorf(codes.FailedPrecondition, "tx_refused: %s tx_retry: %s (%v)", strings.Join(drop, ","), strings.Join(retry, ","), err)
+		}
 		if errors.Is(err, errProposalPrediction) {
 			return nil, status.Errorf(codes.Unavailable, "%v", err)
 		}
@@ -210,11 +223,15 @@ func (s *BlockServer) ProcessBlock(ctx context.Context, req *pb.ProcessBlockRequ
 
 	// Log transactions
 	for _, tx := range block.Transactions {
+		value := "0"
+		if tx.Value != nil {
+			value = tx.Value.String()
+		}
 		LogTransaction(
 			tx.Hash.Hex(),
-			tx.From.Hex(),
-			tx.To.Hex(),
-			tx.Value.String(),
+			addrHex(tx.From, "<nil>"),
+			addrHex(tx.To, "<contract creation>"),
+			value,
 			fmt.Sprintf("%d", tx.Type),
 		)
 	}
@@ -399,9 +416,7 @@ func convertProtoToTransaction(pbTx *pb.Transaction) (*config.Transaction, error
 	}
 
 	// Convert big.Int fields
-	if len(pbTx.Value) > 0 {
-		tx.Value = newIntFromBytes(pbTx.Value)
-	}
+	tx.Value = newIntFromBytes(pbTx.Value) // empty = 0, never nil
 	if len(pbTx.ChainId) > 0 {
 		tx.ChainID = newIntFromBytes(pbTx.ChainId)
 	}
@@ -456,73 +471,10 @@ func convertProtoToAccessList(pbAL *pb.AccessList) config.AccessList {
 	return accessList
 }
 
-// Helper function to create *big.Int from bytes
+// newIntFromBytes decodes a protobuf integer field: unsigned big-endian bytes
+// (big.Int.Bytes()), empty meaning 0. The bytes are never read as text — a
+// big-endian value can also be printable ASCII (48 is "0", 100 is "d"), so a
+// text reading would change the value.
 func newIntFromBytes(b []byte) *big.Int {
-	if len(b) == 0 {
-		return newIntFromString("0")
-	}
-
-	// First, check if the bytes represent an ASCII numeric string
-	// This handles cases where big.Int was serialized as a string in JSON/protobuf
-	if isASCIIString(b) {
-		chainIDStr := strings.TrimSpace(string(b))
-		// Debug: log the bytes and string representation
-		if l := logger(); l != nil {
-			l.Debug(context.Background(), "newIntFromBytes: attempting string parse",
-				ion.String("bytes_ascii", chainIDStr))
-		}
-		// Try parsing as decimal string first
-		result := new(big.Int)
-		if _, ok := result.SetString(chainIDStr, 10); ok {
-			if l := logger(); l != nil {
-				l.Debug(context.Background(), "newIntFromBytes: parsed as decimal string",
-					ion.String("value", result.String()))
-			}
-			return result
-		}
-		// If decimal fails, try hex (with or without 0x prefix)
-		chainIDStr = strings.TrimPrefix(chainIDStr, "0x")
-		if _, ok := result.SetString(chainIDStr, 16); ok {
-			if l := logger(); l != nil {
-				l.Debug(context.Background(), "newIntFromBytes: parsed as hex string",
-					ion.String("value", result.String()))
-			}
-			return result
-		}
-		if l := logger(); l != nil {
-			l.Debug(context.Background(), "newIntFromBytes: failed to parse as string, falling back to byte interpretation")
-		}
-		// If both fail, fall through to byte interpretation
-	}
-
-	// Default: interpret as big-endian integer bytes
-	result := new(big.Int)
-	result.SetBytes(b)
-	if l := logger(); l != nil {
-		l.Debug(context.Background(), "newIntFromBytes: interpreted as big-endian bytes",
-			ion.String("value", result.String()))
-	}
-	return result
-}
-
-// isASCIIString checks if bytes represent an ASCII string (all printable ASCII)
-func isASCIIString(b []byte) bool {
-	for _, byteVal := range b {
-		// Check if byte is printable ASCII (space ' ' to tilde '~')
-		if byteVal < 32 || byteVal > 126 {
-			// If it contains non-printable characters, likely not an ASCII string
-			// But allow common whitespace
-			if byteVal != '\n' && byteVal != '\r' && byteVal != '\t' {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// Helper function to safely convert string to big.Int
-func newIntFromString(s string) *big.Int {
-	result := new(big.Int)
-	result.SetString(s, 10)
-	return result
+	return new(big.Int).SetBytes(b)
 }

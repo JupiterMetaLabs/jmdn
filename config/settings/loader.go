@@ -356,6 +356,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.legacy_follow.until_height", d.Consensus.LegacyFollow.UntilHeight)
 	v.SetDefault("consensus.legacy_follow.catch_up_interval", d.Consensus.LegacyFollow.CatchUpInterval)
 	v.SetDefault("consensus.evm_unstamped_account_revert_height", d.Consensus.EVMUnstampedAccountRevertHeight)
+	v.SetDefault("consensus.contract_value_rules_height", d.Consensus.ContractValueRulesHeight)
+	v.SetDefault("consensus.tx_gas_rules_height", d.Consensus.TxGasRulesHeight)
 	v.SetDefault("consensus.committee_strict_boundary", d.Consensus.CommitteeStrictBoundary)
 	v.SetDefault("consensus.max_validators", d.Consensus.MaxValidators)
 	v.SetDefault("consensus.p2p", d.Consensus.P2P)
