@@ -6,8 +6,16 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-// GenerateLogsBloom creates a proper Ethereum-compatible logs bloom filter
-// The bloom filter is 256 bytes (2048 bits) and uses Keccak-256 hashing
+// GenerateLogsBloom returns JMDN's 256-byte (2048-bit) logs bloom over each
+// log's address and topics, three Keccak-256-derived bits per value.
+//
+// It is NOT Ethereum's bloom (go-ethereum types.CreateBloom / types.Bloom.Add)
+// and the two differ for any receipt with logs: addToBloom zero-pads the
+// 20-byte address to 32 bytes before hashing, and takes its bit indices and
+// bit order differently. An empty log list gives 256 zero bytes in both. The
+// value is served as-is in receipt and block logsBloom and feeds the receipts
+// root (GenerateReceiptRoot), so it must not change without a migration note:
+// clients recompute those from the served logsBloom.
 func GenerateLogsBloom(logs []config.Log) []byte {
 	// Initialize 256-byte bloom filter (2048 bits)
 	logsBloom := make([]byte, 256)
@@ -26,8 +34,11 @@ func GenerateLogsBloom(logs []config.Log) []byte {
 	return logsBloom
 }
 
-// addToBloom adds a 32-byte value to the bloom filter using Ethereum's algorithm
-// This follows the same algorithm as Ethereum's logs_bloom function
+// addToBloom sets three bits of bloom for data: data is zero-padded (or
+// truncated) to 32 bytes, hashed with Keccak-256, and three 11-bit indices are
+// read from the first five hash bytes. Ethereum instead hashes the value
+// unpadded and reads its indices from hash byte pairs (0,1), (2,3), (4,5), so
+// the result differs from Ethereum's bloom; see GenerateLogsBloom.
 func addToBloom(bloom []byte, data []byte) {
 	// Ensure we have exactly 32 bytes (256 bits)
 	if len(data) != 32 {
@@ -37,11 +48,10 @@ func addToBloom(bloom []byte, data []byte) {
 		data = padded
 	}
 
-	// Use Keccak-256 hash as per Ethereum specification
 	hash := crypto.Keccak256(data)
 
-	// Extract three 11-bit indices (0-2047) from the hash
-	// This follows Ethereum's exact algorithm for logs bloom filter
+	// Three 11-bit indices (0-2047) from consecutive hash bits (JMDN's layout,
+	// not Ethereum's).
 	index1 := (uint16(hash[0])<<3 | uint16(hash[1])>>5) & 0x7FF                      // 11 bits
 	index2 := (uint16(hash[1])<<6 | uint16(hash[2])>>2) & 0x7FF                      // 11 bits
 	index3 := (uint16(hash[2])<<9 | uint16(hash[3])<<1 | uint16(hash[4])>>7) & 0x7FF // 11 bits
@@ -66,6 +76,7 @@ func setBit(bloom []byte, bitIndex uint16) {
 
 // GenerateBlockLogsBloom creates a block-level logs bloom filter from all receipts
 // This combines all individual transaction receipt bloom filters using OR operation
+// (so it is JMDN's bloom too, not Ethereum's; see GenerateLogsBloom).
 func GenerateBlockLogsBloom(receipts []*config.Receipt) []byte {
 	// Initialize 256-byte bloom filter (2048 bits)
 	blockBloom := make([]byte, 256)

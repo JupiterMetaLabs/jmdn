@@ -241,7 +241,9 @@ func (s *ServiceImpl) BlockByNumber(ctx context.Context, num *big.Int, fullTx bo
 	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	ZKBlock, err := DB_OPs.ReadZKBlockByNumber(opCtx, nil, num.Uint64())
+	// The RPC read never loads the ZK proof: no field of the response uses it;
+	// see DB_OPs.GetZKBlockByNumberForRPC.
+	ZKBlock, err := DB_OPs.GetZKBlockByNumberForRPC(opCtx, num.Uint64())
 	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByNumber failed: %v", err), "BlockByNumber", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log BlockByNumber error", logErr)
@@ -254,9 +256,10 @@ func (s *ServiceImpl) BlockByNumber(ctx context.Context, num *big.Int, fullTx bo
 		logger().Error(opCtx, "Failed to log BlockByNumber success", logErr)
 	}
 
-	// Convert the ZKBlock from GetZKBlockByNumber to Block
-	block := Utils.ConvertZKBlockToBlock(ZKBlock)
-	if block == nil {
+	// Convert the ZKBlock from GetZKBlockByNumberForRPC to Block. A
+	// persisted-receipt read error fails the call (see DB_OPs.ReceiptsOfStoredBlock).
+	block, err := Utils.ConvertZKBlockToBlock(ZKBlock)
+	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByNumber failed: %v", err), "BlockByNumber", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log BlockByNumber error", logErr)
 		}
@@ -279,7 +282,8 @@ func (s *ServiceImpl) BlockByHash(ctx context.Context, hash string, fullTx bool)
 	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	ZKBlock, err := DB_OPs.GetZKBlockByHash(nil, hash)
+	// No ZK proof read; see DB_OPs.GetZKBlockByHashForRPC.
+	ZKBlock, err := DB_OPs.GetZKBlockByHashForRPC(opCtx, hash)
 	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByHash failed: %v", err), "BlockByHash", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log BlockByHash error", logErr)
@@ -287,9 +291,12 @@ func (s *ServiceImpl) BlockByHash(ctx context.Context, hash string, fullTx bool)
 		return nil, err
 	}
 
-	block := Utils.ConvertZKBlockToBlock(ZKBlock)
-	if block == nil {
-		return nil, fmt.Errorf("BlockByHash: failed to convert block %s", hash)
+	block, err := Utils.ConvertZKBlockToBlock(ZKBlock)
+	if err != nil {
+		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByHash failed: %v", err), "BlockByHash", -1); logErr != nil {
+			logger().Error(opCtx, "Failed to log BlockByHash error", logErr)
+		}
+		return nil, fmt.Errorf("BlockByHash %s: %w", hash, err)
 	}
 
 	if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByHash returned to the client: %d", ZKBlock.BlockNumber), "BlockByHash", 1); logErr != nil {
@@ -326,7 +333,15 @@ func (s *ServiceImpl) BlockHashes(ctx context.Context, from, to uint64) ([]Types
 // is warm we do a single point-lookup.
 //
 // Cold path (first call after restart before any commit arrives): scans
-// backwards up to 10 000 blocks — exits immediately on the first hit.
+// backwards up to 10 000 blocks — exits immediately on the first hit. Each
+// block costs one l1_finality read (DB_OPs.GetL1CommitForBlockContext); only
+// the hit is read as a block. The whole call, scan included, is bounded by
+// opCtx (30 s, or the caller's ctx if sooner): once it is done the scan stops
+// and returns its error.
+//
+// Both paths read blocks without their ZK proof (DB_OPs.GetZKBlockByNumberForRPC).
+// A hit whose receipts cannot be read is an error, not a reason to keep
+// scanning: an older block is not the latest L1 commit.
 func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, error) {
 	const maxScan = 10_000
 
@@ -335,9 +350,9 @@ func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, er
 
 	// Fast path — cache is warm.
 	if cached := block.GetLatestL1CommitBlockNum(); cached > 0 {
-		zkBlock, err := DB_OPs.ReadZKBlockByNumber(opCtx, nil, cached)
+		zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(opCtx, cached)
 		if err == nil && zkBlock != nil && zkBlock.L1TxHash != "" {
-			return Utils.ConvertZKBlockToBlock(zkBlock), nil
+			return Utils.ConvertZKBlockToBlock(zkBlock)
 		}
 		// Cache pointed at a block without L1 data (shouldn't happen, but fall through).
 	}
@@ -355,13 +370,37 @@ func (s *ServiceImpl) LatestL1CommitBlock(ctx context.Context) (*Types.Block, er
 	}
 
 	for n := start; n >= end; n-- {
-		zkBlock, err := DB_OPs.ReadZKBlockByNumber(opCtx, nil, uint64(n))
-		if err != nil || zkBlock == nil {
+		if err := opCtx.Err(); err != nil {
+			return nil, fmt.Errorf("LatestL1CommitBlock: scan stopped at block %d (scanned from %d): %w", n, start, err)
+		}
+		// Only L1 finality decides the loop. A missing row is ("", 0, nil);
+		// any error is a real read failure: stop rather than answer with an
+		// older block (it would not be the latest L1 commit) or keep querying
+		// a failing database for up to maxScan heights.
+		l1TxHash, l1BlockNumber, err := DB_OPs.GetL1CommitForBlockContext(opCtx, uint64(n))
+		if err != nil {
+			return nil, fmt.Errorf("LatestL1CommitBlock: L1 finality of block %d: %w", n, err)
+		}
+		if l1TxHash == "" {
 			continue
 		}
-		if zkBlock.L1TxHash != "" {
-			return Utils.ConvertZKBlockToBlock(zkBlock), nil
+		zkBlock, err := DB_OPs.GetZKBlockByNumberForRPC(opCtx, uint64(n))
+		if err != nil {
+			if DB_OPs.IsNotFound(err) {
+				continue
+			}
+			return nil, fmt.Errorf("LatestL1CommitBlock: block %d: %w", n, err)
 		}
+		if zkBlock == nil {
+			continue
+		}
+		// The block read re-reads L1 finality and drops a failed read
+		// silently; the scan's own read decided this is the hit, so its
+		// values are authoritative (an empty L1TxHash here would make the
+		// scan answer with an older committed block).
+		zkBlock.L1TxHash = l1TxHash
+		zkBlock.L1BlockNumber = l1BlockNumber
+		return Utils.ConvertZKBlockToBlock(zkBlock)
 	}
 
 	return nil, nil // no committed block found in window

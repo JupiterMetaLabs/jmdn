@@ -80,15 +80,7 @@ func GetZKBlockByHash(_ *config.PooledConnection, blockHash string) (*config.ZKB
 	if proof, err := h.GetZKProof(ctx, rec.BlockNumber); err == nil {
 		zkProofRecordToZKBlock(proof, blk)
 	}
-	if txRecs, err := h.GetTransactionsByBlock(ctx, rec.BlockNumber); err == nil {
-		blk.Transactions = make([]config.Transaction, 0, len(txRecs))
-		for _, r := range txRecs {
-			if t := txRecordToTransaction(r); t != nil {
-				t.Timestamp = uint64(blk.Timestamp) // block time; the tx row has none
-				blk.Transactions = append(blk.Transactions, *t)
-			}
-		}
-	}
+	hydrateBlockTransactions(ctx, h, blk, rec.BlockNumber)
 	return blk, nil
 }
 
