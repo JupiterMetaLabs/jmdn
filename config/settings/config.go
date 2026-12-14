@@ -652,6 +652,14 @@ type ConsensusSettings struct {
 	//     effect) instead of failing its whole block.
 	// Below it (and at 0, the default) both fail the whole block, as before.
 	//
+	// 0 means off for block apply only. Below the height, AND while it is 0,
+	// the sequencer's proposal step holds back a contract transaction that
+	// depends on an earlier one of the same block (and later transactions of
+	// its sender) for a later block, so that no proposed block can fail
+	// (messaging/BlockProcessing/predict.go; counted in
+	// jmdn_sequencer_txs_refused_total, and a WARN at sequencer start while 0).
+	// Only setting the height ends that hold-back; there is no other switch.
+	//
 	// A FLEET-AGREED consensus parameter: every node that applies blocks must
 	// carry the same value, set in one coordinated upgrade, to a height the
 	// chain has not reached yet.

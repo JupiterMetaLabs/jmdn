@@ -1,6 +1,6 @@
 # Metrics
 
-jmdn serves Prometheus metrics on its metrics port. This page covers the endpoint and the node-status metrics, which give a node's state without asking the node anything.
+jmdn serves Prometheus metrics on its metrics port. This page covers the endpoint, the node-status metrics, which give a node's state without asking the node anything, and the sequencer's proposal-refusal counter.
 
 ## Endpoint
 
@@ -87,4 +87,19 @@ Alert rules for the halt. A halt is urgent; an unknown state is only urgent if i
 - alert: JmdnBlockApplyHaltStateUnknown
   expr: jmdn_block_apply_halt_known == 0
   for: 10m
+```
+
+## Sequencer proposal refusals
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_sequencer_txs_refused_total` | counter | `kind` | Transactions the sequencer kept out of a proposal: the `refused_txs` of a `422 tx_refused` answer from `/api/process-block`, or the hashes of a gRPC `FailedPrecondition` `tx_refused: … tx_retry: …`. `kind="retry"`: held back for a later block (`"retry": true`); the orchestrator requeues it. `kind="refused"`: dropped for good (a transaction that breaks the gas rules from `consensus.tx_gas_rules_height`, or, below `consensus.contract_value_rules_height`, a contract transaction that destroys a contract with itself as beneficiary). | Once per refused proposal attempt, in `stampProposalAccountNonces` (the one proposal step both ingresses run), with each distinct transaction counted once (as `refused` if it is refused for good, else as `retry`). A transaction held back again in a later attempt is counted again. In memory only: no database access and no log line. Only proposal ingress (`ports.blockgen`, `ports.blockgrpc`) increments it, so it stays `0` on other nodes. |
+
+Both `kind` series exist from start (2 series), so `rate()` reads `0` before the first refusal.
+
+`retry` rises while the same-block hold-back is active: below `consensus.contract_value_rules_height`, and for every block while that height is `0` (the default; the sequencer then logs one WARN at start, `consensus.contract_value_rules_height is 0: the sequencer's same-block hold-back is active for every block`). The hold-back holds back a contract transaction that reads state an earlier transaction of the same block writes or calls code created earlier in the block, and every later transaction of its sender ([block-apply-halt.md](block-apply-halt.md)). There is no switch to turn it off: it keeps a block that would halt block apply on every node out of the proposal. Setting `contract_value_rules_height` fleet-wide ends it from that height.
+
+```
+# Transactions held back / refused per minute on the sequencer
+sum by (kind) (rate(jmdn_sequencer_txs_refused_total[5m])) * 60
 ```

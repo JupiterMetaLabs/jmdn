@@ -2619,6 +2619,13 @@ func main() {
 		}
 	}
 
+	// Proposal ingress (HTTP or gRPC) runs the sequencer's same-block hold-back
+	// below consensus.contract_value_rules_height; warn once if that is every
+	// block (height 0).
+	if cfg.Ports.BlockGen > 0 || cfg.Ports.BlockGRPC > 0 {
+		Block.WarnIfProposalHoldBackActive(context.Background())
+	}
+
 	if cfg.Ports.BlockGen > 0 {
 		if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.BlockgenThread, func(ctx context.Context) error {
 			mainLogger().Info(context.Background(), fmt.Sprintf("Starting block generator on port %d", cfg.Ports.BlockGen))

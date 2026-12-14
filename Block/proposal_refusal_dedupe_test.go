@@ -26,9 +26,12 @@ func (readsSender) ExecuteTx(_ context.Context, tx *config.Transaction, _ execbr
 		StateReads: []execbridge.StateKey{{Addr: *tx.From, Kind: execbridge.StateBalance}}}, nil
 }
 
-// A tx refused by the gas rules is reported once, for good (no retry), even
-// when an earlier tx of its sender is held back; and it is not simulated.
-func TestStampProposal_GasRuleRefusalReportedOnce(t *testing.T) {
+// readsSenderRefusalBlock sets tx_gas_rules_height 5 and
+// contract_value_rules_height 0, installs readsSender, and returns block 5 with
+// three txs of one sender: the first is proposed, the second is held back
+// (retry), the third breaks the gas price floor (refused for good).
+func readsSenderRefusalBlock(t *testing.T) *config.ZKBlock {
+	t.Helper()
 	if !settings.IsLoaded() {
 		if _, err := settings.Load(); err != nil {
 			t.Fatalf("settings: %v", err)
@@ -53,11 +56,17 @@ func TestStampProposal_GasRuleRefusalReportedOnce(t *testing.T) {
 		return config.Transaction{Hash: common.Hash{h}, From: &f, To: &to, Nonce: nonce, GasLimit: 21000, GasPrice: big.NewInt(price), Value: big.NewInt(0)}
 	}
 	cb, zk := common.HexToAddress("0xcb"), common.HexToAddress("0x2c")
-	blk := &config.ZKBlock{BlockNumber: 5, CoinbaseAddr: &cb, ZKVMAddr: &zk, Transactions: []config.Transaction{
+	return &config.ZKBlock{BlockNumber: 5, CoinbaseAddr: &cb, ZKVMAddr: &zk, Transactions: []config.Transaction{
 		mk(1, 0, 1_000_000_000), // proposed; writes the sender's balance
 		mk(2, 1, 1_000_000_000), // reads it: held back, sender held
 		mk(3, 2, 0),             // breaks the price floor: refused for good
 	}}
+}
+
+// A tx refused by the gas rules is reported once, for good (no retry), even
+// when an earlier tx of its sender is held back; and it is not simulated.
+func TestStampProposal_GasRuleRefusalReportedOnce(t *testing.T) {
+	blk := readsSenderRefusalBlock(t)
 
 	err := stampProposalAccountNonces(context.Background(), blk)
 	var r *BlockProcessing.RefusedTxsError
