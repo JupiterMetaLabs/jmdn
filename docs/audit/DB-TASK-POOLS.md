@@ -115,7 +115,7 @@ Not a consensus change; nodes can upgrade one at a time.
   migration's LOCK block conflicts with (any lock on the six ACCESS EXCLUSIVE
   tables, a lock stronger than SHARE on `contract_receipts` / `contracts`),
   oldest transaction first, as
-  `pid=... user="..." app="<application_name>" client=... state="idle in transaction" xact_age=12m3s locks="accounts AccessShareLock" query="<first 120 characters>"`
+  `pid=... user="..." app="<application_name>" client=... state="idle in transaction" xact_age=12m3s locks="accounts AccessShareLock" query_kind="<first keyword of its query, e.g. SELECT or COPY>"`
   (`and N more` if there are more; `none found now` if the holder ended
   meanwhile). jmdn's role sees the state, transaction age, client address and
   query of another role's session only if it is a superuser or a member of

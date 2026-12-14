@@ -165,6 +165,10 @@ const startupLockHoldersTimeout = 5 * time.Second
 // address and backend type come back NULL (left out of the line), its query as
 // "<insufficient privilege>"; pid, user, application_name and the locks
 // still show.
+//
+// Only the first keyword of the session's query is logged (SELECT, COPY,
+// ALTER, ...): enough to tell a pg_dump from a stuck explorer query, while
+// the query text, which can carry literal values, never reaches the journal.
 const startupLockHoldersQuery = `
 SELECT a.pid,
        coalesce(a.usename::text, ''),
@@ -173,7 +177,7 @@ SELECT a.pid,
        coalesce(a.backend_type, ''),
        coalesce(a.state, ''),
        coalesce(extract(epoch FROM clock_timestamp() - a.xact_start)::float8, -1),
-       left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 120),
+       left(upper(split_part(btrim(coalesce(a.query, '')), ' ', 1)), 16),
        string_agg(DISTINCT l.relation::regclass::text || ' ' || l.mode, ', '),
        count(*) OVER ()
   FROM pg_locks l
@@ -198,7 +202,7 @@ var (
 // StartupLockHolders lists, on one line, the sessions that hold a lock the
 // startup migration's LOCK block conflicts with (at most 5, oldest
 // transaction first): pid, user, application_name, client address, state,
-// transaction age, the locks, and the first 120 characters of the query.
+// transaction age, the locks, and the first keyword of its query.
 // It returns "" when there is none (the holder ended in the meantime, or the
 // conflict was with an index build that has no lock left) and a short note
 // when the query fails. It runs one catalog query on db, bounded by 5 s.
@@ -238,7 +242,7 @@ func StartupLockHolders(ctx context.Context, db *sql.DB) string {
 		if xactAge >= 0 {
 			fmt.Fprintf(&b, " xact_age=%s", (time.Duration(xactAge * float64(time.Second))).Round(time.Second))
 		}
-		fmt.Fprintf(&b, " locks=%q query=%q", locks, query)
+		fmt.Fprintf(&b, " locks=%q query_kind=%q", locks, query)
 		out = append(out, b.String())
 	}
 	if err := rows.Err(); err != nil {

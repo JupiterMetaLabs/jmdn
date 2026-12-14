@@ -233,7 +233,10 @@ func TestStartupLockHolders_NamesBlockerAndEscalates_PG(t *testing.T) {
 	}
 	for i, r := range retries {
 		msg := r.Message()
-		for _, want := range []string{`app="` + app + `"`, `locks="accounts AccessShareLock"`, `state="idle in transaction"`, " xact_age=", `query="SELECT count(*) FROM accounts"`, "lock timeout"} {
+		if strings.Contains(msg, "FROM accounts") {
+			t.Fatalf("the retry line logs the query text: %s", msg)
+		}
+		for _, want := range []string{`app="` + app + `"`, `locks="accounts AccessShareLock"`, `state="idle in transaction"`, " xact_age=", `query_kind="SELECT"`, "lock timeout"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("attempt %d: message lacks %s: %s", r.Attempt, want, msg)
 			}
