@@ -92,6 +92,21 @@ var BlockApplyHaltKnownGauge = factory.NewGauge(prometheus.GaugeOpts{
 	Help: "1 when jmdn_block_apply_halted is the node's known halt state; 0 before the halt record is first read, or after a read of it failed while not halted (block apply then refuses every block)",
 })
 
+// StartupDBLockFailuresGauge is the number of ThebeDB startup attempts in a
+// row that failed on a table lock in this process (the startup schema
+// migration timed out or deadlocked on a lock another session holds, or found
+// an index build running): 0 when none, back to 0 once ThebeDB opens. Set by
+// DB_OPs.RetryOnStartupLockConflict, which retries without a cap; from 5 on,
+// jmdn logs each retry at ERROR. The metrics server starts before this step
+// (main.go), so a node stuck there is visible to a scraper.
+var StartupDBLockFailuresGauge = factory.NewGauge(prometheus.GaugeOpts{
+	Name: "jmdn_startup_db_lock_failures",
+	Help: "ThebeDB startup attempts in a row that failed on a table lock in this process (jmdn retries without a cap); 0 when none or once ThebeDB opens. 5 or more means startup is stuck behind another session's lock",
+})
+
+// SetStartupDBLockFailures sets jmdn_startup_db_lock_failures to n.
+func SetStartupDBLockFailures(n int) { StartupDBLockFailuresGauge.Set(float64(n)) }
+
 // BuildInfoGauge is always 1; its labels identify the running binary.
 var BuildInfoGauge = factory.NewGauge(prometheus.GaugeOpts{
 	Name:        "jmdn_build_info",

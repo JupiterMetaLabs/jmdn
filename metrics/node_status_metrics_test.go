@@ -168,6 +168,7 @@ func TestNodeStatusMetrics_ServedOnMetricsEndpoint(t *testing.T) {
 		"jmdn_block_apply_halt_known ",
 		"jmdn_build_info{",
 		"jmdn_node_is_sequencer ",
+		"jmdn_startup_db_lock_failures 0",
 		"process_start_time_seconds ",
 		"go_goroutines ",
 	} {
@@ -178,7 +179,8 @@ func TestNodeStatusMetrics_ServedOnMetricsEndpoint(t *testing.T) {
 	var sample []string
 	for _, l := range strings.Split(text, "\n") {
 		if strings.HasPrefix(l, "jmdn_block_") || strings.HasPrefix(l, "jmdn_build_info") ||
-			strings.HasPrefix(l, "jmdn_node_is_sequencer") || strings.HasPrefix(l, "process_start_time_seconds") {
+			strings.HasPrefix(l, "jmdn_node_is_sequencer") || strings.HasPrefix(l, "jmdn_startup_db_lock_failures") ||
+			strings.HasPrefix(l, "process_start_time_seconds") {
 			sample = append(sample, l)
 		}
 	}

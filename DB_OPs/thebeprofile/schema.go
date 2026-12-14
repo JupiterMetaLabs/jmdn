@@ -44,6 +44,135 @@ const migrationSQL = `
 -- ================================================================
 
 -- ================================================================
+-- 0) Bound every lock wait of this migration. Keep this the first statement.
+-- The whole startup DDL (GetMigration: this constant + 002 + 003) is sent as
+-- one simple-protocol Query, which Postgres runs as one implicit transaction.
+-- Several statements take ACCESS EXCLUSIVE locks (DROP TRIGGER, DROP INDEX,
+-- ...) that are held until that transaction commits. Without a bound, any
+-- session holding a conflicting lock on one of these tables (an open
+-- transaction that read it, a long query, a backup) made startup wait
+-- silently for as long as it held it. Now the waiting statement fails after
+-- 30 s with SQLSTATE 55P03 (lock_not_available), the implicit transaction
+-- rolls back (no statement of this migration takes effect), and jmdn logs a
+-- warning with a hint and runs the startup again after a backoff, in the same
+-- process (DB_OPs.RetryOnStartupLockConflict, main.go).
+-- SET LOCAL ends with that transaction, so the pooled connection does not
+-- keep it. Only lock waits are bounded, not how long an index build takes.
+-- The limit applies to each lock wait separately, not to the whole batch.
+-- Do not add BEGIN/COMMIT to this batch: it would end the implicit
+-- transaction, and with it this setting and the all-or-nothing rollback.
+-- Not covered: the ThebeDB steps around this batch. thebedb.New runs
+-- SQLEngine.InitSchema (CREATE TABLE IF NOT EXISTS __sys_projection_state,
+-- __sys_quarantine, projection_state) before it, and the divergence reads
+-- (SELECTs on __sys_quarantine and __sys_projection_state) after it, each on
+-- the pool with context.Background() and no lock_timeout; ThebeDB v0.2.0
+-- offers no way to set one on them short of a pool-wide setting, which jmdn
+-- does not use. On a database already set up, InitSchema takes no lock on
+-- those tables (only ACCESS SHARE on the schema), so it waits only behind
+-- DROP/ALTER SCHEMA, or on a first boot behind another session creating the
+-- same table; the divergence reads wait only behind an ACCESS EXCLUSIVE lock
+-- on those two tables (VACUUM FULL, TRUNCATE, ALTER TABLE). Only ThebeDB uses
+-- them. Such a wait is silent and unbounded, as this batch's was before the
+-- lock_timeout. TestThebeInitSchemaDoesNotWaitOnTableLocks_PG
+-- (DB_OPs/startup_migration_pg_test.go) checks the InitSchema part.
+-- ================================================================
+SET LOCAL lock_timeout = '30s';
+
+-- ================================================================
+-- 0b) Take every table lock this batch needs before any work. Keep this the
+-- second statement.
+-- A session holding only ACCESS SHARE on a jmdn table (an idle-in-transaction
+-- reader, a long SELECT, pg_dump) does not block CREATE INDEX (SHARE lock),
+-- but does block the ACCESS EXCLUSIVE statements further down (DROP INDEX,
+-- DROP TRIGGER, DROP RULE, ALTER TABLE ... DROP CONSTRAINT / ADD COLUMN). If
+-- the first such wait came after the index builds, every attempt would build
+-- the indexes (write-blocking; on an upgrade boot ~20-60 s and ~600 MB of WAL
+-- at 4.5M accounts), time out and roll it all back. Locking up front makes a
+-- blocked attempt fail here, before it builds or writes anything.
+--
+-- Each table is locked in the strongest mode the batch takes on it anyway
+-- (checked against pg_locks: DB_OPs/thebegateway/accounts_pg_test.go,
+-- TestAccounts_StartupDDLLocksUpFront), and the batch holds every lock until
+-- it commits, so this blocks nothing that the batch would not block later:
+--   ACCESS EXCLUSIVE: accounts, blocks, snapshots, transactions, zk_proofs,
+--                     l1_finality (DROP INDEX / TRIGGER / RULE, ALTER TABLE);
+--   SHARE:            contract_receipts, contracts (CREATE INDEX IF NOT
+--                     EXISTS only; SHARE lets readers through).
+-- The order is the order the batch creates the tables (and so first locks
+-- them); on a database this schema created it is also their OID order, which
+-- is the order pg_dump takes its locks in. A lock wait here that ends in a
+-- deadlock (SQLSTATE 40P01) rolls back like a timeout and is retried the same
+-- way.
+-- A table that does not exist yet (fresh database, or an older one without
+-- the contract tables) is skipped: it has no other users to wait for, and the
+-- CREATE TABLE below holds it exclusively until commit.
+-- A table added to this batch must be added here, in its creation order
+-- (DB_OPs/Tests/thebeprofile/migration_sql_test.go checks it).
+--
+-- Before locking a table, the block checks that no index build (CREATE INDEX,
+-- REINDEX, CONCURRENTLY or not) is running on it, and if one is, fails at
+-- once with SQLSTATE 55P03 instead of waiting. Waiting for the lock while a
+-- CREATE INDEX CONCURRENTLY runs deadlocks with it: the waiting attempt holds
+-- a snapshot, the build later waits for every older snapshot to end, and
+-- Postgres cancels the build (40P01), leaving an INVALID index that this batch
+-- would then rebuild write-blocking. Failing fast ends the attempt within
+-- milliseconds (the locks it took on earlier tables go with it), so the
+-- build is not left waiting on it; jmdn retries after its backoff
+-- (DB_OPs.RetryOnStartupLockConflict) and starts once the build is done.
+-- A build is found by the session that runs it
+-- (pg_stat_progress_create_index) holding a lock on the table (pg_locks),
+-- not by pg_stat_progress_create_index.relid: Postgres hides relid from a
+-- role that is not a superuser, a member of pg_read_all_stats or the
+-- build's own role (jmdn's role on a local install), while pid and pg_locks
+-- are visible to every role. A build that starts between the check and the
+-- LOCK can still deadlock with it (a window of microseconds per table).
+-- ================================================================
+DO $jmdn_lock$
+DECLARE
+    tbl text;
+    rel regclass;
+    builder integer;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['accounts', 'blocks', 'snapshots', 'transactions', 'zk_proofs', 'l1_finality'] LOOP
+        rel := to_regclass(tbl);
+        IF rel IS NOT NULL THEN
+            SELECT p.pid INTO builder
+              FROM pg_stat_progress_create_index p
+              JOIN pg_locks l ON l.pid = p.pid
+             WHERE l.locktype = 'relation' AND l.granted AND l.relation = rel
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             LIMIT 1;
+            IF builder IS NOT NULL THEN
+                RAISE EXCEPTION 'jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table % (pid %); not waiting for its lock', rel, builder
+                    USING ERRCODE = 'lock_not_available',
+                          DETAIL = 'Waiting for the lock while a CREATE INDEX CONCURRENTLY runs would deadlock with it and Postgres would cancel the build. Nothing was changed.',
+                          HINT = 'Let the build finish (SELECT * FROM pg_stat_progress_create_index); jmdn retries on its own.';
+            END IF;
+            EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', rel);
+        END IF;
+    END LOOP;
+    FOREACH tbl IN ARRAY ARRAY['contract_receipts', 'contracts'] LOOP
+        rel := to_regclass(tbl);
+        IF rel IS NOT NULL THEN
+            SELECT p.pid INTO builder
+              FROM pg_stat_progress_create_index p
+              JOIN pg_locks l ON l.pid = p.pid
+             WHERE l.locktype = 'relation' AND l.granted AND l.relation = rel
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             LIMIT 1;
+            IF builder IS NOT NULL THEN
+                RAISE EXCEPTION 'jmdn migration: a CREATE INDEX (or REINDEX) is in progress on table % (pid %); not waiting for its lock', rel, builder
+                    USING ERRCODE = 'lock_not_available',
+                          DETAIL = 'Waiting for the lock while a CREATE INDEX CONCURRENTLY runs would deadlock with it and Postgres would cancel the build. Nothing was changed.',
+                          HINT = 'Let the build finish (SELECT * FROM pg_stat_progress_create_index); jmdn retries on its own.';
+            END IF;
+            EXECUTE format('LOCK TABLE %s IN SHARE MODE', rel);
+        END IF;
+    END LOOP;
+END
+$jmdn_lock$;
+
+-- ================================================================
 -- 1) accounts (SQL — Create Update Read)
 -- Mutable: balance and nonce change on every tx.
 -- DID address uniqueness enforced — one account per DID.
@@ -85,9 +214,67 @@ CREATE INDEX IF NOT EXISTS idx_accounts_did_address
 -- transaction, so the old index is dropped only once the new one is built. The
 -- first start on an existing database builds it (a one-time, write-blocking
 -- CREATE INDEX: roughly 20-60 s at 4.5M accounts).
+-- Its table locks are all taken first (0b above), so a start blocked by
+-- another session fails before this build, not after it.
+--
+-- Large nodes may pre-build this index and idx_accounts_nonce with CREATE
+-- INDEX CONCURRENTLY (docs/audit/DB-TASK-POOLS.md, Rollout). A CONCURRENTLY
+-- build that fails leaves an INVALID index under the name, which IF NOT EXISTS
+-- then skips, and the old index would be dropped below, leaving every
+-- LOWER(address) query without a usable index. So an invalid copy of either
+-- index is dropped first and rebuilt by its CREATE. The lookups are bound to
+-- the accounts table (whatever schema search_path put it in), and the index is
+-- dropped through its regclass, which is schema-qualified when needed.
+DO $jmdn_idx$
+DECLARE
+    invalid_idx regclass;
+BEGIN
+    FOR invalid_idx IN
+        SELECT i.indexrelid::regclass
+          FROM pg_index i
+          JOIN pg_class c ON c.oid = i.indexrelid
+         WHERE i.indrelid = 'accounts'::regclass
+           AND c.relname IN ('idx_accounts_address_lower_leaf', 'idx_accounts_nonce')
+           AND NOT i.indisvalid
+    LOOP
+        RAISE WARNING 'jmdn migration: dropping invalid index % (left by a failed CREATE INDEX CONCURRENTLY); it is rebuilt now', invalid_idx;
+        EXECUTE format('DROP INDEX %s', invalid_idx);
+    END LOOP;
+END
+$jmdn_idx$;
+
 CREATE INDEX IF NOT EXISTS idx_accounts_address_lower_leaf
     ON accounts(LOWER(address), address) INCLUDE (balance_wei, tx_nonce, tx_count_sent);
-DROP INDEX IF EXISTS idx_accounts_address_lower;
+
+-- Drop the old index only when the new one exists on accounts and is valid.
+-- After the CREATE above it always is, unless some other relation already has
+-- the name (IF NOT EXISTS then skips): keep the old index in that case.
+DO $jmdn_idx$
+DECLARE
+    old_idx regclass;
+BEGIN
+    IF EXISTS (
+        SELECT 1
+          FROM pg_index i
+          JOIN pg_class c ON c.oid = i.indexrelid
+         WHERE i.indrelid = 'accounts'::regclass
+           AND c.relname = 'idx_accounts_address_lower_leaf'
+           AND i.indisvalid
+    ) THEN
+        FOR old_idx IN
+            SELECT i.indexrelid::regclass
+              FROM pg_index i
+              JOIN pg_class c ON c.oid = i.indexrelid
+             WHERE i.indrelid = 'accounts'::regclass
+               AND c.relname = 'idx_accounts_address_lower'
+        LOOP
+            EXECUTE format('DROP INDEX %s', old_idx);
+        END LOOP;
+    ELSE
+        RAISE WARNING 'jmdn migration: idx_accounts_address_lower_leaf is missing or invalid on accounts; keeping idx_accounts_address_lower';
+    END IF;
+END
+$jmdn_idx$;
 
 -- Index-only scans skip the heap only for pages the visibility map marks
 -- all-visible; a page written since the last vacuum is fetched. Account rows
