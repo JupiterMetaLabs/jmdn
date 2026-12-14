@@ -228,22 +228,21 @@ func StartupLockHolders(ctx context.Context, db *sql.DB) string {
 		if err := rows.Scan(&pid, &user, &app, &client, &backend, &state, &xactAge, &query, &locks, &total); err != nil {
 			return "(could not list them: " + err.Error() + ")"
 		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "pid=%d user=%q app=%q", pid, user, app)
+		parts := []string{fmt.Sprintf("pid=%d user=%q app=%q", pid, user, app)}
 		if client != "" {
-			fmt.Fprintf(&b, " client=%s", client)
+			parts = append(parts, "client="+client)
 		}
 		if backend != "" && backend != "client backend" {
-			fmt.Fprintf(&b, " type=%q", backend)
+			parts = append(parts, fmt.Sprintf("type=%q", backend))
 		}
 		if state != "" {
-			fmt.Fprintf(&b, " state=%q", state)
+			parts = append(parts, fmt.Sprintf("state=%q", state))
 		}
 		if xactAge >= 0 {
-			fmt.Fprintf(&b, " xact_age=%s", (time.Duration(xactAge * float64(time.Second))).Round(time.Second))
+			parts = append(parts, "xact_age="+(time.Duration(xactAge*float64(time.Second))).Round(time.Second).String())
 		}
-		fmt.Fprintf(&b, " locks=%q query_kind=%q", locks, query)
-		out = append(out, b.String())
+		parts = append(parts, fmt.Sprintf("locks=%q query_kind=%q", locks, query))
+		out = append(out, strings.Join(parts, " "))
 	}
 	if err := rows.Err(); err != nil {
 		return "(could not list them: " + err.Error() + ")"
