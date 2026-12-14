@@ -64,6 +64,11 @@ func TestRollback_NewRecipientIsRemoved(t *testing.T) {
 // fails. The contract call committed storage, which nothing can undo, so the
 // rollback is refused and block apply halts: Z is paid once, not once per
 // retry, and no block is applied on top of the partial state.
+//
+// The current sequencer holds the funding and payout txs back (the funding
+// reads acctA's balance, which pay writes; the payout is from the same
+// sender), so the block is the one a sequencer without the hold-back
+// proposes, with Z stamped.
 func TestRollback_ContractPrefixRefusesAndHalts(t *testing.T) {
 	setRevertHeight(t, 0)
 	cleanup := buildHandle(t, t.TempDir())
@@ -76,11 +81,11 @@ func TestRollback_ContractPrefixRefusesAndHalts(t *testing.T) {
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	poison := sequencerBlock(t, 2, b1.BlockHash, []config.Transaction{
+	poison := legacySequencerBlock(t, 2, b1.BlockHash, []config.Transaction{
 		callTx(acctA, fwd, 1, calldata("pay(address)", z.Bytes()), big.NewInt(10)),
 		callTx(acctA, fwd, 2, nil, big.NewInt(100)),
 		callTx(acctA, fwd, 3, calldata("payout(address,uint256)", fresh.Bytes(), big.NewInt(40).Bytes()), big.NewInt(0)),
-	}, true)
+	}, 1, 2)
 
 	for attempt := 1; attempt <= 3; attempt++ {
 		err := BlockProcessing.ProcessBlockTransactions(context.Background(), poison, nil)
@@ -104,6 +109,8 @@ func TestRollback_ContractPrefixRefusesAndHalts(t *testing.T) {
 // With the revert height active the same block applies: the payout that would
 // create an account with no carried identity is applied as a status-0 revert,
 // and nothing halts.
+// (Built as in TestRollback_ContractPrefixRefusesAndHalts: the revert height
+// is apply-side, the hold-back follows contract_value_rules_height.)
 func TestRollback_ContractPrefixAppliesWithRevertHeight(t *testing.T) {
 	setRevertHeight(t, 1)
 	cleanup := buildHandle(t, t.TempDir())
@@ -116,11 +123,11 @@ func TestRollback_ContractPrefixAppliesWithRevertHeight(t *testing.T) {
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	b2 := sequencerBlock(t, 2, b1.BlockHash, []config.Transaction{
+	b2 := legacySequencerBlock(t, 2, b1.BlockHash, []config.Transaction{
 		callTx(acctA, fwd, 1, calldata("pay(address)", z.Bytes()), big.NewInt(10)),
 		callTx(acctA, fwd, 2, nil, big.NewInt(100)),
 		callTx(acctA, fwd, 3, calldata("payout(address,uint256)", fresh.Bytes(), big.NewInt(40).Bytes()), big.NewInt(0)),
-	}, true)
+	}, 1, 2)
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b2, nil); err != nil {
 		t.Fatalf("with the revert height active the block must apply, got %v", err)
 	}

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -77,6 +78,24 @@ func deployValueTx(sender common.Address, nonce uint64, code []byte, value *big.
 // predict=false it reproduces the PRE-FIX sequencer (tx-level stamping only).
 func sequencerBlock(t *testing.T, num uint64, prev common.Hash, txs []config.Transaction, predict bool) *config.ZKBlock {
 	t.Helper()
+	blk := unstampedBlock(num, prev, txs)
+	var predicted []common.Address
+	if predict {
+		var err error
+		predicted, err = BlockProcessing.PredictContractCreatedAccounts(context.Background(), blk)
+		if err != nil {
+			t.Fatalf("PredictContractCreatedAccounts(block %d): %v", num, err)
+		}
+	}
+	if err := DB_OPs.EnrichBlockAccountNoncesWithPredicted(blk, predicted); err != nil {
+		t.Fatalf("enrich(block %d): %v", num, err)
+	}
+	return blk
+}
+
+// unstampedBlock is a block as the sequencer assembles it, before prediction
+// and enrichment.
+func unstampedBlock(num uint64, prev common.Hash, txs []config.Transaction) *config.ZKBlock {
 	cb, zk := acctA, acctB
 	blk := &config.ZKBlock{
 		Transactions: txs,
@@ -88,12 +107,65 @@ func sequencerBlock(t *testing.T, num uint64, prev common.Hash, txs []config.Tra
 		GasLimit:     30_000_000,
 	}
 	blk.BlockHash = Security.RecomputeBlockHashFromContents(txs)
+	return blk
+}
+
+// legacySequencerBlock builds the block a sequencer WITHOUT the same-block
+// hold-back would propose for txs: every tx is predicted alone, at its index,
+// on the pre-block state (the prediction before the hold-back existed), the
+// predicted addresses are merged, and the whole block is stamped. Below
+// consensus.contract_value_rules_height the real sequencer does not propose
+// such a block; validators must still handle one from an older or modified
+// sequencer, which is what the callers test.
+//
+// held lists the indexes of the txs the real prediction holds back. That is
+// checked first (each refused with Retry, nothing else refused), so every
+// caller pins the hold-back it bypasses.
+func legacySequencerBlock(t *testing.T, num uint64, prev common.Hash, txs []config.Transaction, held ...int) *config.ZKBlock {
+	t.Helper()
+	blk := unstampedBlock(num, prev, txs)
+	ctx := context.Background()
+
+	_, err := BlockProcessing.PredictContractCreatedAccounts(ctx, blk)
+	var refused *BlockProcessing.RefusedTxsError
+	if !errors.As(err, &refused) {
+		t.Fatalf("block %d: the sequencer must hold back txs %v, got %v", num, held, err)
+	}
+	want := make(map[common.Hash]struct{}, len(held))
+	for _, i := range held {
+		want[txs[i].Hash] = struct{}{}
+	}
+	got := make(map[common.Hash]struct{}, len(refused.Txs))
+	for _, r := range refused.Txs {
+		if _, ok := want[r.Hash]; !ok || !r.Retry {
+			t.Fatalf("block %d: refused %s (retry=%v: %s), want only txs %v, held back with Retry", num, r.Hash.Hex(), r.Retry, r.Reason, held)
+		}
+		got[r.Hash] = struct{}{}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("block %d: held back %d tx(s), want txs %v: %v", num, len(got), held, err)
+	}
+
+	seen := make(map[common.Address]struct{})
 	var predicted []common.Address
-	if predict {
-		var err error
-		predicted, err = BlockProcessing.PredictContractCreatedAccounts(context.Background(), blk)
+	for i := range txs {
+		// Skipping every other tx simulates tx i alone at index i: skipped
+		// txs record no writes, so nothing is held back.
+		skip := make(map[common.Hash]struct{}, len(txs))
+		for j := range txs {
+			if j != i {
+				skip[txs[j].Hash] = struct{}{}
+			}
+		}
+		addrs, err := BlockProcessing.PredictContractCreatedAccountsExcluding(ctx, blk, skip)
 		if err != nil {
-			t.Fatalf("PredictContractCreatedAccounts(block %d): %v", num, err)
+			t.Fatalf("predict tx %d of block %d alone: %v", i, num, err)
+		}
+		for _, a := range addrs {
+			if _, ok := seen[a]; !ok {
+				seen[a] = struct{}{}
+				predicted = append(predicted, a)
+			}
 		}
 	}
 	if err := DB_OPs.EnrichBlockAccountNoncesWithPredicted(blk, predicted); err != nil {
@@ -131,6 +203,18 @@ func view(t *testing.T, a common.Address) acctView {
 // A, so prediction sees the committed pre-block state exactly as live.
 func runSequencerThenValidator(t *testing.T, blocks [][]config.Transaction, predict bool, watch []common.Address) (a, b map[common.Address]acctView, stamped []*config.ZKBlock) {
 	t.Helper()
+	return runSequencerThenValidatorWith(t, blocks, func(t *testing.T, num uint64, prev common.Hash, txs []config.Transaction) *config.ZKBlock {
+		return sequencerBlock(t, num, prev, txs, predict)
+	}, watch)
+}
+
+// blockBuilder builds and stamps block num on the sequencer's store.
+type blockBuilder func(t *testing.T, num uint64, prev common.Hash, txs []config.Transaction) *config.ZKBlock
+
+// runSequencerThenValidatorWith is runSequencerThenValidator with the
+// sequencer's blocks built by build.
+func runSequencerThenValidatorWith(t *testing.T, blocks [][]config.Transaction, build blockBuilder, watch []common.Address) (a, b map[common.Address]acctView, stamped []*config.ZKBlock) {
+	t.Helper()
 	a = map[common.Address]acctView{}
 	b = map[common.Address]acctView{}
 
@@ -138,7 +222,7 @@ func runSequencerThenValidator(t *testing.T, blocks [][]config.Transaction, pred
 	seedGenesis(t)
 	prev := common.Hash{}
 	for i, txs := range blocks {
-		blk := sequencerBlock(t, uint64(i+1), prev, txs, predict)
+		blk := build(t, uint64(i+1), prev, txs)
 		if err := BlockProcessing.ProcessBlockTransactions(context.Background(), blk, nil); err != nil {
 			cleanupA()
 			t.Fatalf("SEQUENCER apply block %d: %v", blk.BlockNumber, err)
@@ -366,10 +450,12 @@ func TestInternalCreate_SuperJRegisterShape(t *testing.T) {
 }
 
 // intraBlockDependency: block 2 = [fund Forward (contract tx), Forward.payout(fresh)
-// from that NEW balance, plain transfer acctA→acctB]. Prediction simulates
-// payout against the pre-block state (Forward balance 0) → it reverts there, so
-// `fresh` is NOT stamped; at apply the payout succeeds in the EVM and creates an
-// unstamped account.
+// from that NEW balance, plain transfer acctA→acctB]. A sequencer without the
+// same-block hold-back (intraBlockSequencer) simulates payout against the
+// pre-block state (Forward balance 0) → it reverts there, so `fresh` is NOT
+// stamped; at apply the payout succeeds in the EVM and creates an unstamped
+// account. The current sequencer holds payout back instead (it reads Forward's
+// balance, which the funding tx writes) and the transfer with it (same sender).
 func intraBlockDependency(t *testing.T) (blocks [][]config.Transaction, fwd, fresh common.Address) {
 	fwd = contractAddr(acctA, 0)
 	fresh = freshAddr("intra-block")
@@ -384,6 +470,17 @@ func intraBlockDependency(t *testing.T) (blocks [][]config.Transaction, fwd, fre
 	return blocks, fwd, fresh
 }
 
+// intraBlockSequencer builds intraBlockDependency's blocks: block 1 as the
+// sequencer does, block 2 as a sequencer without the hold-back would, after
+// checking that the real one holds back the payout and the transfer.
+func intraBlockSequencer(t *testing.T, num uint64, prev common.Hash, txs []config.Transaction) *config.ZKBlock {
+	t.Helper()
+	if num == 1 {
+		return sequencerBlock(t, num, prev, txs, true)
+	}
+	return legacySequencerBlock(t, num, prev, txs, 1, 2)
+}
+
 // TestInternalCreate_BackstopRevertsOnlyTheTx (post-activation): the unstampable
 // tx is applied as a REVERT (no value moved, fresh not created, sender nonce
 // bumped, gas charged); the other txs of the block apply; sequencer and
@@ -391,7 +488,7 @@ func intraBlockDependency(t *testing.T) (blocks [][]config.Transaction, fwd, fre
 func TestInternalCreate_BackstopRevertsOnlyTheTx(t *testing.T) {
 	setRevertHeight(t, 1)
 	blocks, fwd, fresh := intraBlockDependency(t)
-	a, b, stamped := runSequencerThenValidator(t, blocks, true, []common.Address{fwd, fresh, acctA})
+	a, b, stamped := runSequencerThenValidatorWith(t, blocks, intraBlockSequencer, []common.Address{fwd, fresh, acctA})
 	for _, an := range stamped[1].AccountNonces {
 		if an.Address == fresh {
 			t.Fatalf("precondition: prediction unexpectedly stamped %s (intra-block dependency not exercised)", fresh.Hex())
@@ -417,11 +514,11 @@ func TestInternalCreate_BackstopOffKeepsLegacy(t *testing.T) {
 	cleanup := buildHandle(t, t.TempDir())
 	defer cleanup()
 	seedGenesis(t)
-	b1 := sequencerBlock(t, 1, common.Hash{}, blocks[0], true)
+	b1 := intraBlockSequencer(t, 1, common.Hash{}, blocks[0])
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	b2 := sequencerBlock(t, 2, b1.BlockHash, blocks[1], true)
+	b2 := intraBlockSequencer(t, 2, b1.BlockHash, blocks[1])
 	err := BlockProcessing.ProcessBlockTransactions(context.Background(), b2, nil)
 	if err == nil || !strings.Contains(err.Error(), fresh.Hex()+" has no block-carried ART identity") {
 		t.Fatalf("pre-activation must keep the legacy whole-block failure, got: %v", err)
@@ -489,12 +586,12 @@ func TestInternalCreate_BackstopDivergentStoreHalts(t *testing.T) {
 	// Sequencer: produce + stamp both blocks (fresh absent → payout reverted).
 	cleanupA := buildHandle(t, t.TempDir())
 	seedGenesis(t)
-	b1 := sequencerBlock(t, 1, common.Hash{}, blocks[0], true)
+	b1 := intraBlockSequencer(t, 1, common.Hash{}, blocks[0])
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil); err != nil {
 		cleanupA()
 		t.Fatalf("sequencer block 1: %v", err)
 	}
-	b2 := sequencerBlock(t, 2, b1.BlockHash, blocks[1], true)
+	b2 := intraBlockSequencer(t, 2, b1.BlockHash, blocks[1])
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b2, nil); err != nil {
 		cleanupA()
 		t.Fatalf("sequencer block 2: %v", err)

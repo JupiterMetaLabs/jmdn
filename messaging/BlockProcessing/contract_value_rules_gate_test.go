@@ -66,7 +66,11 @@ func TestContractValueRules_SelfBeneficiaryBelowHeight(t *testing.T) {
 	seedGenesis(t)
 
 	_, blocks := valueRulesBlocks(t)
-	b1 := sequencerBlock(t, 1, common.Hash{}, blocks[0], true)
+	// The Bomb deployment reads acctA's nonce and balance, which the Forward
+	// deployment writes: the sequencer holds it back for a later block. Build
+	// block 1 the way a sequencer without the hold-back would, to reach the
+	// state block 2 needs.
+	b1 := legacySequencerBlock(t, 1, common.Hash{}, blocks[0], 1)
 	if err := BlockProcessing.ProcessBlockTransactions(context.Background(), b1, nil); err != nil {
 		t.Fatalf("block 1: %v", err)
 	}
