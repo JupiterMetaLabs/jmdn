@@ -5,6 +5,7 @@ jmdn serves Prometheus metrics on its metrics port. This page covers the endpoin
 ## Endpoint
 
 - **Address:** `binds.metrics:ports.metrics`. Defaults: bind `127.0.0.1`, port `0`, which means **disabled**. Enable it with `ports.metrics: 8081` in the config, `-metrics 8081`, or `JMDN_PORTS_METRICS=8081` (Docker: also set `JMDN_BINDS_METRICS` if the scraper is outside the container).
+- **Port in use:** the listener is bound at start. If the address cannot be bound (another process holds the port), jmdn logs one ERROR line, `Metrics server cannot listen; /metrics is not served`, with `addr` and the error, does not print the `Metrics available at` line, and runs on without `/metrics`. `sudo ss -ltnp` shows which process holds the port.
 - **Path:** `GET /metrics`, and nothing else. The server uses its own mux, so the profiler's `/debug/pprof/*` is never on this port.
 - **Auth:** none, plain HTTP. Keep it on `127.0.0.1` (or an internal network) and scrape it from the same host. See [PORTS.md](../PORTS.md), section 9.
 - **Cost:** a scrape reads values held in memory. The node-status metrics below make no database query and no RPC call, and take no lock on the block-apply path. Scraping does not write an access log line.
