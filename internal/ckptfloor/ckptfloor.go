@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // Floor is the persisted record.
@@ -58,13 +59,20 @@ func Load(path string) (f Floor, ok bool, err error) {
 	return f, true, nil
 }
 
+// raiseMu serialises Raise within this process. One process owns the floor file.
+var raiseMu sync.Mutex
+
 // Raise stores (chainID, seq, head) at path if seq is above the current floor
 // (or no floor exists). It never lowers the floor. The write is atomic and
 // fsync'd: temp file in the same directory, fsync, rename, fsync the directory.
+// Calls are serialised so that the compare and the write happen together; two
+// callers raising at the same time cannot leave the lower value in the file.
 func Raise(path string, chainID, seq uint64, head []byte) error {
 	if path == "" {
 		return nil
 	}
+	raiseMu.Lock()
+	defer raiseMu.Unlock()
 	cur, ok, err := Load(path)
 	if err != nil {
 		return err

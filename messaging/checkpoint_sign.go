@@ -357,6 +357,9 @@ func warnSignerNotPinnedOnce() {
 	})
 }
 
+// checkpointSaveMu serialises storeVerifiedCheckpoint.
+var checkpointSaveMu sync.Mutex
+
 // storeVerifiedCheckpoint stores c only if it verifies with the same verifier
 // the boot gate uses, then raises the floor. A checkpoint this node cannot
 // verify (for example its key is not in the authorized committee) must never be
@@ -365,6 +368,10 @@ func storeVerifiedCheckpoint(store kv.Store, c *checkpoint.Checkpoint, verify ch
 	if err := verify(checkpoint.CanonicalCheckpointBytes(c), c.Signature, c.Epoch); err != nil {
 		return fmt.Errorf("not storing checkpoint (seq %d): it does not verify against the authorized committee: %w", c.Seq, err)
 	}
+	// Several commit paths call this; the save runs one at a time so the
+	// latest pointer and the floor always end at the highest checkpoint.
+	checkpointSaveMu.Lock()
+	defer checkpointSaveMu.Unlock()
 	if err := checkpoint.Store(store, c); err != nil {
 		return fmt.Errorf("store checkpoint (seq %d): %w", c.Seq, err)
 	}
