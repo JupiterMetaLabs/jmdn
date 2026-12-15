@@ -297,7 +297,7 @@ This script builds a new binary, performs an atomic swap, updates the systemd un
 
 On Ubuntu and Debian, `unattended-upgrades` installs package updates every day, and `needrestart` then restarts every service that still uses an upgraded library. All nodes upgrade in the same morning window, so jmdn, PostgreSQL and Redis restart on many nodes within minutes of each other; on 2026-12-09 this restarted jmdn on most validators and the sequencer of one network at nearly the same time.
 
-`Scripts/install_services.sh` (full install) and `Scripts/deploy.sh` therefore install, on systemd hosts that have needrestart, `/etc/needrestart/conf.d/50-jmdn-no-autorestart.conf` (0644, root:root). It sets needrestart's `override_rc` to `0` for `jmdn.service`, `jmdt-orchestrator.service`, `postgresql.service` / `postgresql@*.service` and `redis.service` / `redis-server.service`: needrestart never restarts them and lists them as deferred instead. Packages are still upgraded; only the restart is left to you. Nothing is installed where needrestart is not (no `/etc/needrestart`), and the scripts never restart a service to apply it. The managed fleet gets the same file from jmdt-ops.
+`Scripts/install_services.sh` (full install) and `Scripts/deploy.sh` therefore install, on systemd hosts that have needrestart, `/etc/needrestart/conf.d/50-jmdn-no-autorestart.conf` (0644, root:root). It sets needrestart's `override_rc` to `0` for `jmdn.service`, `orchestrator.service` (the sequencer's orchestrator unit; `jmdt-orchestrator.service` matches too), `postgresql.service` / `postgresql@*.service` and `redis.service` / `redis-server.service`: needrestart never restarts them and lists them as deferred instead. Packages are still upgraded; only the restart is left to you. Nothing is installed where needrestart is not (no `/etc/needrestart`), and the scripts never restart a service to apply it. The managed fleet gets the same file from jmdt-ops.
 
 Run it on its own (for example on a node installed before this release):
 
@@ -324,6 +324,8 @@ sudo JMDN_NEEDRESTART_OVERRIDE=0 ./Scripts/deploy.sh
 ```
 
 With the opt-out set, an existing file is left in place (the scripts never delete it). Edits to the file's comments are kept; edits to its four override lines are reverted at the next install or deploy.
+
+The file installed by v3.0.0-beta.8 named only `jmdt-orchestrator.service`, which is not the orchestrator's unit (`orchestrator.service`), so needrestart could still restart the orchestrator on a sequencer. `./Scripts/setup_needrestart.sh --check` reports such a file as `differs: content` (exit 11); the next `deploy.sh`, `install_services.sh` or `sudo ./Scripts/setup_needrestart.sh` replaces it. Nothing is restarted.
 
 ---
 
