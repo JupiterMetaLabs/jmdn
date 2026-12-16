@@ -21,6 +21,7 @@ import (
 	"gossipnode/explorer/lifecycle"
 	"gossipnode/internal/sequencerid"
 	"gossipnode/internal/streamread"
+	"gossipnode/metrics"
 
 	avcvotes "github.com/JupiterMetaLabs/avc/crdt/votes"
 	"github.com/JupiterMetaLabs/goroutine-orchestrator/manager/local"
@@ -1624,7 +1625,9 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 			return
 		case "", PhasePrepare:
 		default:
-			writeLockingRefusal(s, voteResultReq.Phase, fmt.Errorf("unknown phase %q", voteResultReq.Phase))
+			err := refusedFor(metrics.RefusalBadRequest, fmt.Errorf("unknown phase %q", voteResultReq.Phase))
+			countEarlyRefusal(voteResultReq.Phase, err)
+			writeLockingRefusal(s, voteResultReq.Phase, err)
 			return
 		}
 	} else {
@@ -1723,7 +1726,8 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 	// The two rules never mix at one height: from consensus.locking_from_height
 	// on only a PREPARE is signed here, below it never.
 	if locked := targetBlockHash != "" && lockingActiveAt(targetBlockNumber); locked != (voteResultReq.Phase == PhasePrepare) {
-		err := fmt.Errorf("height %d: the locking rule is active=%v, request phase %q", targetBlockNumber, locked, voteResultReq.Phase)
+		err := refusedFor(metrics.RefusalWrongRule, fmt.Errorf("height %d: the locking rule is active=%v, request phase %q", targetBlockNumber, locked, voteResultReq.Phase))
+		countEarlyRefusal(voteResultReq.Phase, err)
 		logger().Warn(voteResultSpanCtx, "Refusing a vote-result request under the wrong rule for its height",
 			ion.Uint64("block_number", targetBlockNumber),
 			ion.String("phase", voteResultReq.Phase),
@@ -1734,6 +1738,7 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 	}
 	if voteResultReq.Phase == PhasePrepare {
 		if err := lockingRequesterOK(remotePeer); err != nil {
+			countEarlyRefusal(PhasePrepare, err)
 			writeLockingRefusal(s, PhasePrepare, err)
 			return
 		}

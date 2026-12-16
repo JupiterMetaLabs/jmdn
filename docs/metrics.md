@@ -1,6 +1,6 @@
 # Metrics
 
-jmdn serves Prometheus metrics on its metrics port. This page covers the endpoint, the node-status metrics, which give a node's state without asking the node anything, and the sequencer's proposal-refusal counter.
+jmdn serves Prometheus metrics on its metrics port. This page covers the endpoint, the node-status metrics, which give a node's state without asking the node anything, the sequencer's proposal-refusal counter, and the consensus round timing.
 
 ## Endpoint
 
@@ -109,4 +109,64 @@ Both `kind` series exist from start (2 series), so `rate()` reads `0` before the
 ```
 # Transactions held back / refused per minute on the sequencer
 sum by (kind) (rate(jmdn_sequencer_txs_refused_total[5m])) * 60
+```
+
+## Consensus round timing
+
+How long each step of a consensus round takes, so the fixed waits (the sequencer's 15 s wait, the members' 30 s CRDT sync window, the 45 s result read) can be measured before they are changed. Measurement only: nothing here changes how consensus behaves.
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_consensus_step_seconds` | histogram | `step` | Sequencer: time from the vote trigger going out to each step of the round. `step="setup"` is from the round start (`Consensus.Start`) to the trigger going out. See [`step` values](#step-values). | Once per step per round, when the step happens. A round that fails early observes only the steps it reached. |
+| `jmdn_consensus_round_seconds` | histogram | `outcome`, `reason` | Sequencer: the whole round, from its start to its end: certified, applied and broadcast (`outcome="certified"`, `reason="none"`), or given up (`outcome="failed"`). See [`reason` values](#reason-values). | Once per round, at its end. |
+| `jmdn_consensus_vote_arrival_seconds` | histogram | none | Sequencer: time from the vote trigger going out until a validator's vote is stored in the sequencer's own vote set (`IngestValidatorVote`, either receive path). The first vote of each validator only. | Once per validator and round, while the round runs. Other nodes never observe it. |
+| `jmdn_consensus_votes_at_wait_end` | histogram | none | Sequencer: distinct validators whose vote was stored when the fixed wait before result collection ended. | Once per round. |
+| `jmdn_consensus_result_seconds` | histogram | `outcome` | Sequencer: time from asking a committee member for its result to the read returning. `ok`: a result was parsed. `refused`: the member answered without a usable result. `error`: the stream could not be opened, written or read. `timeout`: no answer within the 45 s read timeout. | Once per committee member and round. |
+| `jmdn_locking_phase_seconds` | histogram | `phase`, `role` | Locking rule (`consensus.locking_from_height`). `role="sequencer"`: one phase's fan-out to the committee (`commit`, `timeout`, `body`). `role="member"`: handling one `prepare`, `commit` or `timeout` request, accepted or refused. `phase="other"` only for an unknown wire phase. | Once per fan-out, and once per request on a member. |
+| `jmdn_locking_refusals_total` | counter | `phase`, `reason` | Committee member: locking requests refused. `reason` is the ledger's refusal (`conflict`, `timed_out`, `locked`, `unjustified`, `height_committed`, `ledger_unavailable`, `locked_above_period`) or a check before the ledger (`period_cap`, `not_locking_height`, `verifier_unavailable`, `bad_certificate`, `no_local_block`, `proposal_mismatch`, `sign_failed`), a check of the request itself (`no_sequencer_pin`: no known sequencer to accept it from; `not_sequencer`: it did not come from the sequencer; `wrong_rule`: its phase does not match the rule active at its height; `bad_request`: unknown phase), else `other`. | Once per refused request, including requests refused before any phase handling and `body` requests. A refused PREPARE is answered as an unsigned dissent and still counted. |
+| `jmdn_consensus_period_changes_total` | counter | `via` | Sequencer: a height moved to a later period. `via="tc"`: with a timeout certificate (locking rule). `via="hint"`: on refusal hints after a failed round (below the locking height). | Once per period change. |
+| `jmdn_crdt_sync_all_reported_seconds` | histogram | none | Committee member: time from opening the CRDT sync window until every committee member had reported. The window still stays open its full 30 s; the gap between this and 30 s is what closing it early would save. | Once per window in which every member reported. |
+| `jmdn_crdt_sync_windows_total` | counter | `result` | Committee member: CRDT sync windows closed, `complete` (every member had reported) or `members_missing`. | Once per window, when it closes. |
+
+All durations use the buckets of `jmdn_block_apply_duration_seconds` (0.001 s to 120 s). `jmdn_consensus_votes_at_wait_end` uses `0, 1, 2, 3, 4, 5, 7, 10, 13, 20, 31, 50, 100, 200, 500`. Every series exists from start, and no label takes a height, peer or block value.
+
+The apply itself is split into phases by `jmdn_block_apply_duration_seconds`; the round only marks `apply_start` and `apply_end`.
+
+### `step` values
+
+| `step` | Recorded when |
+|---|---|
+| `setup` | the vote trigger started going out (measured from the round start). Every other step, and vote arrival, is measured from this moment, so votes from fast voters that arrive while the trigger is still going to slow ones are counted |
+| `trigger_sent` | the trigger send to every voter returned (the send waits for the slowest voter) |
+| `wait_end` | the sequencer's fixed wait before collecting results ended |
+| `first_result` | the first committee result with outcome `ok` arrived |
+| `last_result` | every committee result read had returned |
+| `commits_collected` | locked heights: the COMMIT round finished |
+| `cert_verified` | the certificate / quorum check finished, whatever its result |
+| `apply_start`, `apply_end` | the local apply of the certified block started, and returned successfully |
+| `broadcast_end` | the block, or the rejection notice, had been broadcast |
+
+### `reason` values
+
+`setup_failed` (round setup failed before the trigger), `trigger_failed`, `collect_failed`, `shutdown`, `no_results` (no committee result), `no_prepare_certificate` (locked height: the PREPARE round formed no certificate), `invalid_signatures`, `committee_source_invalid`, `no_quorum` (valid results below 2f+1), `apply_failed` (certified, but the local apply failed).
+
+### The `round timing` log line
+
+The per-round detail is in one `round timing` log line on the sequencer, written when the round ends, instead of in labels: `height`, `period`, `block_hash`, `outcome`, `reason`, `total_ms`, one `<step>_ms` field per recorded step, `votes`, `votes_at_wait_end`, `vote_p50_ms`, `vote_p95_ms`, `vote_max_ms`, `vote_ms` (`peer:ms` per validator, in arrival order), `results_<outcome>` counts and `result_ms` (`peer:outcome:ms` per committee member). Join a round's steps on `height` and `period`. Rounds are found by block hash: below `consensus.header_binding_from_height` a retry at a new period keeps the block hash, and is timed as a new round with its own vote counts.
+
+At start, the `Starting JMDN node` log line carries the build (`version`: tag, branch, commit), `avc_version`, the effective consensus flags (`consensus_flags`, the same line printed to stdout), the activation heights (including `period_cap_raise_from_height`), whether a sequencer pin is set (`sequencer_pinned`), and `max_validators`.
+
+### Series count
+
+894 series per node: the four labelled histograms have 10, 11, 4 and 10 label sets, 21 series each (18 buckets, `+Inf`, `_sum`, `_count`): 735; the three unlabelled histograms 21 + 21 + 18 = 60; the counters 95 + 2 + 2 = 99.
+
+```
+# Median time from trigger to each step, last hour
+histogram_quantile(0.5, sum by (step, le) (rate(jmdn_consensus_step_seconds_bucket[1h])))
+
+# Failed rounds per hour, by reason
+sum by (reason) (increase(jmdn_consensus_round_seconds_count{outcome="failed"}[1h]))
+
+# p95 vote arrival after the trigger
+histogram_quantile(0.95, sum by (le) (rate(jmdn_consensus_vote_arrival_seconds_bucket[1h])))
 ```

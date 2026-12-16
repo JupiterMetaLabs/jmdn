@@ -20,7 +20,9 @@ import (
 	"gossipnode/config/PubSubMessages/Cache"
 	"gossipnode/config/settings"
 	"gossipnode/internal/proposalguard"
+	"gossipnode/internal/roundtiming"
 	"gossipnode/messaging"
+	"gossipnode/metrics"
 	"gossipnode/seednode"
 	seedcommittee "gossipnode/seednode/committee"
 
@@ -58,6 +60,12 @@ type Consensus struct {
 	rejectMu          sync.Mutex
 	lastRejectSummary string
 	lastRejectDetail  string
+	// failReason is the round's failure as one fixed metrics.Reason* value,
+	// for jmdn_consensus_round_seconds (round_timing.go). Guarded by rejectMu.
+	failReason string
+
+	// timing times this round's steps (round_timing.go); nil-safe.
+	timing *roundtiming.Round
 }
 
 // setRejectSummary records a short one-line reason (and optional compact detail)
@@ -443,6 +451,7 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 	defer consensus.mu.Unlock()
 
 	if consensus.ZKBlockData == nil || consensus.ZKBlockData.GetZKBlock() == nil {
+		consensus.finishRound(ctx, metrics.OutcomeFailed, metrics.ReasonCollectFailed)
 		Alerts.NewAlertBuilder(alert_ctx).
 			AlertName(helper.Alert_Consensus_ProcessBlockFailed_ZKBlockDataNotSet).
 			Status(Alerts.AlertStatusError).
@@ -476,7 +485,9 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 		// diverging its state from the fleet. Withholding the block from peers on
 		// local failure keeps producer and fleet consistent — the round is simply
 		// retried at the same height.
+		consensus.markRoundStep(metrics.StepApplyStart)
 		if err := messaging.ProcessBlockLocally(block, blsResults); err != nil {
+			consensus.finishRound(ctx, metrics.OutcomeFailed, metrics.ReasonApplyFailed)
 			Alerts.NewAlertBuilder(alert_ctx).
 				AlertName(helper.Alert_Consensus_ProcessBlockFailed_FailedToProcessBlockLocally).
 				Status(Alerts.AlertStatusError).
@@ -523,6 +534,8 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 		// sync and failover commit paths are cleaned up too, not only this one.
 		// (#6)
 
+		consensus.markRoundStep(metrics.StepApplyEnd)
+
 		// Local apply succeeded → propagate to peers. A broadcast failure here is
 		// NOT fatal: the block is already committed and finalized on the producer,
 		// and peers reconcile via gossip / sync catch-up. This is the safe
@@ -535,6 +548,9 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 				ion.Int64("block_number", int64(block.BlockNumber)),
 				ion.String("function", "Consensus.BroadcastAndProcessBlock"))
 		}
+
+		consensus.markRoundStep(metrics.StepBroadcastEnd)
+		consensus.finishRound(ctx, metrics.OutcomeCertified, metrics.ReasonNone)
 
 		logger().Info(ctx, "Applied block locally and broadcast to peers",
 			ion.Int("bls_results", len(blsResults)),
@@ -563,6 +579,9 @@ func (consensus *Consensus) BroadcastAndProcessBlock(ctx context.Context, blsRes
 				ion.Int64("block_number", int64(block.BlockNumber)),
 				ion.String("function", "Consensus.BroadcastAndProcessBlock"))
 		}
+		consensus.markRoundStep(metrics.StepBroadcastEnd)
+		consensus.finishRound(ctx, metrics.OutcomeFailed, consensus.failReasonOr(metrics.ReasonNoQuorum))
+
 		logger().Info(ctx, "Broadcasted rejected block",
 			ion.Int("bls_results", len(blsResults)),
 			ion.String("block_hash", block.BlockHash.Hex()),

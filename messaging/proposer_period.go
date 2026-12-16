@@ -7,6 +7,7 @@ import (
 	"gossipnode/config"
 	"gossipnode/internal/locking"
 	"gossipnode/internal/roundlock"
+	"gossipnode/metrics"
 )
 
 // ProposerPeriods is the PROPOSER's per-height retry counter (R3): the Period
@@ -92,6 +93,9 @@ func (p *ProposerPeriods) AdvanceAfterFailure(height uint64, committeeSize int) 
 	} else {
 		next = floor + 1
 	}
+	if next > p.period[height] {
+		metrics.ConsensusPeriodChangesTotal.WithLabelValues(metrics.PeriodViaHint).Inc()
+	}
 	p.period[height] = next
 	delete(p.hints, height)
 	return next, capped
@@ -108,6 +112,7 @@ func (p *ProposerPeriods) AdvanceWithTimeoutCertificate(height, next uint64) boo
 	if next <= p.period[height] || next > config.MaxPeriodAt(height) {
 		return false
 	}
+	metrics.ConsensusPeriodChangesTotal.WithLabelValues(metrics.PeriodViaTC).Inc()
 	p.period[height] = next
 	delete(p.hints, height)
 	return true

@@ -34,6 +34,7 @@ import (
 	"gossipnode/config/settings"
 	"gossipnode/internal/locking"
 	"gossipnode/internal/sequencerid"
+	"gossipnode/metrics"
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -82,10 +83,10 @@ func SetLockingVerifier(fn func(height uint64) (locking.Verifier, error)) {
 func lockingRequesterOK(remote peer.ID) error {
 	ok, enforced := lockingAuthorizeSender(remote.String(), true)
 	if !enforced {
-		return errors.New("locking requests need a known sequencer (consensus.sequencer_pinned_peer_id or the seed snapshot)")
+		return refusedFor(metrics.RefusalNoSequencerPin, errors.New("locking requests need a known sequencer (consensus.sequencer_pinned_peer_id or the seed snapshot)"))
 	}
 	if !ok {
-		return fmt.Errorf("locking requests are accepted only from the sequencer, not %s", remote)
+		return refusedFor(metrics.RefusalNotSequencer, fmt.Errorf("locking requests are accepted only from the sequencer, not %s", remote))
 	}
 	return nil
 }
@@ -149,91 +150,152 @@ func verifiedTC(v locking.Verifier, height, period uint64, tc *locking.TC) (*loc
 // lockingPrepare decides and signs a PREPARE for the block (blockHash,
 // consensusHash) at (height, period). The caller has already validated the
 // block and established an approval.
-func lockingPrepare(height, period uint64, blockHash, consensusHash string, tc *locking.TC) (BLS_Signer.BLSresponse, error) {
+func lockingPrepare(height, period uint64, blockHash, consensusHash string, tc *locking.TC) (resp BLS_Signer.BLSresponse, err error) {
+	defer observeMemberPhase(metrics.LockingPhasePrepare, time.Now(), &err)
 	if limit := config.MaxPeriodAt(height); period > limit {
-		return BLS_Signer.BLSresponse{}, fmt.Errorf("period %d exceeds the cap %d", period, limit)
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalPeriodCap, fmt.Errorf("period %d exceeds the cap %d", period, limit))
 	}
 	v, err := lockingVerifier(height)
 	if err != nil {
-		return BLS_Signer.BLSresponse{}, err
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalVerifier, err)
 	}
 	high, err := verifiedTC(v, height, period, tc)
 	if err != nil {
-		return BLS_Signer.BLSresponse{}, err
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalBadCertificate, err)
 	}
 	if r := lockingLedger.Prepare(height, period, blockHash, consensusHash, tc, high); r != locking.None {
-		return BLS_Signer.BLSresponse{}, fmt.Errorf("prepare refused: %s", r)
+		return BLS_Signer.BLSresponse{}, refusedFor(ledgerReason(r), fmt.Errorf("prepare refused: %s", r))
 	}
-	return lockingSign(locking.PrepareMessage(v.ChainID, height, period, blockHash, consensusHash))
+	resp, err = lockingSign(locking.PrepareMessage(v.ChainID, height, period, blockHash, consensusHash))
+	if err != nil {
+		return resp, refusedFor(metrics.RefusalSignFailed, err)
+	}
+	return resp, nil
 }
 
 // lockingCommit verifies pqc, locks on it and signs the COMMIT.
-func lockingCommit(pqc *locking.PQC) (BLS_Signer.BLSresponse, error) {
+func lockingCommit(pqc *locking.PQC) (resp BLS_Signer.BLSresponse, err error) {
+	defer observeMemberPhase(metrics.LockingPhaseCommit, time.Now(), &err)
 	if pqc == nil {
-		return BLS_Signer.BLSresponse{}, errors.New("commit request carries no prepare certificate")
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalBadCertificate, errors.New("commit request carries no prepare certificate"))
 	}
 	if !lockingActiveAt(pqc.Height) {
-		return BLS_Signer.BLSresponse{}, fmt.Errorf("height %d is not under the locking rule", pqc.Height)
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalNotLocking, fmt.Errorf("height %d is not under the locking rule", pqc.Height))
 	}
 	if limit := config.MaxPeriodAt(pqc.Height); pqc.Period > limit {
-		return BLS_Signer.BLSresponse{}, fmt.Errorf("period %d exceeds the cap %d", pqc.Period, limit)
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalPeriodCap, fmt.Errorf("period %d exceeds the cap %d", pqc.Period, limit))
 	}
 	v, err := lockingVerifier(pqc.Height)
 	if err != nil {
-		return BLS_Signer.BLSresponse{}, err
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalVerifier, err)
 	}
 	if err := v.VerifyPQC(pqc); err != nil {
-		return BLS_Signer.BLSresponse{}, err
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalBadCertificate, err)
 	}
 	// Commit only on a proposal this node itself received, at the period and
 	// with the consensus fields the certificate names.
 	local := lockingLocalBlock(pqc.BlockHash)
 	if local == nil {
-		return BLS_Signer.BLSresponse{}, fmt.Errorf("no local copy of block %s", pqc.BlockHash)
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalNoLocalBlock, fmt.Errorf("no local copy of block %s", pqc.BlockHash))
 	}
 	if local.BlockNumber != pqc.Height || local.Period != pqc.Period || !strings.EqualFold(local.ConsensusHashHex(), pqc.ConsensusHash) {
-		return BLS_Signer.BLSresponse{}, fmt.Errorf("prepare certificate h=%d p=%d does not match the local proposal h=%d p=%d", pqc.Height, pqc.Period, local.BlockNumber, local.Period)
+		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalProposalMismatch, fmt.Errorf("prepare certificate h=%d p=%d does not match the local proposal h=%d p=%d", pqc.Height, pqc.Period, local.BlockNumber, local.Period))
 	}
 	if r := lockingLedger.Commit(pqc.Height, pqc.Period, pqc); r != locking.None {
-		return BLS_Signer.BLSresponse{}, fmt.Errorf("commit refused: %s", r)
+		return BLS_Signer.BLSresponse{}, refusedFor(ledgerReason(r), fmt.Errorf("commit refused: %s", r))
 	}
-	return lockingSign(locking.CommitMessage(v.ChainID, pqc.Height, pqc.BlockHash, pqc.ConsensusHash))
+	resp, err = lockingSign(locking.CommitMessage(v.ChainID, pqc.Height, pqc.BlockHash, pqc.ConsensusHash))
+	if err != nil {
+		return resp, refusedFor(metrics.RefusalSignFailed, err)
+	}
+	return resp, nil
 }
 
 // lockingTimeout verifies the TC that lets this member time out of
 // (height, period), records the timeout and signs it.
-func lockingTimeout(self string, height, period uint64, tc *locking.TC) (locking.Timeout, error) {
+func lockingTimeout(self string, height, period uint64, tc *locking.TC) (to locking.Timeout, err error) {
+	defer observeMemberPhase(metrics.LockingPhaseTimeout, time.Now(), &err)
 	if !lockingActiveAt(height) {
-		return locking.Timeout{}, fmt.Errorf("height %d is not under the locking rule", height)
+		return locking.Timeout{}, refusedFor(metrics.RefusalNotLocking, fmt.Errorf("height %d is not under the locking rule", height))
 	}
 	if limit := config.MaxPeriodAt(height); period > limit {
-		return locking.Timeout{}, fmt.Errorf("period %d exceeds the cap %d", period, limit)
+		return locking.Timeout{}, refusedFor(metrics.RefusalPeriodCap, fmt.Errorf("period %d exceeds the cap %d", period, limit))
 	}
 	v, err := lockingVerifier(height)
 	if err != nil {
-		return locking.Timeout{}, err
+		return locking.Timeout{}, refusedFor(metrics.RefusalVerifier, err)
 	}
 	// Without a TC the ledger answers only a repeat of a timeout already
 	// recorded (a sequencer rebuilding its certificates after a restart).
 	var high *locking.PQC
 	if tc != nil {
 		if high, err = verifiedTC(v, height, period, tc); err != nil {
-			return locking.Timeout{}, err
+			return locking.Timeout{}, refusedFor(metrics.RefusalBadCertificate, err)
 		}
 	}
 	report, r := lockingLedger.Timeout(height, period, tc, high)
 	if r != locking.None {
-		return locking.Timeout{}, fmt.Errorf("timeout refused: %s", r)
+		return locking.Timeout{}, refusedFor(ledgerReason(r), fmt.Errorf("timeout refused: %s", r))
 	}
 	resp, err := lockingSign(locking.TimeoutMessage(v.ChainID, height, period, report))
 	if err != nil {
-		return locking.Timeout{}, err
+		return locking.Timeout{}, refusedFor(metrics.RefusalSignFailed, err)
 	}
 	sig, err := hex.DecodeString(resp.Signature)
 	if err != nil {
-		return locking.Timeout{}, fmt.Errorf("timeout signature: %w", err)
+		return locking.Timeout{}, refusedFor(metrics.RefusalSignFailed, fmt.Errorf("timeout signature: %w", err))
 	}
 	return locking.Timeout{Signer: self, Height: height, Period: period, HighPQC: report, Sig: sig}, nil
+}
+
+// refusalError tags a member's refusal with its jmdn_locking_refusals_total
+// reason (W1). Its text is the wrapped error's, unchanged, so what the
+// sequencer receives is the same as before.
+type refusalError struct {
+	reason string
+	err    error
+}
+
+func (e *refusalError) Error() string { return e.err.Error() }
+func (e *refusalError) Unwrap() error { return e.err }
+
+func refusedFor(reason string, err error) error { return &refusalError{reason: reason, err: err} }
+
+// refusalReason is err's tagged reason, or "other".
+func refusalReason(err error) string {
+	var re *refusalError
+	if errors.As(err, &re) {
+		return re.reason
+	}
+	return metrics.RefusalOther
+}
+
+// ledgerReason maps a ledger refusal to its reason label (the Refusal's own
+// name), "other" for anything not in the fixed list.
+func ledgerReason(r locking.Refusal) string {
+	name := r.String()
+	for _, known := range metrics.LockingRefusalReasons {
+		if name == known {
+			return name
+		}
+	}
+	return metrics.RefusalOther
+}
+
+// countEarlyRefusal counts a refusal written before a phase function ran
+// (the requester check, the body phase, a malformed request). The phase
+// functions count their own refusals, so their errors never come here.
+func countEarlyRefusal(phase string, err error) {
+	metrics.LockingRefusalsTotal.WithLabelValues(metrics.LockingPhaseLabel(phase), refusalReason(err)).Inc()
+}
+
+// observeMemberPhase times one locking request on this member and counts it
+// as refused when *errp is set.
+func observeMemberPhase(phase string, start time.Time, errp *error) {
+	metrics.LockingPhaseSeconds.WithLabelValues(phase, metrics.LockingRoleMember).Observe(time.Since(start).Seconds())
+	if errp != nil && *errp != nil {
+		metrics.LockingRefusalsTotal.WithLabelValues(phase, refusalReason(*errp)).Inc()
+	}
 }
 
 // writeLockingResult answers a locking request with data under the usual
@@ -267,6 +329,7 @@ func writeLockingRefusal(s network.Stream, phase string, err error) {
 // handleLockingCommit answers a "commit" request.
 func handleLockingCommit(s network.Stream, listenerNode *AVCStruct.BuddyNode, req lockingRequest) {
 	if err := lockingRequesterOK(s.Conn().RemotePeer()); err != nil {
+		countEarlyRefusal(PhaseCommit, err)
 		writeLockingRefusal(s, PhaseCommit, err)
 		return
 	}
@@ -284,16 +347,21 @@ func handleLockingCommit(s network.Stream, listenerNode *AVCStruct.BuddyNode, re
 // against the hash before using it.
 func handleLockingBody(s network.Stream, listenerNode *AVCStruct.BuddyNode, blockHash string) {
 	if err := lockingRequesterOK(s.Conn().RemotePeer()); err != nil {
+		countEarlyRefusal(PhaseBody, err)
 		writeLockingRefusal(s, PhaseBody, err)
 		return
 	}
 	local := lockingLocalBlock(blockHash)
 	if local == nil {
-		writeLockingRefusal(s, PhaseBody, fmt.Errorf("no local copy of block %s", blockHash))
+		err := refusedFor(metrics.RefusalNoLocalBlock, fmt.Errorf("no local copy of block %s", blockHash))
+		countEarlyRefusal(PhaseBody, err)
+		writeLockingRefusal(s, PhaseBody, err)
 		return
 	}
 	if !lockingActiveAt(local.BlockNumber) {
-		writeLockingRefusal(s, PhaseBody, fmt.Errorf("height %d is not under the locking rule", local.BlockNumber))
+		err := refusedFor(metrics.RefusalNotLocking, fmt.Errorf("height %d is not under the locking rule", local.BlockNumber))
+		countEarlyRefusal(PhaseBody, err)
+		writeLockingRefusal(s, PhaseBody, err)
 		return
 	}
 	writeLockingResult(s, listenerNode, map[string]interface{}{"phase": PhaseBody, "result": 1, "block": local})
@@ -302,6 +370,7 @@ func handleLockingBody(s network.Stream, listenerNode *AVCStruct.BuddyNode, bloc
 // handleLockingTimeout answers a "timeout" request.
 func handleLockingTimeout(s network.Stream, listenerNode *AVCStruct.BuddyNode, height uint64, req lockingRequest) {
 	if err := lockingRequesterOK(s.Conn().RemotePeer()); err != nil {
+		countEarlyRefusal(PhaseTimeout, err)
 		writeLockingRefusal(s, PhaseTimeout, err)
 		return
 	}

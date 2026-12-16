@@ -36,6 +36,7 @@ import (
 	PubSubMessages "gossipnode/config/PubSubMessages"
 	"gossipnode/internal/locking"
 	"gossipnode/messaging"
+	"gossipnode/metrics"
 
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/common"
@@ -239,6 +240,10 @@ func truncate(s string, n int) string {
 // a timeout certificate (ProposerPeriods.AdvanceWithTimeoutCertificate, which
 // ignores hints by design), so a refusal hint here would be dead data. (#8)
 func (consensus *Consensus) lockingFanOut(ctx context.Context, peers []peer.ID, payload map[string]interface{}) map[peer.ID]map[string]json.RawMessage {
+	phase, _ := payload["phase"].(string)
+	defer func(start time.Time) {
+		metrics.LockingPhaseSeconds.WithLabelValues(metrics.LockingPhaseLabel(phase), metrics.LockingRoleSequencer).Observe(time.Since(start).Seconds())
+	}(time.Now())
 	var (
 		mu  sync.Mutex
 		wg  sync.WaitGroup
@@ -335,6 +340,7 @@ func (consensus *Consensus) lockingCommitRound(ctx context.Context, prepares []B
 	pqc := buildPQC(block, prepares)
 	keepVerifiablePrepares(v, pqc)
 	if err := v.VerifyPQC(pqc); err != nil {
+		consensus.setFailReason(metrics.ReasonNoPrepareCertificate)
 		consensus.setRejectSummary("no prepare certificate", err.Error())
 		logger().Warn(ctx, "Locking: no prepare certificate for this round",
 			ion.Uint64("block_number", block.BlockNumber),

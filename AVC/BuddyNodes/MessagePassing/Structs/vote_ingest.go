@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"gossipnode/config/PubSubMessages"
+	"gossipnode/internal/roundtiming"
 	"gossipnode/metrics"
 
 	avcvotes "github.com/JupiterMetaLabs/avc/crdt/votes"
@@ -113,6 +114,9 @@ func IngestValidatorVote(layer *avctypes.Controller, sender peer.ID, raw string,
 		// only if sender is in that tally's authorized voter set. This label
 		// means only "the write to VoteCRDTLayer succeeded."
 		metrics.ValidatorVoteIngestCounter.WithLabelValues("stored", path).Inc()
+		// W1: vote arrival time, on the node timing this block's round (the
+		// sequencer that sent the trigger); a no-op everywhere else.
+		roundtiming.NoteVote(v.BlockHash, sender.String())
 		return nil
 	case errors.Is(err, avcvotes.ErrHeightCompacted):
 		// Expected, not a bug: a late vote for an already-converged height.
