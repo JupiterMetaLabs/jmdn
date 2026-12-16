@@ -44,6 +44,10 @@ flowchart LR
    committee of buddy nodes (`AVC/`) to vote. The committee is derived from a
    signed seed-node snapshot (`seednode/`) and a seed built from beacon entropy
    (RANDAO and VDF), the previous block hash, the height and the round's period.
+   The beacon is installed only when `JMDN_AVC_VDF_MODULUS_HEX`,
+   `JMDN_AVC_VDF_GROUP_NAME` and `JMDN_AVC_VDF_DIFFICULTY_T` are set
+   (`Sequencer/beacon_install.go`), as they are on mainnet; without them the
+   node falls back to a fixed salt.
 4. Each vote is a BLS signature bound to the block hash, chain id and height.
    A block certificate needs a `2f+1` quorum over the authenticated committee:
    5 of the 7 seats (`config.MaxMainPeers`).
