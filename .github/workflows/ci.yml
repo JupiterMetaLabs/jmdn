@@ -238,7 +238,7 @@ jobs:
       # Escape hatch, enforced by nolintlint (needs a named linter AND a reason):
       #     //nolint:forbidigo // CLI output: <why this one is terminal output>
       #
-      # Rationale, evidence and the validation record: docs/telemetry/VALIDATION.md
+      # Rules: CONTRIBUTING.md, "Logging and metrics".
       - name: Telemetry conventions (new code only)
         run: |
           BASE="${{ github.event.pull_request.base.sha }}"
@@ -264,14 +264,13 @@ jobs:
       # ── Hot-path logging ─────────────────────────────────────────────────
       # INFO inside pubsub/stream message handlers runs once per message.
       # On 2026-12-10 one consensus message was logged ~117 times a second
-      # and journald dropped millions of lines a day. Per docs/telemetry §8,
+      # and journald dropped millions of lines a day. Per CONTRIBUTING.md,
       # per-message detail is Debug. tools/hotpathlog flags Info calls inside
       # handler literals passed to Subscribe/SubscribeOnce/SetStreamHandler
       # and inside functions marked //jmdn:hotpath.
       #
-      # BLOCKING, whole tree (the sweep took it to zero:
-      # docs/telemetry/HOTPATH-INFO-SWEEP.md). Escape hatch for a bounded
-      # rate, reason required:
+      # BLOCKING, whole tree (a sweep on 2026-12-10 took it to zero).
+      # Escape hatch for a bounded rate, reason required:
       #     logger().Info(ctx, "...", //hotpath:ok once per round
       - name: Hot-path logging
         run: go run ./tools/hotpathlog ./...

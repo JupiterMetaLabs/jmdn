@@ -81,7 +81,7 @@ lint:
 lint-new:
 	golangci-lint run --new-from-rev=HEAD~1
 
-# ── Telemetry conventions (docs/telemetry/) ──────────────────────────────────
+# ── Telemetry conventions (CONTRIBUTING.md, "Logging and metrics") ──────────
 # Mirrors the PR gate: only code you changed relative to the main merge point.
 telemetry-lint:
 	golangci-lint run --config .golangci-telemetry.yml \

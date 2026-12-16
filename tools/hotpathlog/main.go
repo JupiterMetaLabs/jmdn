@@ -1,7 +1,7 @@
 // Command hotpathlog reports Info-level log calls on message hot paths, where
 // they run once per message (2026-12-10: one consensus message logged ~117
 // times a second, journald dropping millions of lines a day). Per
-// docs/telemetry §8 per-message detail is Debug; lifecycle is Info.
+// CONTRIBUTING.md: per-message detail is Debug; lifecycle is Info.
 //
 // A call is on a hot path when it is:
 //   - inside a function literal anywhere in the arguments of a pubsub or
@@ -39,7 +39,7 @@ var registrars = map[string]bool{
 // Analyzer reports Info-level logging on message hot paths.
 var Analyzer = &analysis.Analyzer{
 	Name: "hotpathlog",
-	Doc:  "reports Info-level logging inside pubsub/stream message handlers (per-message detail is Debug, docs/telemetry §8)",
+	Doc:  "reports Info-level logging inside pubsub/stream message handlers (per-message detail is Debug, CONTRIBUTING.md)",
 	Run:  run,
 }
 
@@ -130,7 +130,7 @@ func reportInfo(pass *analysis.Pass, body *ast.BlockStmt, allowed map[int]bool, 
 		}
 		seen[call.Pos()] = true
 		pass.Reportf(call.Pos(), "Info-level log on a message hot path: per-message detail is Debug "+
-			"(docs/telemetry §8). Use Debug, a metric, or a trailing //hotpath:ok <reason>")
+			"(CONTRIBUTING.md). Use Debug, a metric, or a trailing //hotpath:ok <reason>")
 		return true
 	})
 }
