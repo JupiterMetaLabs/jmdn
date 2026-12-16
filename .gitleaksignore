@@ -3,3 +3,7 @@
 
 # Test-only HMAC key used to sign JWTs in token_audience_test.go (#218); not a credential.
 fa373e94ff2c9125d7145a17829704491d9413fb:pkg/gatekeeper/token_audience_test.go:generic-api-key:15
+
+# Docs placeholder in an example response: the standard JWT header {"alg":"HS256","typ":"JWT"}
+# in base64 followed by "...", not a credential. Replaced with "<signed JWT>" in the next commit.
+1572247b4089a9d81ccac1e8a980713b5297b61d:explorer/API_DOCUMENTATION.md:generic-api-key:49

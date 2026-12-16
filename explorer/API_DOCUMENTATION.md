@@ -46,7 +46,7 @@ curl -X POST "http://localhost:8090/api/auth/token" \
 **Response Example:**
 ```json
 {
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "token": "<signed JWT>",
   "type": "Bearer",
   "expires_in": 3600,
   "expires_at": 1761048600
