@@ -68,9 +68,12 @@ curl "http://localhost:8090/api/stats/" -H "Authorization: Bearer $TOKEN"
 
 The node also accepts the API key itself as the bearer value
 (`Authorization: Bearer <explorer_api_key>`). A missing or invalid token returns
-`403`; going over the per-client-IP rate limit
-(`security.services.explorer_api.rate_limit` and `burst`, 20 and 40 by default)
-returns `429` with a `Retry-After` header.
+`403`; going over a per-client-IP rate limit returns `429` with a `Retry-After`
+header. The per-service limit (`security.services.explorer_api.rate_limit` and
+`burst`) has a compiled default of 20 and 40, but `jmdn_default.yaml` and
+`jmdn_testnet.yaml` set both to `0` (off), so on nodes run from those files only
+the global limit applies (`security.global_rate_limit` 50, `global_burst` 100).
+`jmdn_exchange.yaml` sets the explorer limit to 50 and 100.
 
 When the node's policy sets `security.services.explorer_api.tls: true` (as
 `jmdn_default.yaml` and `jmdn_testnet.yaml` do), the API is served over HTTPS, so
