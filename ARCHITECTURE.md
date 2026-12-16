@@ -13,19 +13,41 @@ The design of the whole network is described in the
 ## Block lifecycle
 
 ```mermaid
-flowchart LR
-    U[Client / wallet] -->|eth_sendRawTransaction| F[gETH facade]
-    F -->|checked tx| R[MRE]
-    R -->|pending txs| O[Ordo]
-    O -->|proven block| G[Block ingress]
-    G -->|accepted block| S[Sequencer]
-    S -->|vote request| B[Buddy committee]
-    B -->|BLS votes| S
-    S -->|block + certificate| P[Block propagation]
-    P -->|verify + apply| T[(ThebeDB)]
-    T -->|queries| F
-    T -->|queries| E[Explorer API]
+flowchart TB
+    U(["Client / wallet"])
+    F["RPC & APIs<br/>gETH facade · explorer"]
+    R["MRE<br/>sharded mempool"]
+    O["Ordo<br/>block builder"]
+    A["Auspex<br/>STARK prover"]
+    G["Block ingress<br/>gRPC · HTTP"]
+    S["Sequencer<br/>AVC consensus"]
+    B["Buddy committee<br/>up to 7 nodes"]
+    T[("ThebeDB")]
+    P["Peer nodes<br/>verify + apply"]
+    C[["JMDTSettlement<br/>Ethereum L1"]]
+
+    U -->|eth_sendRawTransaction| F
+    F -->|checked tx| R
+    R -->|pending txs| O
+    O <-->|"block · proof"| A
+    O -->|proven block| G
+    O -->|"range commit<br/>3 of 4 attesters"| C
+    G -->|accepted block| S
+    S <-->|BLS votes| B
+    S -->|finalised block| T
+    S -->|block + certificate| P
+    T -.->|state reads| F
+
+    classDef jmdn stroke:#7fb0e8,stroke-width:2px
+    classDef svc stroke:#e0b872,stroke-width:2px,stroke-dasharray:5 4
+    classDef l1 stroke:#8fcf9f,stroke-width:2px
+    class F,G,S,T,B,P jmdn
+    class R,O,A svc
+    class C l1
 ```
+
+Blue boxes run inside a JMDN node, amber dashed boxes are JML services that run
+outside it, and green is Ethereum mainnet. The dotted line is the read path.
 
 1. Transactions arrive through the Ethereum JSON-RPC facade (`gETH/`) or the
    block API (`Block/`), pass the checks in `Security/`, and are forwarded over
