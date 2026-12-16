@@ -5,7 +5,7 @@
 # no toolchain, no network. Safe to run on any ref.
 #
 #   ./docs/telemetry/baseline.sh                 # current working tree
-#   ./docs/telemetry/baseline.sh origin/v3base   # a specific ref
+#   ./docs/telemetry/baseline.sh origin/main     # a specific ref
 #
 # Counting rules are fixed here so numbers stay comparable across runs. They
 # intentionally include _test.go: the gate sets tests:true, and new test code is

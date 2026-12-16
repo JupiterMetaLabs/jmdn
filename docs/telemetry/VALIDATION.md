@@ -3,7 +3,7 @@
 **Status: review round 2 complete. Six findings, all accepted and fixed. Needs ONE new test before merge — see "F1 regression test" below.**
 **Run by operator 2026-10-26 on macOS, golangci-lint 2.15.0 / go1.27.2.**
 **Branch:** `ci/telemetry-conventions-gate` @ `2cdd0b74`, local only, not pushed.
-**Base:** `ab4f5013` · **Baseline:** `docs/telemetry/baseline-ab4f5013.txt`
+**Base:** `ab4f5013` · **Baseline:** `docs/telemetry/baseline-ab4f5013.txt` (removed from the tree in December 2026; it is in git history)
 
 This change touches build infrastructure — `ci.yml`, `nightly.yml`, `Makefile`, and a new linter
 config. It does not touch any `.go` file or runtime path. It was authored in an environment with no
