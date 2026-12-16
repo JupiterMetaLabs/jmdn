@@ -67,15 +67,19 @@ ThebeDB is the only storage backend.
 - **Redis**: account sync queue.
 
 `DB_OPs/` holds the node's storage operations (accounts, blocks, receipts,
-consensus lock ledger, sync anchor, equivocation store). ThebeSync, the
-catch-up engine that replaced the immudb-era FastSync in v3, is `thebesync/`: it
-adapts the JMDN-FastSync library and applies blocks received from peers.
-`internal/syncmonitor/` periodically compares local state with the seed node's
-view (or a sample of peers) and triggers catch-up when the node falls behind.
-Both are opt-in: the shipped configs set `fastsync.enabled: false` (the settings
-keep the old name), and catch-up also needs `fastsync.enable_catchup` (never on
-the sequencer). `FastsyncV2/` is the retired FastSync engine; it is kept only to
-serve legacy nodes (`fastsync.serve_legacy`).
+consensus lock ledger, sync anchor, equivocation store). ThebeSync, the sync
+engine that replaced the immudb-era FastSync in v3, is `thebesync/`: it adapts
+the JMDN-FastSync library. Every node serves blocks to peers over ThebeSync.
+When `fastsync.enabled` is true (the settings keep the old name),
+`internal/syncmonitor/` periodically reports the node's tip height and state
+root to the seed node and compares them with the seed node's view (with no
+seed node configured, it samples peers instead); with `fastsync.enable_catchup` also set (never on the sequencer), it
+triggers catch-up when the node falls behind. The shipped configs set
+`fastsync.enabled: false`; on mainnet it is switched on so nodes report their
+height and state root to the seed node. `FastsyncV2/` is the legacy FastSync
+engine, kept only to serve nodes on older releases
+(`fastsync.serve_legacy`, off by default); it will be retired in an upcoming
+release.
 
 ## Consensus details
 
