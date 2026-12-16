@@ -2,7 +2,7 @@
 GRPCURL COMMANDS FOR SMARTCONTRACT SERVICE
 ================================================================================
 
-Server: localhost:15055
+Server: localhost:15056
 Note: Replace placeholder values (YOUR_XXX) with actual values from compile response
 
 ================================================================================
@@ -15,7 +15,7 @@ grpcurl -plaintext \
     "optimize": true,
     "optimize_runs": 200
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/CompileContract
 
 # Save the output! You'll need:
@@ -34,7 +34,7 @@ grpcurl -plaintext \
     "gas_limit": 3000000,
     "value": "0x00"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/DeployContract
 
 # Example with actual values:
@@ -53,7 +53,7 @@ grpcurl -plaintext \
   -d '{
     "contract_address": "YOUR_CONTRACT_ADDRESS_FROM_DEPLOY"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/GetContractCode
 
 # Example:
@@ -62,7 +62,7 @@ grpcurl -plaintext \
 # This should return:
 # - code (runtime bytecode)
 # - metadata.abi (the ABI you stored!)
-# - metadata.deployed_at
+# - metadata.block_number and metadata.timestamp (when it was deployed)
 
 ================================================================================
 4. CALL CONTRACT (Read-only, no state change)
@@ -75,7 +75,7 @@ grpcurl -plaintext \
     "function_name": "getMessage",
     "args": []
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/EncodeFunctionCall
 
 # Then use the encoded data to call
@@ -85,7 +85,7 @@ grpcurl -plaintext \
     "contract_address": "YOUR_CONTRACT_ADDRESS",
     "input": "ENCODED_DATA_FROM_ABOVE"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/CallContract
 
 # Then decode the output
@@ -95,7 +95,7 @@ grpcurl -plaintext \
     "function_name": "getMessage",
     "output_data": "RETURN_DATA_FROM_CALL"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/DecodeFunctionOutput
 
 ================================================================================
@@ -109,7 +109,7 @@ grpcurl -plaintext \
     "function_name": "setMessage",
     "args": ["YOUR_STRING_ARG_IN_JSON"]
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/EncodeFunctionCall
 
 # Example args for setMessage("Hello Jupiter"):
@@ -124,7 +124,7 @@ grpcurl -plaintext \
     "gas_limit": 300000,
     "value": "0x00"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/ExecuteContract
 
 ================================================================================
@@ -136,7 +136,7 @@ grpcurl -plaintext \
     "contract_address": "YOUR_CONTRACT_ADDRESS",
     "storage_key": "0x0000000000000000000000000000000000000000000000000000000000000000"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/GetStorage
 
 # Storage slots:
@@ -149,10 +149,11 @@ grpcurl -plaintext \
 
 grpcurl -plaintext \
   -d '{
-    "limit": 100,
-    "offset": 0
+    "from_block": 0,
+    "to_block": 0,
+    "limit": 100
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/ListContracts
 
 ================================================================================
@@ -166,7 +167,7 @@ grpcurl -plaintext \
     "input": "YOUR_BYTECODE",
     "value": "0x00"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/EstimateGas
 
 # For execution (include contract_address):
@@ -177,7 +178,7 @@ grpcurl -plaintext \
     "input": "YOUR_ENCODED_FUNCTION_DATA",
     "value": "0x00"
   }' \
-  localhost:15055 \
+  localhost:15056 \
   smartcontract.SmartContractService/EstimateGas
 
 ================================================================================
@@ -194,29 +195,29 @@ TIPS:
    cat compile_output.json | jq -r '.contract.abi'
 
 4. Check server methods:
-   grpcurl -plaintext localhost:15055 list
+   grpcurl -plaintext localhost:15056 list
 
 5. Describe a method:
-   grpcurl -plaintext localhost:15055 describe smartcontract.SmartContractService.DeployContract
+   grpcurl -plaintext localhost:15056 describe smartcontract.SmartContractService.DeployContract
 
 ================================================================================
 COMPLETE WORKFLOW EXAMPLE:
 ================================================================================
 
 # Step 1: Compile
-grpcurl -plaintext -d '{"source_code":"..."}' localhost:15055 smartcontract.SmartContractService/CompileContract > compile.json
+grpcurl -plaintext -d '{"source_code":"..."}' localhost:15056 smartcontract.SmartContractService/CompileContract > compile.json
 
 # Step 2: Extract values
 BYTECODE=$(cat compile.json | jq -r '.contract.bytecode')
 ABI=$(cat compile.json | jq -r '.contract.abi')
 
 # Step 3: Deploy with ABI
-grpcurl -plaintext -d "{\"caller\":\"0x123...\",\"bytecode\":\"$BYTECODE\",\"abi\":\"$ABI\",\"gas_limit\":3000000,\"value\":\"0x00\"}" localhost:15055 smartcontract.SmartContractService/DeployContract > deploy.json
+grpcurl -plaintext -d "{\"caller\":\"0x123...\",\"bytecode\":\"$BYTECODE\",\"abi\":\"$ABI\",\"gas_limit\":3000000,\"value\":\"0x00\"}" localhost:15056 smartcontract.SmartContractService/DeployContract > deploy.json
 
 # Step 4: Get contract address
 CONTRACT_ADDR=$(cat deploy.json | jq -r '.result.contract_address')
 
 # Step 5: Verify ABI stored
-grpcurl -plaintext -d "{\"contract_address\":\"$CONTRACT_ADDR\"}" localhost:15055 smartcontract.SmartContractService/GetContractCode
+grpcurl -plaintext -d "{\"contract_address\":\"$CONTRACT_ADDR\"}" localhost:15056 smartcontract.SmartContractService/GetContractCode
 
 ================================================================================

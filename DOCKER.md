@@ -107,7 +107,7 @@ When jmdn writes account state it enqueues to a Redis Stream (`XADD` on `account
 
 | Property | Value |
 |---|---|
-| Image | `ghcr.io/jupitermetalabs/jmdn:latest` |
+| Image | `ghcr.io/jupitermetalabs/jmdn:${JMDN_VERSION}` (default `latest`, which is the last plain release, v2.0.2) |
 | Base OS | `debian:bookworm-slim` |
 | Runs as | `jmdn` (non-root) after startup |
 | Entrypoint | `/usr/local/bin/docker-entrypoint.sh` (root → gosu drop) |
@@ -275,7 +275,7 @@ Fill in every REQUIRED field:
 | `database.redis.password` | Leave blank for Compose — injected from `.env`. Set only for bare-metal. |
 | `security.jwt_secret` | Generate: `openssl rand -base64 32` |
 | `security.explorer_api_key` | Generate: `openssl rand -base64 32` |
-| `fastsync.catch_up_from_block` | Bootstrap snapshot tip + 1 — **`13450`** for the current snapshot (tip 13449). `0` works but forces a slow full genesis scan every sync cycle. |
+| `fastsync.catch_up_from_block` | On v3 nodes this value is only logged: ThebeSync catch-up always starts from the node's own local tip, so leave it as shipped. On v2.x nodes, set it to the bootstrap snapshot tip + 1 (**`13450`** for the snapshot with tip 13449). |
 
 Compose mounts `./jmdn.yaml` at `/etc/jmdn/jmdn.yaml:ro`; the node reads it automatically. **This file must exist before `docker compose up`** — the mount is always active.
 
@@ -292,6 +292,8 @@ Always pull through Compose rather than `docker pull <tag>` by hand — Compose 
 ### Step 5 — Bootstrap node state (first time only)
 
 The chain snapshot (the ThebeDB `storage/` directory plus `DB/`) is loaded into the `jmdn-state` volume. Run this **before** the stack starts. One-time; subsequent restarts skip it. Takes 10–30 minutes depending on bandwidth. (If you skip it, the `jmdn` entrypoint runs the same bootstrap itself on first start — running it separately keeps the long download out of the node's startup and health-check window.)
+
+Set `SNAPSHOT_SHA256` in `.env` first ([§7](#environment-variable-overrides)); without it the bootstrap installs nothing and exits with status 3.
 
 ```bash
 docker compose run --rm jmdn-bootstrap
@@ -469,6 +471,12 @@ Most configuration belongs in `jmdn.yaml`. The environment variables below are t
 | `PARTS_PREFIX` | `data-patched.part` | Part filename prefix |
 | `CHECKSUM_FILE` | `checksums.md5` | Checksum manifest filename |
 
+**Snapshot pin** (read by `jmdn-bootstrap` and by the `jmdn` entrypoint's first-run bootstrap):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SNAPSHOT_SHA256` | *(empty)* | **Required to install the snapshot.** SHA-256 of the full archive (all parts concatenated in order), published by JupiterMeta separately from the bucket. Set it in `.env`. If it is empty, `bootstrap_sync.sh` installs nothing and exits with status 3: `docker compose run --rm jmdn-bootstrap` reports a failure, and the `jmdn` entrypoint starts the node without the snapshot. A value that is not 64 hex characters, or does not match the downloaded archive, stops the bootstrap with an error |
+
 All `JMDN_*` vars map to `jmdn.yaml` keys with underscores as separators — e.g. `JMDN_NETWORK_CHAIN_ID=7000700` sets `network.chain_id`.
 
 ### File-based logging (optional)
@@ -501,7 +509,7 @@ volumes:
 
 Use the pre-built image unless you need an unreleased branch/commit, want to verify the binary from source, or are developing changes.
 
-CI publishes on every `v*` tag: `ghcr.io/jupitermetalabs/jmdn:v2.0.0` (pinnable) and `:latest`, for linux/amd64, arm64, and arm/v7.
+CI publishes an image for every `v*` git tag (for example `ghcr.io/jupitermetalabs/jmdn:v3.0.0-beta.8`), for linux/amd64 and linux/arm64 only (no arm/v7). Only a plain release tag (`vX.Y.Z`) also moves `:latest`; beta and rc tags never do, so `:latest` is still the last plain release, v2.0.2. Pin the tag you want with `JMDN_VERSION`.
 
 ### A read token is required
 
@@ -935,7 +943,7 @@ docker run --rm -v jmdn_jmdn-state:/data alpine rm -f /data/.bootstrapped
 # then continue: docker compose run --rm jmdn-bootstrap && docker compose up -d
 ```
 
-> Two things must be right: `catch_up_from_block` = **snapshot tip + 1** (wrong value = full genesis re-scan or silently skipped blocks), and you must run from the install directory. The snapshot prefix must be reachable over public HTTP — see `GCS_*` in [§7](#environment-variable-overrides).
+> Two things must be right: on v2.x, `catch_up_from_block` = **snapshot tip + 1** (wrong value = full genesis re-scan or silently skipped blocks; v3 nodes ignore it and catch up from their local tip), and you must run from the install directory. The snapshot prefix must be reachable over public HTTP — see `GCS_*` in [§7](#environment-variable-overrides).
 
 ### Building from source (advanced)
 
@@ -1075,7 +1083,7 @@ docker exec -it jmdn jmdn -cmd catchup \
 docker logs --tail 100 -f jmdn    # look for "[CatchUpSync] done in …"
 ```
 
-The SyncMonitor keeps the node in sync automatically after that.
+After that, the SyncMonitor keeps the node in sync automatically only when `fastsync.enabled` is `true` (it is `false` in the shipped configs, and the node then logs "sync monitor not started"). Automatic catch-up also needs `fastsync.enable_catchup: true`; with it `false`, the monitor only reports and you run `catchup` by hand as above.
 
 ### Transaction-address lookups returning 503
 

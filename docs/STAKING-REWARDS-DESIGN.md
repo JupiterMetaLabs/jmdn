@@ -4,15 +4,15 @@
 coinbase gas share to their operator wallet address, proportional to the wallet's
 on-chain balance ("stake"), with a baseline floor so a zero-balance participant
 still earns. Penalising stays reputation-based (already implemented). Operators
-declare a wallet address in `config.yaml`; the binding is immutable (like peer_id
+declare a wallet address in `jmdn.yaml`; the binding is immutable (like peer_id
 / alias). One address may back many nodes; a node cannot change its address.
 
 ## What already exists (cross-checked — this is mostly wiring, not new build)
 
-- **Deterministic fee split:** `config.SplitFee(gasFee, coinbase, recipients []FeeRecipient{Addr, Weight})` (`config/gasfee.go`) splits the coinbase share by integer weight, exact-wei, canonical order. It is the SINGLE source of truth, already called on the live apply path (`messaging/BlockProcessing/Processing.go:927`) AND catch-up reconciliation (`DB_OPs/account_recon.go:117`). **No change needed.**
-- **Block field:** `ZKBlock.FeeRecipients []FeeRecipient` (`config/ZKBlock.go:56`) is plumbed end-to-end but **never populated** (empty → single coinbase credit). Populating it = the feature.
+- **Deterministic fee split:** `config.SplitFee(gasFee, coinbase, recipients []FeeRecipient{Addr, Weight})` (`config/gasfee.go`) splits the coinbase share by integer weight, exact-wei, canonical order. It is the SINGLE source of truth, already called on the live apply path (`messaging/BlockProcessing/Processing.go:1500`) AND catch-up reconciliation (`DB_OPs/account_recon.go:118`). **No change needed.**
+- **Block field:** `ZKBlock.FeeRecipients []FeeRecipient` (`config/ZKBlock.go:69`) is plumbed end-to-end. The sequencer now populates it (`Block/consensus_fields.go:183`) when `consensus.reward_split_enabled` is on; it stays empty (→ single coinbase credit) while that switch is off, the default.
 - **Buddy participation per block:** `CertSigner{PeerID, PubKey, Signature}` — the buddies whose signatures the block carries. NOTE the cert in block N is over block **N-1** (`CertSigner` doc), so block N's signers certified N-1; block N rewards them.
-- **Reward-address reporting:** `GetBlocksByRewardAddress` + SQL index already exist (`DB_OPs/thebegateway/reader.go:481`) — the schema anticipated per-block reward addresses.
+- **Reward-address reporting:** `GetBlocksByRewardAddress` + SQL index already exist (`DB_OPs/thebegateway/reader.go:622`) — the schema anticipated per-block reward addresses.
 - **Penalising:** `internal/reputation` (Event/Delta/ClassifyRound/DecayScore → `SelectionWeight` → seed `peer.Weights` → committee selection). Faults lower selection weight → dropped from committee. **Keep as-is; no slashing.**
 - **Committee identity source:** the seed-authority-signed `CommitteeSnapshot` (peer_id → bls_pub), verified externally. This is where the reward-address binding rides (see seedNode changes).
 
@@ -27,7 +27,7 @@ declare a wallet address in `config.yaml`; the binding is immutable (like peer_i
 ## Design
 
 ### 1. Address binding (config + seed, immutable)
-- `config.yaml`: `consensus.reward_address: "0x…"` (a 20-byte hex address). Validated with `common.IsHexAddress` at boot; empty = node does not claim rewards (still participates, just no fee weight).
+- `jmdn.yaml`: `consensus.reward_address: "0x…"` (a 20-byte hex address). Validated with `common.IsHexAddress` at boot; empty = node does not claim rewards (still participates, just no fee weight).
 - Registration: the node sends its `reward_address` to the seed at registration/heartbeat, signed by its identity key (reuse the existing signed peer-record path — the identity signature already covers the payload). The seed stores it and **rejects any later change** to a different address (first-write-wins, exactly like alias/bls_pub uniqueness in `enforceCommitteeKeyBinding`). One address MAY map to many peer_ids; a peer_id maps to exactly one address forever.
 - The seed includes `reward_address` in each `CommitteeSnapshotEntry` and re-signs the snapshot (the snapshot is already committee-authenticated) — so the mapping is external, authenticated, and fleet-agreed.
 
@@ -71,7 +71,7 @@ tampered `FeeRecipients` yields a different post-apply fingerprint → HALT (whe
 contracts/fingerprint are enabled).
 
 ### 6. Distribution + persistence + reporting (existing)
-- Distribution: unchanged — `SplitFee` on apply (`Processing.go:927`) and recon (`account_recon.go:117`) consume `block.FeeRecipients`. Crediting a zero-balance address works (merge_account creates/updates), satisfying "0 JMDN still gets reward."
+- Distribution: unchanged — `SplitFee` on apply (`Processing.go:1500`) and recon (`account_recon.go:118`) consume `block.FeeRecipients`. Crediting a zero-balance address works (merge_account creates/updates), satisfying "0 JMDN still gets reward."
 - Persistence: ensure `FeeRecipients` is persisted with the block (it's a `ZKBlock` field → `toBlockRecord`; confirm it lands in a column/ExtraData that `GetBlocksByRewardAddress` reads). The reporting query already exists.
 
 ### 7. Penalising (unchanged)

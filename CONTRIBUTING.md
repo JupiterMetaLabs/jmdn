@@ -44,7 +44,7 @@ style: formatting changes only
 All PRs must pass CI checks before merging:
 
 - **CI / Quality Gate** — build, lint, format check (`ci.yml`)
-- **SonarQube / SonarQube Analysis** — static analysis and quality gate (`sonarqube.yml`)
+- **SonarQube / SonarQube Analysis** — static analysis and quality gate (`sonarqube.yml`). This job is currently switched off (`if: false`) while the SonarQube service is unavailable, so it does not run or block merges until it is re-enabled.
 
 PRs require at least one approving review from a maintainer. See `.golangci.yml` for active linter rules.
 

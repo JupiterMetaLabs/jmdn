@@ -12,12 +12,17 @@ This document describes every port used by a JMDN node, its security posture, an
 | 2 | Facade RPC | `8545` / `8546` | JSON-RPC / WS | Public (RPC nodes) | Ethereum-compatible |
 | 3 | P2P Gossip | `15000` | TCP + UDP | **Public** | Required for node participation |
 | 4 | Yggdrasil direct-msg | `15001` | TCP only | Public on bare metal; **not exposed in the Docker image** (see note below) | JMDN's own messaging listener |
-| 5 | DID Service | `15052` | gRPC | Public on bare metal (deliberate choice); **not exposed in the Docker image** (see note below) | Identity resolution + unauthenticated registration |
-| 6 | CLI Admin | `15053` | gRPC | **Localhost only** | Full admin control — never expose |
-| 7 | BlockGen API | `15050` | HTTP | Localhost (internal role only) | Disable on generic nodes; **not exposed in the Docker image** |
-| 8 | BlockGRPC | `15055` | gRPC | Internal (Validators) | Disable on passive nodes; **not exposed in the Docker image** |
+| 5 | DID Service | `15052` | gRPC | Public on bare metal (deliberate choice); **not published by `docker-compose.yml`** (see note below) | Identity resolution + unauthenticated registration |
+| 6 | CLI Admin | operator-chosen (`ports.cli`, default `0` = off; `15053` by convention) | gRPC | **Localhost only** | Full admin control; never expose |
+| 7 | BlockGen API | `15050` | HTTP | Localhost (internal role only) | Disable on generic nodes; **not published by `docker-compose.yml`** |
+| 8 | BlockGRPC | `15055` | gRPC | Internal (Validators) | Disable on passive nodes; **not published by `docker-compose.yml`** |
 | 9 | Metrics | `8081` | HTTP | Localhost / Internal | Prometheus `/metrics` only |
 | 10 | Profiler | operator-chosen (`ports.profiler`, default `0` = off) | HTTP | **Disabled by default; loopback when enabled** | pprof — information leak risk |
+| 11 | gETH gRPC | `15054` | gRPC | **Localhost only** | Internal gRPC used by the Smart Contract service |
+| 12 | Smart Contract gRPC | `15056` | gRPC | **Localhost only** | Internal contract compile/deploy/call service |
+| 13 | Thebe debug HTTP | `19090` | HTTP | **Loopback by default** | Unauthenticated ThebeDB read routes under `/debug/thebe/` |
+
+The Dockerfile's `EXPOSE` line lists `15000`, `15000/udp`, `8090`, `15050`, `15055`, `15052`, `8545` and `8546`. `EXPOSE` is metadata only and publishes nothing; what reaches the host is decided by `docker-compose.yml`'s `ports:` list, which publishes only `15000` (TCP and UDP), `8545` and `8546` by default.
 
 ---
 
@@ -28,10 +33,11 @@ This document describes every port used by a JMDN node, its security posture, an
 - **Protocol**: HTTP (Gin)
 - **Code Reference**: `explorer/api.go`
 - **Endpoints**:
-  - `GET /api/v1/node/version` — **Public**. Health check, returns node version.
-  - `POST /api/auth/token` — **Public**. Issues JWT (requires API key).
-  - `GET /api/block/:id` — **Protected**. Block details (requires JWT).
-  - `GET /api/transactions/...` — **Protected**. Transaction history (requires JWT).
+  - `GET /` and `GET /api/v1/node/version`: **Public**. Health check, returns node version.
+  - `POST /api/auth/token`: **Public**. Issues JWT (requires API key).
+  - `GET /api/block/id/:id` (by hash) and `GET /api/block/number/:number`: **Protected**. Block details (requires JWT).
+  - `GET /api/block/transactions/:hash` and `GET /api/transactions/all`: **Protected**. Transaction details and history (requires JWT).
+  - The full route list is in [explorer/API_DOCUMENTATION.md](./explorer/API_DOCUMENTATION.md).
 - **Recommendation**: Bind to `0.0.0.0`. Restrict access to internal network or specific monitoring IPs via firewall. Sensitive endpoints are authenticated, but attack surface should still be minimised.
 
 ---
@@ -89,10 +95,10 @@ This document describes every port used by a JMDN node, its security posture, an
 ---
 
 ### 6. CLI Admin Interface
-- **Port**: `15053` (gRPC)
+- **Port**: `ports.cli`, default `0` (disabled in the shipped configs); `15053` is the conventional value when enabled
 - **Protocol**: gRPC
 - **Code Reference**: `CLI/GRPC_Server.go`
-- **Endpoints**: `AddPeer`, `StopNode`, `FastSync`
+- **Endpoints**: peer management (`ListPeers`, `AddPeer`, `RemovePeer`, `CleanPeers`), messaging, `GetDID`, `CatchUpSync`, `GetDatabaseState`, `GetNodeVersion` (full list in `CLI/proto/Connection.proto`). There is no RPC to stop the node; `stopService` exists only in the interactive shell.
 - **Purpose**: Full administrative control of the node.
 - **Recommendation**: ⚠️ **Strictly localhost (`127.0.0.1`) only.** Never expose to the network, even internally. Use an SSH tunnel for remote administration.
 
@@ -104,7 +110,7 @@ This document describes every port used by a JMDN node, its security posture, an
 - **Code Reference**: `Block/server.go`
 - **Endpoints**: `POST /api/process-block` — triggers consensus.
 - **Recommendation**: Disabled (`0`) on generic nodes. Localhost only on the nodes that run this role.
-- **Docker**: not exposed — not in `docker-compose.yml`'s `ports:` list or the Dockerfile's `EXPOSE`.
+- **Docker**: not published: not in `docker-compose.yml`'s `ports:` list. The Dockerfile's `EXPOSE` line does list `15050`, but `EXPOSE` publishes nothing by itself.
 
 ---
 
@@ -112,7 +118,7 @@ This document describes every port used by a JMDN node, its security posture, an
 - **Port**: `15055` (gRPC)
 - **Purpose**: Validator-to-validator block propagation.
 - **Recommendation**: Disabled (`0`) on passive or observer nodes. Internal-only on validator clusters.
-- **Docker**: not exposed — same as `15050`.
+- **Docker**: not published, same as `15050` (listed in `EXPOSE`, not in `docker-compose.yml`'s `ports:`).
 
 ---
 
@@ -132,6 +138,33 @@ This document describes every port used by a JMDN node, its security posture, an
 - **Purpose**: CPU, heap and lock-contention profiling when diagnosing a node.
 - **Recommendation**: **Leave disabled in production**; enable temporarily to investigate, then turn it off. It is unauthenticated and exposes heap contents, goroutine stacks and the process command line, so keep it on `127.0.0.1` and reach it over an SSH tunnel. Enabling it also switches on process-wide mutex/block sampling, which runs continuously until the profiler is stopped.
 - **Note**: these endpoints are served on the profiler's own listener only. They are never exposed on the metrics port or any other service port.
+
+---
+
+### 11. gETH gRPC (internal)
+- **Port**: `15054` (`ports.geth`, flag `-geth`; bind `binds.geth`, default `127.0.0.1`)
+- **Protocol**: gRPC
+- **Code Reference**: `gETH/Server.go`
+- **Purpose**: Internal gRPC used by the Smart Contract service. Not part of the public RPC surface.
+- **Recommendation**: Keep on `127.0.0.1`. Set `ports.geth: 0` to disable.
+
+---
+
+### 12. Smart Contract gRPC (internal)
+- **Port**: `15056` (`ports.smart`, flag `-smart`; bind `binds.smart`, default `127.0.0.1`)
+- **Protocol**: gRPC
+- **Code Reference**: `SmartContract/internal/router/server.go`
+- **Purpose**: Contract compile, deploy and call service used by the Facade JSON-RPC and WebSocket servers.
+- **Recommendation**: Keep on `127.0.0.1`. Set `ports.smart: 0` to disable.
+
+---
+
+### 13. Thebe debug HTTP
+- **Port**: `19090` (`ports.thebe_debug`; bind `binds.thebe_debug`, default `127.0.0.1`). Started alongside the Facade, only when `ports.facade` is also above 0.
+- **Protocol**: HTTP: read-only ThebeDB routes under `/debug/thebe/` (status, blocks, transactions, accounts, snapshots).
+- **Code Reference**: `gETH/Facade/rpc/debug_server.go`, `gETH/Facade/rpc/thebe_read_routes.go`
+- **Auth**: none, with permissive CORS. The server rewrites an empty or wildcard bind (`0.0.0.0`, `::`) to `127.0.0.1`.
+- **Recommendation**: Keep on loopback and reach it over an SSH tunnel. Set `ports.thebe_debug: 0` to disable.
 
 ---
 

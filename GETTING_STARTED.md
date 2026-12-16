@@ -59,17 +59,17 @@ cd jmdn
 To run a specific release:
 
 ```bash
-git checkout v2.0.0  # replace with target version
+git checkout v3.0.0-beta.8  # replace with target version
 ```
 
 ---
 
 ## Step 3 — Install Dependencies
 
-Run the unified setup script. This installs Go, Yggdrasil, PostgreSQL and Redis. It asks whether PostgreSQL and Redis should run as native services or in Docker.
+Run the unified setup script with `--all`. This installs Go, Yggdrasil, the Solidity compiler, PostgreSQL and Redis. The script needs at least one flag: run with no arguments it prints its usage and exits with status 1. Add a `--storage-*` flag (below) to choose how PostgreSQL and Redis run; without one, `--all` sets them up in Docker.
 
 ```bash
-sudo ./Scripts/setup_dependencies.sh
+sudo ./Scripts/setup_dependencies.sh --all --storage-local
 ```
 
 > **Note:** After Go is installed, restart your shell or run `source ~/.bashrc` (or `~/.zshrc`) to update your `PATH`.
@@ -79,13 +79,14 @@ To install dependencies individually:
 ```bash
 sudo ./Scripts/setup_dependencies.sh --go
 sudo ./Scripts/setup_dependencies.sh --yggdrasil
-sudo ./Scripts/setup_dependencies.sh --redis
 sudo ./Scripts/setup_dependencies.sh --solidity
+sudo ./Scripts/setup_dependencies.sh --storage-local
 ```
 
 Choose how PostgreSQL and Redis are installed with `--storage-local` (native
 services), `--storage-docker` (containers via compose) or `--storage-none`
-(you provide them).
+(you provide them). Redis is installed only through these `--storage-*` flags
+(or `--all`); the script accepts `--redis` but it does nothing.
 
 > **Redis password:** the installer writes it straight into `database.redis.password` in `/etc/jmdn/jmdn.yaml`, and the same value into `REDIS_PASSWORD` in the compose `.env` that the Redis container reads. There is no `redis.env` and nothing to source: the node picks the password up from its own config whether you start it via `start_jmdn_wrapper.sh` or run the binary directly. Re-running the installer reuses the existing value — from `jmdn.yaml` first, then the compose `.env` — and only generates a new one when neither holds a password, so it never rotates silently. `jmdn.yaml` must already exist (copy `jmdn_default.yaml` to `/etc/jmdn/jmdn.yaml` first) or the installer stops and tells you to.
 
@@ -145,10 +146,13 @@ On systemd hosts with `needrestart` (Ubuntu, Debian) this also installs a needre
 
 ### Optional (recommended) — Bootstrap from a chain snapshot
 
-Skip this and a fresh node will start from genesis and slowly scan every block
-on its own — that's what `fastsync.catch_up_from_block: 0` in `jmdn.yaml`
-means. For anything other than a throwaway dev node, load the pre-built
-snapshot instead, same as the Docker path does with `jmdn-bootstrap`:
+Skip this and a fresh node starts from genesis with an empty store. It pulls
+missing blocks from peers only when both `fastsync.enabled` and
+`fastsync.enable_catchup` are true in `jmdn.yaml` (`fastsync.enabled` is false
+in `jmdn_default.yaml`), and that catch-up always starts from the node's own
+local tip. `fastsync.catch_up_from_block` does not change where catch-up starts;
+the node only logs it. For anything other than a throwaway dev node, load the
+pre-built snapshot instead, same as the Docker path does with `jmdn-bootstrap`:
 
 ```bash
 sudo SNAPSHOT_SHA256=<published archive sha256> ./Scripts/bootstrap_sync.sh

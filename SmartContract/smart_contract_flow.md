@@ -69,7 +69,7 @@ The transaction payload follows the standard EIP-1559 structure. This is what yo
 ```json
 {
   "type": "0x2", // Transaction Type (EIP-1559)
-  "chainID": "0x539", // Chain ID (e.g., 1337)
+  "chainID": "0x6ad27c", // Chain ID 7000700 (mainnet); testnet is 8000800 (0x7a1520)
   "nonce": "0x1", // Anti-replay counter for the sender
   "to": "0x123...abc", // Target Contract (OR null/empty for Deployment)
   "value": "0xDE0B6B3A7640000", // 1 ETH (in wei) - The "Payable" Amount.

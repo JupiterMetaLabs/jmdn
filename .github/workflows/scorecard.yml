@@ -24,13 +24,11 @@ on:
     # Weekly, Monday 05:00 UTC — before the working day, and offset from the
     # 18:00 nightly so the two do not contend for runners.
     #
-    # DORMANT UNTIL THIS FILE REACHES main. GitHub only schedules workflows from
-    # the DEFAULT branch, so while this lives on v3base the cron never fires and
-    # the push trigger below is what actually runs it. nightly.yml shows the
-    # same shape: 40 runs, all `push`, zero `schedule`.
+    # GitHub only schedules workflows from the DEFAULT branch (main), so the
+    # cron fires from main; the push trigger below also runs it on each merge.
     - cron: "0 5 * * 1"
   push:
-    branches: ["main", "v3base"]
+    branches: ["main"]
   workflow_dispatch:
 
 permissions: read-all

@@ -45,13 +45,27 @@ message ProcessBlockResponse {
 
 ### Using gRPCurl (for testing)
 
+gRPC reflection is registered only when the node is not in production posture.
+It is off when `network.environment` is `mainnet` (the default) or
+`security.strict_posture` is true (`settings.GRPCReflectionAllowed`). On those
+nodes grpcurl cannot discover the service, so point it at the proto file instead:
+
 ```bash
 # Convert your JSON block to base64 (for the stark_proof)
 cat block.json | grpcurl -plaintext \
+  -import-path Block/proto -proto block.proto \
   -d @ \
   localhost:15055 \
   Block.BlockService/ProcessBlock
 ```
+
+On a non-mainnet node with reflection on, the `-import-path` and `-proto` flags
+can be dropped.
+
+`-plaintext` works only when the `block_ingest_grpc` policy has `tls: false`.
+The shipped `jmdn_default.yaml` and `jmdn_testnet.yaml` set `tls: true` with
+`auth_type: "mtls"`, so there the client must connect over TLS with a client
+certificate that the node's CA (`ca.crt` under `security.cert_dir`) trusts.
 
 ### Using Go Client
 
@@ -107,7 +121,7 @@ The gRPC server mirrors the REST API's `processZKBlock` handler but uses:
 
 1. **Consensus Integration**: Blocks go through the same consensus process as REST API
 2. **Health Checks**: Includes gRPC health checking service
-3. **Reflection**: gRPC reflection enabled for debugging
+3. **Reflection**: gRPC reflection for debugging, registered only outside production posture (off on mainnet)
 4. **Structured Logging**: All requests are logged to `logs/block-grpc.log`
 5. **Error Handling**: Proper gRPC status codes for different error conditions
 
@@ -123,7 +137,17 @@ The gRPC server mirrors the REST API's `processZKBlock` handler but uses:
 
 ## Status Codes
 
-- `codes.InvalidArgument`: Block validation failed (no transactions, not verified)
-- `codes.Internal`: Consensus or processing errors
-- `codes.OK`: Success
+Returned by `ProcessBlock` (`Block/grpc_server.go`):
+
+- `codes.OK`: Block accepted and handed to consensus
+- `codes.InvalidArgument`: Block data could not be converted, has no transactions, is not `verified`, or fails the header-binding check
+- `codes.AlreadyExists`: The height is already committed (`height_already_committed`) or already in consensus (`height_in_flight`)
+- `codes.FailedPrecondition`: One or more transactions were refused while stamping account nonces (`tx_refused: ... tx_retry: ...`)
+- `codes.Unavailable`: The committed tip could not be read, consensus fields could not be attached, or nonce prediction is not ready; retry later
+- `codes.Internal`: Other stamping or consensus-start errors, or a recovered handler panic
+
+Returned by the security interceptor before the handler runs:
+
+- `codes.Unauthenticated`: No verified client certificate when the policy requires mTLS
+- `codes.ResourceExhausted`: Rate limit exceeded
 

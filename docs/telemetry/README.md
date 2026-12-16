@@ -74,7 +74,7 @@ round 6 and are already applied to the opus normative document:
 
 | Question | Answer |
 |---|---|
-| PR into `v3base` or `main`? | **`v3base`.** `CONTRIBUTING.md` says `main` and is stale — every recent merge is a squash onto `v3base`, and `nightly.yml` schedules exclusively against it |
+| PR into `v3base` or `main`? | **`main`.** On 2026-10-26 the answer was `v3base`, where every merge then landed; that branch has since been retired, and PRs now go to `main` as `CONTRIBUTING.md` says |
 | Is the disabled SonarQube check still *required* by branch protection? | **No.** Safe to proceed |
 | Who owns production observability? | **The operator, as POC**, with a second agent |
 

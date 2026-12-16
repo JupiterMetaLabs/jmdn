@@ -7,50 +7,130 @@ This document provides comprehensive API documentation for the JMDT Blockchain E
 http://localhost:8090
 ```
 
+The Explorer API is off by default (`ports.api: 0`). Enable it with `ports.api: 8090`
+in `jmdn.yaml` or the `-api 8090` flag. It binds to `binds.api`, default `127.0.0.1`.
+
 ## Table of Contents
+- [Authentication](#authentication)
 - [Statistics Endpoints](#statistics-endpoints)
 - [Address Endpoints](#address-endpoints)
 - [Block Endpoints](#block-endpoints)
 - [Transaction Endpoints](#transaction-endpoints)
 - [DID Endpoints](#did-endpoints)
-- [WebSocket Endpoints](#websocket-endpoints)
+- [Streaming Endpoints](#streaming-endpoints)
 - [Error Handling](#error-handling)
 - [Response Formats](#response-formats)
+
+---
+
+## Authentication
+
+Every route below requires a bearer token, except `GET /`, `GET /api/v1/node/version`
+and `POST /api/auth/token`.
+
+**1. Configure the secrets on the node.** Set both `security.explorer_api_key` and
+`security.jwt_secret` in `jmdn.yaml` (or the `-explorer-api-key` and `-jwt-secret`
+flags). If either is empty, the token endpoint refuses to issue tokens and answers
+`503`.
+
+**2. Exchange the API key for a JWT.**
+
+**Endpoint:** `POST /api/auth/token`
+
+```bash
+curl -X POST "http://localhost:8090/api/auth/token" \
+  -H "Content-Type: application/json" \
+  -d '{"api_key": "<your explorer_api_key>"}'
+```
+
+**Response Example:**
+```json
+{
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "type": "Bearer",
+  "expires_in": 3600,
+  "expires_at": 1761048600
+}
+```
+
+The token is valid for one hour. A wrong key returns `401`; a missing `api_key`
+returns `400`.
+
+**3. Send the token on every protected request.**
+
+```bash
+TOKEN=$(curl -s -X POST "http://localhost:8090/api/auth/token" \
+  -H "Content-Type: application/json" \
+  -d '{"api_key": "<your explorer_api_key>"}' | jq -r '.token')
+
+curl "http://localhost:8090/api/stats/" -H "Authorization: Bearer $TOKEN"
+```
+
+The node also accepts the API key itself as the bearer value
+(`Authorization: Bearer <explorer_api_key>`). A missing or invalid token returns
+`403`; going over the per-client-IP rate limit
+(`security.services.explorer_api.rate_limit` and `burst`, 20 and 40 by default)
+returns `429` with a `Retry-After` header.
+
+When the node's policy sets `security.services.explorer_api.tls: true` (as
+`jmdn_default.yaml` and `jmdn_testnet.yaml` do), the API is served over HTTPS, so
+use `https://` in the examples. With `auth_type: hybrid` (also set there), a
+verified client certificate is accepted in place of a bearer token. Setting
+`security.enabled: false` turns all of these checks off.
+
+### Public endpoints
+
+- `GET /`: liveness check. Returns `{"status": "ok", "service": "jmdn", "version": "..."}`.
+- `GET /api/v1/node/version`: full build information (version, commit, branch, build time).
 
 ---
 
 ## Statistics Endpoints
 
 ### Get Network Statistics
-Retrieves comprehensive network statistics including total blocks, transactions, addresses, and balances.
+Retrieves network statistics: latest block number and total blocks, transactions and accounts.
 
 **Endpoint:** `GET /api/stats/`
 
-**Description:** Returns overall network statistics including database state, merkle root, latest block number, total counts, and network balance.
+**Description:** Returns the latest block number and total counts of blocks, transactions and accounts. `TotalDIDs` and `TotalAddresses` are the same value: every account has exactly one DID.
 
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/stats/" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
 **Response Example:**
 ```json
 {
-  "DBState": {
-    "db": "defaultdb",
-    "txId": 15,
-    "txHash": "OIgZ6ld/mzMa/XK6PQeBBqjUnmndj9tnBRc7Hvn/Y30=",
-    "precommittedTxId": 15,
-    "precommittedTxHash": "OIgZ6ld/mzMa/XK6PQeBBqjUnmndj9tnBRc7Hvn/Y30="
-  },
-  "MerkleRoot": "388819ea577f9b331afd72ba3d078106a8d49e69dd8fdb6705173b1ef9ff637d",
   "LatestBlockNumber": 1,
   "TotalBlocks": 2,
   "TotalDIDs": 2,
   "TotalTransactions": 1,
-  "TotalAddresses": 2,
-  "TotalBalance": "10000000000000000000 + 0"
+  "TotalAddresses": 2
+}
+```
+
+### Get Latest Block Stats
+Retrieves a short summary of the latest block.
+
+**Endpoint:** `GET /api/stats/block/latest`
+
+**Curl Example:**
+```bash
+curl -X GET "http://localhost:8090/api/stats/block/latest" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/json"
+```
+
+**Response Example:**
+```json
+{
+  "BlockNumber": 1,
+  "BlockHash": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+  "StateRoot": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+  "Timestamp": 1761045000
 }
 ```
 
@@ -58,85 +138,12 @@ curl -X GET "http://localhost:8090/api/stats/" \
 
 ## Address Endpoints
 
-### List All Addresses
-Retrieves a paginated list of all addresses with their balances and account information.
-
-**Endpoint:** `GET /api/addresses/`
-
-**Description:** Returns all addresses in the network with pagination support. Includes balance, nonce, account type, and DID information.
-
-**Query Parameters:**
-- `page` (optional): Page number (default: 1)
-- `limit` (optional): Items per page (default: 20, max: 100)
-
-**Curl Example:**
-```bash
-curl -X GET "http://localhost:8090/api/addresses/?page=1&limit=20" \
-  -H "Accept: application/json"
-```
-
-**Response Example:**
-```json
-{
-  "addresses": [
-    {
-      "address": "0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45",
-      "balance": "10000000000000000000",
-      "nonce": 13093881962719346690,
-      "account_type": "user",
-      "did_address": "did:jmdt:metamask:0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45",
-      "created_at": 1761388726,
-      "updated_at": 1761388726121679000
-    }
-  ],
-  "pagination": {
-    "current_page": 1,
-    "has_next": false,
-    "has_prev": false,
-    "per_page": 20,
-    "total_items": 2,
-    "total_pages": 1
-  }
-}
-```
-
-### Get Address Details
-Retrieves detailed information about a specific address including transaction count and metadata.
-
-**Endpoint:** `GET /api/addresses/{address}`
-
-**Description:** Returns comprehensive details for a specific address including balance, nonce, account type, transaction count, and metadata.
-
-**Path Parameters:**
-- `address`: Ethereum address (hex format, e.g., 0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45)
-
-**Curl Example:**
-```bash
-curl -X GET "http://localhost:8090/api/addresses/0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45" \
-  -H "Accept: application/json"
-```
-
-**Response Example:**
-```json
-{
-  "address": "0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45",
-  "balance": "10000000000000000000",
-  "nonce": 13093881962719346690,
-  "account_type": "user",
-  "did_address": "did:jmdt:metamask:0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45",
-  "created_at": 1761388726,
-  "updated_at": 1761388726121679000,
-  "transaction_count": 1,
-  "metadata": {}
-}
-```
-
 ### Get Address Transactions
 Retrieves all transactions associated with a specific address.
 
-**Endpoint:** `GET /api/addresses/{address}/transactions`
+**Endpoint:** `GET /api/addresses/transactions/{address}`
 
-**Description:** Returns paginated list of transactions for a specific address, including both incoming and outgoing transactions.
+**Description:** Returns paginated list of transactions for a specific address, including both incoming and outgoing transactions. An invalid address returns `400`; if the transaction index is unavailable the endpoint returns `503` (retry later) rather than an empty list.
 
 **Path Parameters:**
 - `address`: Ethereum address (hex format)
@@ -147,7 +154,8 @@ Retrieves all transactions associated with a specific address.
 
 **Curl Example:**
 ```bash
-curl -X GET "http://localhost:8090/api/addresses/0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45/transactions?page=1&limit=20" \
+curl -X GET "http://localhost:8090/api/addresses/transactions/0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45?page=1&limit=20" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -156,16 +164,16 @@ curl -X GET "http://localhost:8090/api/addresses/0x69EE9a32109EE1CC8c95b49Ad1D4d
 {
   "transactions": [
     {
+      "block_number": 1,
       "hash": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-      "from": "0x69ee9a32109ee1cc8c95b49ad1d4ddaebb46db45",
-      "to": "0xcdf1effd70cecb41ba0b4c41eb13d263578a4cc2",
-      "value": 0,
-      "type": 0,
-      "timestamp": 1761045000,
-      "chain_id": 7000700,
+      "from": "0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45",
+      "to": "0xCdf1eFFD70cecB41bA0b4c41eB13D263578a4cC2",
+      "value": "0x0",
       "nonce": 0,
       "gas_limit": 21000,
-      "gas_price": 20000000000
+      "gas_price": "0x4a817c800",
+      "type": 0,
+      "timestamp": 1761045000
     }
   ],
   "pagination": {
@@ -197,6 +205,7 @@ Retrieves a paginated list of all blocks in the blockchain.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/block/all?page=1&limit=10" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -260,6 +269,7 @@ Retrieves a specific block by its hash.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/block/id/0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -276,22 +286,21 @@ Retrieves a specific block by its block number.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/block/number/1" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
-### Get Latest Blocks
-Retrieves the most recent blocks up to a specified count.
+### Get Latest Block
+Retrieves the most recent block.
 
-**Endpoint:** `GET /api/block/latest/{count}`
+**Endpoint:** `GET /api/block/latest`
 
-**Description:** Returns the latest N blocks (maximum 100 blocks at a time).
-
-**Path Parameters:**
-- `count`: Number of latest blocks to return (max: 100)
+**Description:** Returns the latest block, in the same format as the other block endpoints. Use `GET /api/block/all` to page through recent blocks.
 
 **Curl Example:**
 ```bash
-curl -X GET "http://localhost:8090/api/block/latest/10" \
+curl -X GET "http://localhost:8090/api/block/latest" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -308,6 +317,7 @@ Retrieves blocks that are missing from a given block number to the latest block.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/block/missing/1" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -321,6 +331,7 @@ Checks the health status of the block service.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/block/health" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -331,7 +342,7 @@ curl -X GET "http://localhost:8090/api/block/health" \
 ### List All Transactions
 Retrieves a paginated list of all transactions in the blockchain.
 
-**Endpoint:** `GET /api/block/transactions/all`
+**Endpoint:** `GET /api/transactions/all`
 
 **Description:** Returns all transactions with pagination support, ordered by timestamp (newest first).
 
@@ -341,7 +352,8 @@ Retrieves a paginated list of all transactions in the blockchain.
 
 **Curl Example:**
 ```bash
-curl -X GET "http://localhost:8090/api/block/transactions/all?page=1&limit=10" \
+curl -X GET "http://localhost:8090/api/transactions/all?page=1&limit=10" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -387,6 +399,39 @@ Retrieves detailed information about a specific transaction.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/block/transactions/0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/json"
+```
+
+### List Recent Transactions by Block
+Retrieves transactions block by block, starting from the latest block and going backwards.
+
+**Endpoint:** `GET /api/transactions/blocks/all`
+
+**Description:** Returns a page of transactions collected from the newest blocks first. The response also carries `latest_block_number`.
+
+**Query Parameters:**
+- `page` (optional): Page number (default: 1)
+- `limit` (optional): Items per page (default: 20, max: 100)
+
+**Curl Example:**
+```bash
+curl -X GET "http://localhost:8090/api/transactions/blocks/all?page=1&limit=20" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/json"
+```
+
+### Get Transaction Status
+Retrieves the lifecycle status of a transaction.
+
+**Endpoint:** `GET /api/block/transactions/{hash}/status`
+
+**Description:** Returns `status` (`QUEUED`, `PENDING`, `EXECUTING`, `SUCCESS`, `FAILED` or `UNKNOWN`), `found`, `source` (`chain`, `registry` or `none`) and, when known, `block_number`, `consensus`, `reason` and `updated_at`.
+
+**Curl Example:**
+```bash
+curl -X GET "http://localhost:8090/api/block/transactions/0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef/status" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -403,6 +448,7 @@ Retrieves all transactions within a specific block.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/block/transactions/block/1" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -419,11 +465,12 @@ Retrieves a paginated list of all Decentralized Identifiers (DIDs) in the networ
 
 **Query Parameters:**
 - `page` (optional): Page number (default: 1)
-- `limit` (optional): Items per page (default: 20, max: 100)
+- `limit` (optional): Items per page (default: 10, max: 100)
 
 **Curl Example:**
 ```bash
-curl -X GET "http://localhost:8090/api/did/all/?page=1&limit=20" \
+curl -X GET "http://localhost:8090/api/did/all/?page=1&limit=10" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -435,11 +482,14 @@ Retrieves detailed information about specific DIDs.
 **Description:** Returns detailed information about one or more DIDs specified in query parameters.
 
 **Query Parameters:**
-- `did` (required): DID string(s) to retrieve details for
+- `dids` (required): DID to retrieve details for. Repeat the parameter for several DIDs (`?dids=...&dids=...`), up to 100 per request.
+
+Returns a JSON array of account documents. A DID that does not exist returns `404`.
 
 **Curl Example:**
 ```bash
-curl -X GET "http://localhost:8090/api/did/details?did=did:jmdt:metamask:0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45" \
+curl -X GET "http://localhost:8090/api/did/details?dids=did:jmdt:metamask:0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -456,6 +506,7 @@ Retrieves DID information associated with a specific address.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/did/details/pubaddr?addr=0x69EE9a32109EE1CC8c95b49Ad1D4dDAEBb46Db45" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
@@ -469,40 +520,41 @@ Checks the health status of the DID service.
 **Curl Example:**
 ```bash
 curl -X GET "http://localhost:8090/api/did/health" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json"
 ```
 
 ---
 
-## WebSocket Endpoints
+## Streaming Endpoints
+
+Both streams use Server-Sent Events (`text/event-stream`) over plain HTTP, not
+WebSocket. Each event is named `message` and its data is a JSON object
+`{"event": "<type>", "data": ...}`. Both need the `Authorization` header, so use a
+client that can set headers (the browser `EventSource` API cannot).
 
 ### Stream Real-time Blocks
-Establishes a WebSocket connection to receive real-time block updates.
+**Endpoint:** `GET /api/sockets/blocks`
 
-**Endpoint:** `WS /api/sockets/blocks`
+**Description:** Streams `new_blocks` events as blocks are added. Transaction
+`tx_status` events are sent on this stream too.
 
-**Description:** Provides a WebSocket connection that streams new blocks as they are added to the blockchain in real-time.
+**Curl Example:**
+```bash
+curl -N "http://localhost:8090/api/sockets/blocks" \
+  -H "Authorization: Bearer $TOKEN"
+```
 
-**WebSocket Example:**
-```javascript
-const ws = new WebSocket('ws://localhost:8090/api/sockets/blocks');
+### Stream Transaction Status
+**Endpoint:** `GET /api/block/transactions/stream/{hash}`
 
-ws.onopen = function(event) {
-    console.log('Connected to block stream');
-};
+**Description:** Streams `tx_status` events for one transaction as it moves
+through its lifecycle stages.
 
-ws.onmessage = function(event) {
-    const block = JSON.parse(event.data);
-    console.log('New block received:', block);
-};
-
-ws.onerror = function(error) {
-    console.error('WebSocket error:', error);
-};
-
-ws.onclose = function(event) {
-    console.log('WebSocket connection closed');
-};
+**Curl Example:**
+```bash
+curl -N "http://localhost:8090/api/block/transactions/stream/0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 ---
@@ -534,8 +586,12 @@ ws.onclose = function(event) {
 
 ### Error Codes
 - `400`: Bad Request - Invalid parameters or malformed requests
+- `401`: Unauthorized - Wrong API key on `POST /api/auth/token`
+- `403`: Forbidden - Missing or invalid bearer token on a protected route
 - `404`: Not Found - Resource not found
+- `429`: Too Many Requests - Rate limit exceeded; see the `Retry-After` header
 - `500`: Internal Server Error - Server-side errors
+- `503`: Service Unavailable - Explorer auth secrets not configured, or the transaction index is temporarily unavailable
 
 ---
 
@@ -622,41 +678,39 @@ Block objects contain the following fields:
 #!/bin/bash
 
 BASE_URL="http://localhost:8090"
+API_KEY="<your explorer_api_key>"
 
 echo "Testing JMDT Blockchain Explorer API"
 echo "=================================="
 
+TOKEN=$(curl -s -X POST "$BASE_URL/api/auth/token" \
+  -H "Content-Type: application/json" \
+  -d "{\"api_key\": \"$API_KEY\"}" | jq -r '.token')
+AUTH="Authorization: Bearer $TOKEN"
+
 # Test statistics
 echo "1. Testing statistics endpoint..."
-curl -s "$BASE_URL/api/stats/" | jq '.'
-
-# Test addresses
-echo -e "\n2. Testing addresses endpoint..."
-curl -s "$BASE_URL/api/addresses/" | jq '.'
+curl -s -H "$AUTH" "$BASE_URL/api/stats/" | jq '.'
 
 # Test blocks
-echo -e "\n3. Testing blocks endpoint..."
-curl -s "$BASE_URL/api/block/all" | jq '.'
+echo -e "\n2. Testing blocks endpoint..."
+curl -s -H "$AUTH" "$BASE_URL/api/block/all" | jq '.'
 
 # Test transactions
-echo -e "\n4. Testing transactions endpoint..."
-curl -s "$BASE_URL/api/block/transactions/all" | jq '.'
+echo -e "\n3. Testing transactions endpoint..."
+curl -s -H "$AUTH" "$BASE_URL/api/transactions/all" | jq '.'
 
-# Test specific address details
-echo -e "\n5. Testing address details..."
-ADDRESS=$(curl -s "$BASE_URL/api/addresses/" | jq -r '.addresses[0].address')
-curl -s "$BASE_URL/api/addresses/$ADDRESS" | jq '.'
+# Test address transactions
+echo -e "\n4. Testing address transactions..."
+ADDRESS=$(curl -s -H "$AUTH" "$BASE_URL/api/transactions/all" | jq -r '.transactions[0].from')
+curl -s -H "$AUTH" "$BASE_URL/api/addresses/transactions/$ADDRESS" | jq '.'
 
 echo -e "\nAPI testing completed!"
 ```
 
-### Web Interface Access
-The explorer also provides a web interface accessible at:
-```
-http://localhost:8090
-```
-
-This interface provides a user-friendly way to browse addresses, transactions, and blocks without needing to use curl commands.
+### Root URL
+The node serves no web interface. `GET http://localhost:8090/` returns only a small
+JSON liveness response (see [Public endpoints](#public-endpoints)).
 
 ---
 
@@ -667,7 +721,7 @@ This interface provides a user-friendly way to browse addresses, transactions, a
 - All hash values are in hex format
 - Pagination is available on all list endpoints
 - The API supports CORS for web applications
-- WebSocket connections are available for real-time updates
+- Server-Sent Event streams are available for real-time updates
 - All endpoints return JSON responses
 - Error responses include descriptive error messages
 
