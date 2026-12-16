@@ -8,6 +8,11 @@ Restoring authenticity in digital infrastructure by privately verifying humans, 
 
 [![CERT-IN Security Audit](https://img.shields.io/badge/CERT--IN_Audit-Passed-brightgreen?logo=shield&logoColor=white)](./audits/2026-03-terasoft-certin-vapt/VERIFICATION.md)
 [![Auditor](https://img.shields.io/badge/Auditor-Terasoft_Technologies-blue)](./audits/2026-03-terasoft-certin-vapt/TERA_CERT-IN_03_2026_CR_16_Certificate.pdf)
+[![CI](https://github.com/JupiterMetaLabs/jmdn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JupiterMetaLabs/jmdn/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/JupiterMetaLabs/jmdn?include_prereleases)](https://github.com/JupiterMetaLabs/jmdn/releases)
+[![License](https://img.shields.io/github/license/JupiterMetaLabs/jmdn)](./LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/JupiterMetaLabs/jmdn)](./go.mod)
+[![Whitepaper](https://img.shields.io/badge/Whitepaper-v3.0-blueviolet)](./docs/JMDT-WP.pdf)
 
 Jupiter Meta Data Token Chain (JMDT) is a modular, Ethereum-based Layer 2 (L2) blockchain protocol designed to address the scalability, privacy, and compliance limitations of traditional blockchain systems. Built with Zero-Knowledge Proofs (ZKPs), Decentralized Identity (DID), and our own proprietary Asynchronous Validation Consensus (AVC), JMDT delivers a high-performance, privacy-preserving infrastructure tailored for both decentralized applications and enterprise-grade solutions.
 
