@@ -37,7 +37,7 @@ flowchart LR
    attaches an Auspex proof and submits the block to a node through
    `BlockService.ProcessBlock` (gRPC) or `POST /api/process-block` (HTTP). The
    node rejects a block that has no transactions or is not marked `verified`,
-   refuses a height that is already committed or already in consensus
+   refuses a height that is already committed, or already in consensus
    (`internal/proposalguard/`), and can return transactions it refuses so that
    Ordo requeues or drops them.
 3. The sequencer (`Sequencer/`) runs consensus on the accepted block and asks a
@@ -67,11 +67,15 @@ ThebeDB is the only storage backend.
 - **Redis**: account sync queue.
 
 `DB_OPs/` holds the node's storage operations (accounts, blocks, receipts,
-consensus lock ledger, sync anchor, equivocation store). `thebesync/` applies
-blocks received during catch-up. `internal/syncmonitor/` periodically compares
-local state with the seed node's view and triggers catch-up when the node falls
-behind. `FastsyncV2/` holds the full-sync engine, currently disabled by default
-(`fastsync.enabled: false`).
+consensus lock ledger, sync anchor, equivocation store). ThebeSync, the
+catch-up engine that replaced the immudb-era FastSync in v3, is `thebesync/`: it
+adapts the JMDN-FastSync library and applies blocks received from peers.
+`internal/syncmonitor/` periodically compares local state with the seed node's
+view (or a sample of peers) and triggers catch-up when the node falls behind.
+Both are opt-in: the shipped configs set `fastsync.enabled: false` (the settings
+keep the old name), and catch-up also needs `fastsync.enable_catchup` (never on
+the sequencer). `FastsyncV2/` is the retired FastSync engine; it is kept only to
+serve legacy nodes (`fastsync.serve_legacy`).
 
 ## Consensus details
 
