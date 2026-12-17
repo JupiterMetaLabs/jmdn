@@ -65,7 +65,7 @@ done
 
 # The four lines of the contract with jmdt-ops, verbatim.
 CONTRACT_LINES='$nrconf{override_rc}{qr(^jmdn\.service$)} = 0;
-$nrconf{override_rc}{qr(^jmdt-orchestrator\.service$)} = 0;
+$nrconf{override_rc}{qr(^(jmdt-)?orchestrator\.service$)} = 0;
 $nrconf{override_rc}{qr(^postgresql(@.+)?\.service$)} = 0;
 $nrconf{override_rc}{qr(^redis(-server)?\.service$)} = 0;'
 
@@ -157,6 +157,11 @@ bad "value not 0" "$(sed '0,/ = 0;$/s// = 1;/' "${WORK}/release.conf")"
 bad "extra key" "$(cat "${WORK}/release.conf"; echo '$nrconf{override_rc}{qr(^ssh\.service$)} = 0;')"
 bad "override_rc replaced by a non-hash" "$(cat "${WORK}/release.conf"; echo '$nrconf{override_rc} = 1;')"
 bad "regex changed" "$(sed 's/qr(^jmdn\\.service\$)/qr(jmdn)/' "${WORK}/release.conf")"
+# The first version of the file (jmdn v3.0.0-beta.8): its orchestrator entry named only
+# jmdt-orchestrator.service, which misses the sequencer's unit orchestrator.service.
+FIRST_VERSION_LINE='$nrconf{override_rc}{qr(^jmdt-orchestrator\.service$)} = 0;'
+sed 's/qr(^(jmdt-)?orchestrator\\.service\$)/qr(^jmdt-orchestrator\\.service$)/' "${WORK}/release.conf" > "${WORK}/first-version.conf"
+bad "first version (jmdt-orchestrator only)" "$(cat "${WORK}/first-version.conf")"
 bad "dies" "$(cat "${WORK}/release.conf"; echo 'die "boom";')"
 
 begin "needrestart not installed: install is a no-op with a note, exit 0"
@@ -250,6 +255,22 @@ expect_no_mktemp
 end
 
 begin "install, override lines differ: rewritten to this release's file"
+run --
+expect_rc 0
+expect_out "replacing ${FILE}"
+expect_installed
+expect_no_side_files
+end
+
+begin "the first version installed (jmdt-orchestrator only): --check exits 11 showing the orchestrator line, install rewrites it"
+reset_nr; mkdir -p "${CONFD}"
+cp "${WORK}/first-version.conf" "${FILE}"; chmod 644 "${FILE}"
+grep -qxF "${FIRST_VERSION_LINE}" "${FILE}" || fail "fixture is not the first version"
+run -- --check
+expect_rc 11
+expect_out "differs: content"
+expect_out "-${FIRST_VERSION_LINE}"
+expect_out '+$nrconf{override_rc}{qr(^(jmdt-)?orchestrator\.service$)} = 0;'
 run --
 expect_rc 0
 expect_out "replacing ${FILE}"

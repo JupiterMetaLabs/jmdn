@@ -16,7 +16,9 @@
 # installs
 #   /etc/needrestart/conf.d/50-jmdn-no-autorestart.conf   (0644 root:root)
 # which sets needrestart's override_rc to 0 for jmdn.service,
-# jmdt-orchestrator.service, postgresql[@...].service and redis[-server].service:
+# orchestrator.service (the sequencer's orchestrator unit; also
+# jmdt-orchestrator.service, the name the first version of the file used),
+# postgresql[@...].service and redis[-server].service:
 # needrestart never restarts them and lists them as deferred instead
 # (`sudo needrestart -r l`); the operator restarts them, one node at a time.
 # needrestart reads /etc/needrestart/conf.d/*.conf after its main config
@@ -130,7 +132,7 @@ render_override() {
 # back (on the managed fleet, change it in jmdt-ops instead).
 # See GETTING_STARTED.md, "Automatic restarts after package upgrades".
 $nrconf{override_rc}{qr(^jmdn\.service$)} = 0;
-$nrconf{override_rc}{qr(^jmdt-orchestrator\.service$)} = 0;
+$nrconf{override_rc}{qr(^(jmdt-)?orchestrator\.service$)} = 0;
 $nrconf{override_rc}{qr(^postgresql(@.+)?\.service$)} = 0;
 $nrconf{override_rc}{qr(^redis(-server)?\.service$)} = 0;
 EOF
@@ -156,7 +158,7 @@ validate_override() {
         ref($o) eq "HASH" or die "override_rc is not a hash reference\n";
         my @want = (
             qr(^jmdn\.service$),
-            qr(^jmdt-orchestrator\.service$),
+            qr(^(jmdt-)?orchestrator\.service$),
             qr(^postgresql(@.+)?\.service$),
             qr(^redis(-server)?\.service$),
         );
@@ -169,13 +171,14 @@ validate_override() {
             $want{$k} or die "unexpected override_rc key $k\n";
         }
         # needrestart takes the first matching regex in lexical order.
-        for my $svc (qw(jmdn.service jmdt-orchestrator.service postgresql.service
+        for my $svc (qw(jmdn.service orchestrator.service jmdt-orchestrator.service postgresql.service
                         postgresql@18-main.service redis.service redis-server.service)) {
             my ($m) = grep { $svc =~ /$_/ } sort keys %$o;
             defined $m or die "no override_rc entry matches $svc\n";
             $o->{$m} eq "0" or die "$svc is matched by $m, which is not 0\n";
         }
-        for my $svc (qw(jmdn-other.service xjmdn.service postgresql-x.service redis-sentinel.service ssh.service)) {
+        for my $svc (qw(jmdn-other.service xjmdn.service postgresql-x.service redis-sentinel.service ssh.service
+                        orchestrator-x.service xorchestrator.service jmdt-orchestrator-x.service)) {
             !grep({ $svc =~ /$_/ } keys %$o) or die "an override_rc entry also matches $svc\n";
         }
     ' "${file}"
@@ -334,6 +337,6 @@ if [ "${state}" != absent ]; then
 fi
 mv -f "${NR_TMP}" "${NR_FILE}"
 trap - EXIT
-log_ok "Installed ${NR_FILE}: needrestart will not restart jmdn, jmdt-orchestrator, PostgreSQL or Redis (it lists them as deferred). No service was restarted."
+log_ok "Installed ${NR_FILE}: needrestart will not restart jmdn, the orchestrator, PostgreSQL or Redis (it lists them as deferred). No service was restarted."
 warn_if_conf_d_not_read
 exit 0
