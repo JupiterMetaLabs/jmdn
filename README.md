@@ -89,7 +89,7 @@ Package layout and the details of each step are in [ARCHITECTURE.md](./ARCHITECT
 
 ## Roadmap
 
-These are designed but not built yet; target dates are in Section 15 of the [whitepaper](./docs/JMDT-WP.pdf):
+These are designed but not built yet; target dates are in Section 14 of the [whitepaper](./docs/JMDT-WP.pdf):
 
 - the Layer 3 DAG for per-organisation private networks;
 - verifying Auspex proofs on Ethereum, and extending them to validity proofs;

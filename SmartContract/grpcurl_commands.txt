@@ -53,7 +53,7 @@ grpcurl -plaintext $PROTO \
 # "abi": "[{\"inputs\":[],\"name\":\"message\",\"outputs\":[{\"internalType\":\"string\",\"name\":\"\",\"type\":\"string\"}],\"stateMutability\":\"view\",\"type\":\"function\"}]"
 
 # Save the response! You'll need:
-# - result.contract_address
+# - result.contractAddress (grpcurl prints field names in camelCase)
 
 ================================================================================
 3. GET CONTRACT CODE (Verify ABI was stored)
@@ -229,7 +229,7 @@ jq -n --arg c "0x123..." --arg b "$BYTECODE" --arg a "$ABI" \
   | grpcurl -plaintext $PROTO -d @ localhost:15056 smartcontract.SmartContractService/DeployContract > deploy.json
 
 # Step 4: Get contract address
-CONTRACT_ADDR=$(cat deploy.json | jq -r '.result.contract_address')
+CONTRACT_ADDR=$(cat deploy.json | jq -r '.result.contractAddress')
 
 # Step 5: Verify ABI stored
 grpcurl -plaintext $PROTO -d "{\"contract_address\":\"$CONTRACT_ADDR\"}" localhost:15056 smartcontract.SmartContractService/GetContractCode
