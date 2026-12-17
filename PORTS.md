@@ -163,7 +163,7 @@ The Dockerfile's `EXPOSE` line lists `15000`, `15000/udp`, `8090`, `15050`, `150
 - **Port**: `19090` (`ports.thebe_debug`; bind `binds.thebe_debug`, default `127.0.0.1`). Started alongside the Facade, only when `ports.facade` is also above 0.
 - **Protocol**: HTTP: read-only ThebeDB routes under `/debug/thebe/` (status, blocks, transactions, accounts, snapshots).
 - **Code Reference**: `gETH/Facade/rpc/debug_server.go`, `gETH/Facade/rpc/thebe_read_routes.go`
-- **Auth**: none, with permissive CORS. The server rewrites an empty or wildcard bind (`0.0.0.0`, `::`) to `127.0.0.1`.
+- **Auth**: none, with permissive CORS. The server rewrites an empty or wildcard bind (empty, `0.0.0.0` or `[::]`) to `127.0.0.1`; any other address is used as given. Write the IPv6 wildcard with brackets: a bare `::` produces an address the server cannot parse, so the debug server does not start and only logs an error.
 - **Recommendation**: Keep on loopback and reach it over an SSH tunnel. Set `ports.thebe_debug: 0` to disable.
 
 ---

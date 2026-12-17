@@ -329,7 +329,7 @@ Checks the health status of the block service.
 
 **Endpoint:** `GET /api/block/health`
 
-**Description:** Returns the health status of the block-related services.
+**Description:** Liveness check only. It currently always returns `200` with an empty `{}` body, even when the block database is unavailable, so it does not prove the database is reachable.
 
 **Curl Example:**
 ```bash
@@ -518,7 +518,7 @@ Checks the health status of the DID service.
 
 **Endpoint:** `GET /api/did/health`
 
-**Description:** Returns the health status of the DID-related services.
+**Description:** Liveness check only. It currently always returns `200` with an empty `{}` body, even when the accounts database is unavailable, so it does not prove the database is reachable.
 
 **Curl Example:**
 ```bash

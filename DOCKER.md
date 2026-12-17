@@ -1073,17 +1073,23 @@ docker compose restart jmdn      # entrypoint generates fresh self-signed certs
 
 ### Manual catchup sync
 
-If the node bootstrapped but is missing recent blocks (produced after the snapshot was taken):
+If the node bootstrapped but is missing recent blocks (produced after the snapshot was taken), there are two ways to catch up.
+
+**Automatically:** set `fastsync.enabled: true` and `fastsync.enable_catchup: true` in `jmdn.yaml` and restart. The SyncMonitor then checks the chain tip and catches up from peers on its own. Both are `false` in the shipped configs, and with `fastsync.enabled: false` the node logs "sync monitor not started".
+
+**By hand:** `-cmd catchup` is a client of the node's CLI gRPC server, which is off in every shipped config (`ports.cli: 0`). Turn it on first, or the command fails with a connection error:
+
+1. In `jmdn.yaml`, set `ports.cli: 15053` and keep `binds.cli: "127.0.0.1"` (the CLI port has no authentication).
+2. Restart the node: `docker compose restart jmdn`.
+3. Run the catch-up against a peer:
 
 ```bash
 docker exec -it jmdn jmdn -cmd catchup \
-  /ip4/<peer-ip>/tcp/15000/p2p/<peer-id> \
-  <from_block>            # e.g. bootstrapTip + 1
-
-docker logs --tail 100 -f jmdn    # look for "[CatchUpSync] done in …"
+  /ip4/<peer-ip>/tcp/15000/p2p/<peer-id>
+# prints "CatchUpSync completed in …" when done
 ```
 
-After that, the SyncMonitor keeps the node in sync automatically only when `fastsync.enabled` is `true` (it is `false` in the shipped configs, and the node then logs "sync monitor not started"). Automatic catch-up also needs `fastsync.enable_catchup: true`; with it `false`, the monitor only reports and you run `catchup` by hand as above.
+ThebeSync works out the missing range from the local tip, so no starting block is needed (a second argument is accepted but ignored). Set `ports.cli` back to `0` and restart when you are done. See [CLI_COMMANDS.md](./CLI_COMMANDS.md#enabling-the-cli-port).
 
 ### Transaction-address lookups returning 503
 

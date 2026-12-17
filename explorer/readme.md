@@ -84,8 +84,7 @@ Real-time data streaming over Server-Sent Events:
 **File:** `health.go`
 
 Health check endpoints:
-- `/api/block/health`: block database check (requires a token)
-- `/api/did/health`: accounts database check (requires a token)
+- `/api/block/health` and `/api/did/health` (require a token). These are liveness checks only: today they always return `200` with an empty `{}` body, even when the database handle is missing, so do not use them as a database readiness probe.
 
 The unauthenticated liveness check is `GET /`, served from `api.go`.
 

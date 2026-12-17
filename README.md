@@ -93,9 +93,10 @@ These are designed but not built yet; target dates are in Section 15 of the [whi
 
 - the Layer 3 DAG for per-organisation private networks;
 - verifying Auspex proofs on Ethereum, and extending them to validity proofs;
-- staking and slashing on mainnet (built, off by default);
 - on-chain governance by JMDT holders;
 - decentralised block production by rotating JMDN proposers.
+
+Staking and slashing are built but off by default; turning them on for mainnet is planned for Q4 2027.
 
 ## Running a Node
 
