@@ -2,6 +2,7 @@ package Types
 
 import (
 	"math/big"
+	"time"
 
 	"gossipnode/config"
 )
@@ -33,6 +34,17 @@ type Block struct {
 type BlockHashEntry struct {
 	Number uint64
 	Hash   []byte
+}
+
+// DIDRecord is the account a DID names (jmdt_getDID). DID is the value the
+// node stored, which can differ in case from the DID asked for. Address is
+// EIP-55 checksummed. Created and Updated are UTC, zero when not stored.
+type DIDRecord struct {
+	DID         string
+	Address     string
+	AccountType string
+	Created     time.Time
+	Updated     time.Time
 }
 
 type BlockHeader struct {

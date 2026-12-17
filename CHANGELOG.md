@@ -7,6 +7,10 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **New RPC method `jmdt_getDID(did)` returns the account a DID names, or `null`.** It makes the one indexed account read the DID gRPC service's `GetDID` makes (`DB_OPs.GetAccountByDID`, case-insensitive), so a DID resolver (the Universal Resolver's `did:jmdt` driver) can use a public RPC node instead of the DID port, which needs TLS and a token. The result is `{"did","address","accountType","created","updated"}`: the DID as stored, the EIP-55 address, `did` or `publickey`, and RFC 3339 UTC times (left out when not stored; stored seconds and nanoseconds are both read correctly). No balance or nonce. The param must be a string that starts with `did:`, at most 256 bytes, printable ASCII with no spaces, or the call is `-32602`. A database failure is `-32000`, never `null` (`GetDID` answers any read failure as `exists: false`). Same rate limit and access line as other methods. Docs: `docs/rpc-jmdt.md`. Tests: `gETH/Facade/rpc/did_test.go`, `gETH/Facade/Service/did_test.go`.
+
 ## [3.0.0-beta.8] - 2026-12-14
 
 Contract value rules behind a fleet-agreed activation height, `consensus.contract_value_rules_height`, which this upgrade turns on at block **29050**; a faster per-block state fingerprint, paid for by a one-time, write-blocking rebuild of one accounts index at the first start, under a startup migration that retries a lock conflict instead of hanging; Ethereum's receipts root in RPC block responses (`receiptsRoot` changes for every block, empty blocks included); `jmdt_getBlockHashes`; node-status and pubsub metrics; Go 1.27.5 for the advisories of 2026-12-08/09; and follow-ups to the beta.7 handler-leak fix. Every node that applies blocks (sequencer, validators, RPC, exchange and public operators' nodes) must carry that height (`29050`) before the chain reaches it; `consensus.tx_gas_rules_height` stays `0`. The orchestrator release with `tx_refused` handling must be deployed before this build reaches a sequencer. Block hash, consensus hash and state fingerprint definitions are unchanged.
