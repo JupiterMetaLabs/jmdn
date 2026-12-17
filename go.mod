@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/JupiterMetaLabs/JMDN-FastSync v0.1.0-v3base.6
-	github.com/JupiterMetaLabs/ThebeDB v0.2.0
+	github.com/JupiterMetaLabs/ThebeDB v0.2.1
 	github.com/JupiterMetaLabs/avc v0.1.0
 	github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.6
 	github.com/JupiterMetaLabs/ion v0.5.1
@@ -106,8 +106,8 @@ require (
 	github.com/jackc/pglogrepl v0.0.0-20260401131349-e37c41485510 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/pgx/v5 v5.11.0 // indirect
-	github.com/jackc/puddle/v2 v2.2.2 // indirect
+	github.com/jackc/pgx/v5 v5.13.0 // indirect
+	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jackpal/go-nat-pmp v1.0.2 // indirect
 	github.com/jbenet/go-temp-err-catcher v0.1.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
