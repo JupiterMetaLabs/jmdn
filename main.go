@@ -1036,12 +1036,14 @@ func main() {
 	// Start metrics server only when a metrics port is provided.
 	if cfg.Ports.Metrics > 0 {
 		metricsAddr := fmt.Sprintf("%s:%d", cfg.Binds.Metrics, cfg.Ports.Metrics)
-		metrics.StartMetricsServer(metricsAddr)
-		fmt.Printf(
-			config.ColorGreen+"\nMetrics available at "+config.ColorReset+"http://%s:%d/metrics\n",
-			cfg.Binds.Metrics,
-			cfg.Ports.Metrics,
-		)
+		// A listen failure is logged at ERROR by StartMetricsServer; the node runs on without /metrics.
+		if err := metrics.StartMetricsServer(metricsAddr); err == nil {
+			fmt.Printf( //nolint:forbidigo // CLI output: startup banner, printed only when the metrics listener is bound
+				config.ColorGreen+"\nMetrics available at "+config.ColorReset+"http://%s:%d/metrics\n",
+				cfg.Binds.Metrics,
+				cfg.Ports.Metrics,
+			)
+		}
 	} else if cfg.Features.GROTrack {
 		if logger := mainLogger(); logger != nil {
 			logger.Warn(context.Background(), "grotrack enabled but metrics port is not set; GRO tracking disabled")
