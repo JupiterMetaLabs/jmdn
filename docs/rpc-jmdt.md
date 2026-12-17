@@ -39,9 +39,11 @@ curl -s -X POST http://127.0.0.1:8545 -H 'Content-Type: application/json' \
 
 ## `jmdt_getDID`
 
-Returns the account a DID names, for DID resolvers such as the Universal Resolver's `did:jmdt` driver. It makes the one indexed account read that the DID gRPC service's `GetDID` makes (`DB_OPs.GetAccountByDID`), so a resolver can use a public RPC node instead of the DID port (`ports.did`, 15052), which needs TLS and a token.
+Returns the account a DID names, for DID resolvers such as the Universal Resolver's `did:jmdt` driver. It lets a resolver use a public RPC node instead of the DID port (`ports.did`, 15052), which needs TLS and a token.
 
-**Params:** `[did]`, a string that starts with `did:`, at most 256 bytes, printable ASCII with no spaces. Any DID method is accepted; the node only stores `did:jmdt:<issuer>:<address>` and, from the genesis seed, `did:jmdn:<address>`, so any other DID returns `null`.
+The node takes the address the DID ends in, reads that account with the same indexed, cached read `eth_getBalance` makes, and answers only if the account's stored DID is the DID asked for (compared without case). A DID that does not end in `0x` and 40 hex digits returns `null` with no database read. It does not use `GetDID`'s query (`DB_OPs.GetAccountByDID`), which no index serves for the DID column and so scans the accounts table.
+
+**Params:** `[did]`, a string that starts with `did:`, at most 256 bytes, printable ASCII with no spaces. Any DID method is accepted; the node only stores `did:jmdt:<issuer>:<address>` and, from the genesis seed, `did:jmdn:<address>`, so any other DID returns `null`. A DID whose address has an account with another DID (another issuer, or the legacy form) also returns `null`.
 
 **Result:** `null` when no account has that DID, otherwise:
 

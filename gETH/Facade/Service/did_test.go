@@ -13,73 +13,122 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-func withDIDAccountFn(t *testing.T, fn func(*config.PooledConnection, string) (*DB_OPs.Account, error)) {
+// withAccounts makes the address read answer from accounts (keyed by
+// address) and records each address asked for.
+func withAccounts(t *testing.T, accounts map[common.Address]*DB_OPs.Account, readErr error) *[]common.Address {
 	t.Helper()
-	old := didAccountFn
-	didAccountFn = fn
-	t.Cleanup(func() { didAccountFn = old })
+	var asked []common.Address
+	old := accountByAddressFn
+	accountByAddressFn = func(_ *config.PooledConnection, addr common.Address) (*DB_OPs.Account, error) {
+		asked = append(asked, addr)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if a, ok := accounts[addr]; ok {
+			return a, nil
+		}
+		return nil, fmt.Errorf("GetAccount(%s): %w", addr.Hex(), errors.New("sql: no rows in result set"))
+	}
+	t.Cleanup(func() { accountByAddressFn = old })
+	return &asked
 }
 
-const svcTestDID = "did:jmdt:metamask:0x930Bb547D78d08114732977e80763B2E145f0E39"
+var (
+	svcAddr    = common.HexToAddress("0x930bb547d78d08114732977e80763b2e145f0e39")
+	svcTestDID = "did:jmdt:metamask:0x930Bb547D78d08114732977e80763B2E145f0E39"
+	created    = time.Date(2026, 12, 10, 8, 30, 0, 0, time.UTC)
+	updated    = time.Date(2026, 12, 16, 9, 0, 5, 123456789, time.UTC)
+)
 
-func TestDIDAccount_Found(t *testing.T) {
-	created := time.Date(2026, 12, 10, 8, 30, 0, 0, time.UTC)
-	updated := time.Date(2026, 12, 16, 9, 0, 5, 123456789, time.UTC)
-	var asked string
-	withDIDAccountFn(t, func(_ *config.PooledConnection, did string) (*DB_OPs.Account, error) {
-		asked = did
-		return &DB_OPs.Account{
+func svcAccounts() map[common.Address]*DB_OPs.Account {
+	return map[common.Address]*DB_OPs.Account{
+		svcAddr: {
 			DIDAddress:  svcTestDID,
-			Address:     common.HexToAddress("0x930bb547d78d08114732977e80763b2e145f0e39"),
+			Address:     svcAddr,
 			AccountType: "did",
 			CreatedAt:   created.Unix(),     // seconds, as block apply stamps
 			UpdatedAt:   updated.UnixNano(), // nanoseconds, as sync stamps
-		}, nil
-	})
-	rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), "did:jmdt:metamask:0x930bb547d78d08114732977e80763b2e145f0e39")
-	if err != nil || rec == nil {
-		t.Fatalf("got %+v, %v", rec, err)
+		},
 	}
-	if asked != "did:jmdt:metamask:0x930bb547d78d08114732977e80763b2e145f0e39" {
-		t.Fatalf("read asked for %q", asked)
+}
+
+func TestDIDAccount_Found(t *testing.T) {
+	for _, did := range []string{
+		svcTestDID,
+		"did:jmdt:metamask:0x930bb547d78d08114732977e80763b2e145f0e39",
+		"DID:JMDT:METAMASK:0x930BB547D78D08114732977E80763B2E145F0E39",
+	} {
+		asked := withAccounts(t, svcAccounts(), nil)
+		rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), did)
+		if err != nil || rec == nil {
+			t.Fatalf("%s: got %+v, %v", did, rec, err)
+		}
+		if len(*asked) != 1 || (*asked)[0] != svcAddr {
+			t.Fatalf("%s: read asked for %v, want one read of %s", did, *asked, svcAddr.Hex())
+		}
+		if rec.DID != svcTestDID || rec.Address != "0x930Bb547D78d08114732977e80763B2E145f0E39" || rec.AccountType != "did" {
+			t.Fatalf("record %+v", rec)
+		}
+		if !rec.Created.Equal(created) || !rec.Updated.Equal(updated.Truncate(time.Second)) {
+			t.Fatalf("times %v / %v, want %v / %v", rec.Created, rec.Updated, created, updated.Truncate(time.Second))
+		}
 	}
-	if rec.DID != svcTestDID || rec.Address != "0x930Bb547D78d08114732977e80763B2E145f0E39" || rec.AccountType != "did" {
-		t.Fatalf("record %+v", rec)
+}
+
+// The account exists but its stored DID is another one (another issuer, or
+// none): not an answer for this DID.
+func TestDIDAccount_OtherDIDIsNull(t *testing.T) {
+	for _, did := range []string{
+		"did:jmdt:superj:0x930Bb547D78d08114732977e80763B2E145f0E39",
+		"did:jmdn:0x930bb547d78d08114732977e80763b2e145f0e39",
+		"did:other:0x930Bb547D78d08114732977e80763B2E145f0E39",
+	} {
+		withAccounts(t, svcAccounts(), nil)
+		rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), did)
+		if rec != nil || err != nil {
+			t.Fatalf("%s: got %+v, %v; want nil, nil", did, rec, err)
+		}
 	}
-	if !rec.Created.Equal(created) || !rec.Updated.Equal(updated.Truncate(time.Second)) {
-		t.Fatalf("times %v / %v, want %v / %v", rec.Created, rec.Updated, created, updated.Truncate(time.Second))
+	accts := svcAccounts()
+	accts[svcAddr].DIDAddress = ""
+	withAccounts(t, accts, nil)
+	if rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), svcTestDID); rec != nil || err != nil {
+		t.Fatalf("account without DID: got %+v, %v", rec, err)
+	}
+}
+
+// A DID that does not end in an address is null with no read at all.
+func TestDIDAccount_NoAddressNoRead(t *testing.T) {
+	for _, did := range []string{
+		"did:jmdt:metamask",
+		"did:jmdt:metamask:0x1234",
+		"did:jmdt:metamask:0x930Bb547D78d08114732977e80763B2E145f0E39:extra",
+		"did:web:example.com",
+	} {
+		asked := withAccounts(t, svcAccounts(), nil)
+		rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), did)
+		if rec != nil || err != nil || len(*asked) != 0 {
+			t.Fatalf("%s: got %+v, %v after %d reads; want nil, nil, no read", did, rec, err, len(*asked))
+		}
 	}
 }
 
 func TestDIDAccount_NotFound(t *testing.T) {
-	for _, e := range []error{
-		DB_OPs.ErrNotFound,
-		fmt.Errorf("GetAccountByDID(x): %w", errors.New("sql: no rows in result set")),
-	} {
-		withDIDAccountFn(t, func(*config.PooledConnection, string) (*DB_OPs.Account, error) { return nil, e })
-		rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), svcTestDID)
-		if rec != nil || err != nil {
-			t.Fatalf("%v: got %+v, %v; want nil, nil", e, rec, err)
-		}
+	withAccounts(t, nil, nil)
+	if rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), svcTestDID); rec != nil || err != nil {
+		t.Fatalf("got %+v, %v; want nil, nil", rec, err)
+	}
+	withAccounts(t, nil, DB_OPs.ErrNotFound)
+	if rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), svcTestDID); rec != nil || err != nil {
+		t.Fatalf("key not found: got %+v, %v; want nil, nil", rec, err)
 	}
 }
 
 func TestDIDAccount_ReadError(t *testing.T) {
 	boom := errors.New("pq: connection refused")
-	withDIDAccountFn(t, func(*config.PooledConnection, string) (*DB_OPs.Account, error) { return nil, boom })
+	withAccounts(t, nil, boom)
 	rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), svcTestDID)
 	if rec != nil || !errors.Is(err, boom) {
 		t.Fatalf("got %+v, %v; want the read error", rec, err)
-	}
-}
-
-// A row whose stored DID is not the one asked for is not an answer.
-func TestDIDAccount_OtherRowIsNotFound(t *testing.T) {
-	withDIDAccountFn(t, func(*config.PooledConnection, string) (*DB_OPs.Account, error) {
-		return &DB_OPs.Account{DIDAddress: "", Address: common.HexToAddress("0x1")}, nil
-	})
-	rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), svcTestDID)
-	if rec != nil || err != nil {
-		t.Fatalf("got %+v, %v; want nil, nil", rec, err)
 	}
 }

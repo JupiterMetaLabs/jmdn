@@ -2,32 +2,49 @@ package Service
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
 	"gossipnode/DB_OPs"
 	"gossipnode/DB_OPs/store"
 	"gossipnode/gETH/Facade/Service/Types"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
-// didAccountFn is the DB read behind DIDAccount; a seam for tests. It is the
-// same read the DID gRPC service's GetDID uses.
-var didAccountFn = DB_OPs.GetAccountByDID
+// didAddressRe takes the account address from the end of a DID. Every DID
+// the node stores ends in its account's address: did:jmdt:<issuer>:<address>
+// (block apply) and did:jmdn:<address> (genesis seed).
+var didAddressRe = regexp.MustCompile(`:(0x[0-9a-fA-F]{40})$`)
 
-// DIDAccount implements jmdt_getDID: one indexed account read by DID
-// (DB_OPs.GetAccountByDID, case-insensitive). A missing account is (nil, nil);
+// accountByAddressFn is the DB read behind DIDAccount; a seam for tests. It is
+// the account read eth_getBalance and eth_getTransactionCount make: one
+// lookup on idx_accounts_address_lower_leaf, cached.
+var accountByAddressFn = DB_OPs.GetAccount
+
+// DIDAccount implements jmdt_getDID. It reads the account by the address the
+// DID ends in, then answers only if that account's stored DID is this DID
+// (compared without case, as DB_OPs.GetAccountByDID compares). A DID that does
+// not end in an address, or a missing or different account, is (nil, nil);
 // any other read failure is returned.
+//
+// It does not use DB_OPs.GetAccountByDID: that query's
+// LOWER(did_address) = ... OR LOWER(address) = ... has no index for its DID
+// arm, so it scans the accounts table, which a public RPC method must not do.
 func (s *ServiceImpl) DIDAccount(ctx context.Context, did string) (*Types.DIDRecord, error) {
-	acct, err := didAccountFn(nil, did)
+	m := didAddressRe.FindStringSubmatch(did)
+	if m == nil {
+		return nil, nil
+	}
+	acct, err := accountByAddressFn(nil, common.HexToAddress(m[1]))
 	if err != nil {
 		if DB_OPs.IsNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	// GetAccountByDID also matches the address column. A DID never equals an
-	// address, but only answer for a row whose stored DID is the one asked for.
-	if acct == nil || !strings.EqualFold(acct.DIDAddress, did) {
+	if acct == nil || acct.DIDAddress == "" || !strings.EqualFold(acct.DIDAddress, did) {
 		return nil, nil
 	}
 	return &Types.DIDRecord{
