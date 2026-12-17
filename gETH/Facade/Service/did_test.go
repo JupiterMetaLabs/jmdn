@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"gossipnode/DB_OPs"
-	"gossipnode/config"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -19,7 +18,7 @@ func withAccounts(t *testing.T, accounts map[common.Address]*DB_OPs.Account, rea
 	t.Helper()
 	var asked []common.Address
 	old := accountByAddressFn
-	accountByAddressFn = func(_ *config.PooledConnection, addr common.Address) (*DB_OPs.Account, error) {
+	accountByAddressFn = func(_ context.Context, addr common.Address) (*DB_OPs.Account, error) {
 		asked = append(asked, addr)
 		if readErr != nil {
 			return nil, readErr
@@ -133,5 +132,33 @@ func TestDIDAccount_ReadError(t *testing.T) {
 	rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), svcTestDID)
 	if rec != nil || !errors.Is(err, boom) {
 		t.Fatalf("got %+v, %v; want the read error", rec, err)
+	}
+}
+
+type didCtxKey struct{}
+
+// The read runs under the request's ctx, so a client that goes away ends it:
+// the read sees the caller's ctx (its values and its cancellation) and its
+// error comes back, not null.
+func TestDIDAccount_ReadUsesRequestContext(t *testing.T) {
+	var got context.Context
+	old := accountByAddressFn
+	accountByAddressFn = func(ctx context.Context, _ common.Address) (*DB_OPs.Account, error) {
+		got = ctx
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { accountByAddressFn = old })
+
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), didCtxKey{}, "req-1"))
+	cancel()
+	rec, err := (&ServiceImpl{}).DIDAccount(ctx, svcTestDID)
+	if got == nil {
+		t.Fatal("no read made")
+	}
+	if got.Value(didCtxKey{}) != "req-1" || !errors.Is(got.Err(), context.Canceled) {
+		t.Fatalf("read ctx value %v, err %v; want the request ctx (req-1, canceled)", got.Value(didCtxKey{}), got.Err())
+	}
+	if rec != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %+v, %v; want nil and context.Canceled", rec, err)
 	}
 }

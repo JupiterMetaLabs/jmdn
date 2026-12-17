@@ -22,8 +22,11 @@ var didAddressRe = regexp.MustCompile(`:(0[xX][0-9a-fA-F]{40})$`)
 // accountByAddressFn is the DB read behind DIDAccount; a seam for tests. It is
 // the account read eth_getBalance and eth_getTransactionCount make: one
 // Postgres lookup on idx_accounts_address_lower_leaf. Nodes wire no account
-// cache, so every well-formed DID costs one such read, misses included.
-var accountByAddressFn = DB_OPs.GetAccount
+// cache, so every well-formed DID costs one such read, misses included. It
+// takes the request's ctx (still capped at 5 s): over HTTP, single or batch,
+// a client that goes away ends the read. A WebSocket connection's ctx is
+// cancelled only once its read loop ends, so a WS request keeps the 5 s cap.
+var accountByAddressFn = DB_OPs.GetAccountCtx
 
 // DIDAccount implements jmdt_getDID. It reads the account by the address the
 // DID ends in, then answers only if that account's stored DID is this DID
@@ -39,7 +42,7 @@ func (s *ServiceImpl) DIDAccount(ctx context.Context, did string) (*Types.DIDRec
 	if m == nil {
 		return nil, nil
 	}
-	acct, err := accountByAddressFn(nil, common.HexToAddress(m[1]))
+	acct, err := accountByAddressFn(ctx, common.HexToAddress(m[1]))
 	if err != nil {
 		if DB_OPs.IsNotFound(err) {
 			return nil, nil

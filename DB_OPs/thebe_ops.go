@@ -573,9 +573,18 @@ func storeAccountCtx(parent context.Context, KeyDoc *Account) error {
 	})
 }
 
-// GetAccount retrieves an Account by address from ThebeDB.
+// GetAccount retrieves an Account by address from ThebeDB. It is
+// GetAccountCtx with no caller context (only the 5 s cap); the connection
+// argument is not used.
 func GetAccount(PooledConnection *config.PooledConnection, address common.Address) (*Account, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return GetAccountCtx(context.Background(), address)
+}
+
+// GetAccountCtx is GetAccount bounded by the caller's ctx as well as the 5 s
+// cap, so a read for a cancelled request (an RPC client that went away) stops
+// instead of running on. ctx must not be nil.
+func GetAccountCtx(parent context.Context, address common.Address) (*Account, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	h, hErr := getHandle(nil)
 	if hErr != nil {
