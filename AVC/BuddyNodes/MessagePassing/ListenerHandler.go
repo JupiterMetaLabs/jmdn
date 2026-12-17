@@ -1791,7 +1791,7 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 		Str("remote_peer_id", remotePeer.String()).
 		Str("target_block_hash", targetBlockHash).
 		Msg("vote result request: triggering CRDT sync before processing votes")
-	if err := TriggerCRDTSyncForBuddyNode(logger_ctx, listenerNode); err != nil {
+	if err := TriggerCRDTSyncForBuddyNode(logger_ctx, listenerNode, targetBlockHash, targetBlockNumber); err != nil {
 		log.Warn().
 			Str("remote_peer_id", remotePeer.String()).
 			Str("target_block_hash", targetBlockHash).

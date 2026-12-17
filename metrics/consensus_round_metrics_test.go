@@ -21,6 +21,8 @@ func TestConsensusRoundMetrics_SeriesFixedAtInit(t *testing.T) {
 		{"jmdn_locking_refusals_total", testutil.CollectAndCount(LockingRefusalsTotal), len(LockingPhases) * len(LockingRefusalReasons)},
 		{"jmdn_consensus_period_changes_total", testutil.CollectAndCount(ConsensusPeriodChangesTotal), 2},
 		{"jmdn_crdt_sync_windows_total", testutil.CollectAndCount(CRDTSyncWindowsTotal), 2},
+		{"jmdn_crdt_sync_window_seconds", testutil.CollectAndCount(CRDTSyncWindowSeconds), 2},
+		{"jmdn_crdt_sync_reshares_total", testutil.CollectAndCount(CRDTSyncResharesTotal), 3},
 	}
 	for _, c := range checks {
 		if c.got != c.want {

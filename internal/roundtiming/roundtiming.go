@@ -92,9 +92,52 @@ func Lookup(blockHash string) *Round {
 
 // NoteVote records that sender's vote for blockHash was stored, if a round for
 // that block is being timed on this node and its trigger has been sent. Only
-// the first vote of each sender counts.
+// the first vote of each sender counts. On a committee member with an open
+// CRDT sync window for the block (OpenMemberWindow), it also observes the
+// vote's delay after the window opened.
 func NoteVote(blockHash, sender string) {
 	Lookup(blockHash).noteVote(sender)
+	noteMemberVote(blockHash)
+}
+
+var (
+	memberMu      sync.Mutex
+	memberWindows = map[string]time.Time{}
+)
+
+// OpenMemberWindow records that this committee member opened its CRDT sync
+// window for blockHash, and returns the function that closes it. While open,
+// every vote stored for the block (NoteVote) is observed in
+// jmdn_crdt_sync_late_vote_seconds.
+func OpenMemberWindow(blockHash string) (closeWindow func()) {
+	h := normHash(blockHash)
+	if h == "" {
+		return func() {}
+	}
+	opened := now()
+	memberMu.Lock()
+	if len(memberWindows) >= maxActive {
+		memberWindows = map[string]time.Time{} // only an unclosed window (a bug) could fill it
+	}
+	memberWindows[h] = opened
+	memberMu.Unlock()
+	return func() {
+		memberMu.Lock()
+		if memberWindows[h] == opened {
+			delete(memberWindows, h)
+		}
+		memberMu.Unlock()
+	}
+}
+
+func noteMemberVote(blockHash string) {
+	h := normHash(blockHash)
+	memberMu.Lock()
+	opened, ok := memberWindows[h]
+	memberMu.Unlock()
+	if ok {
+		metrics.CRDTSyncLateVoteSeconds.Observe(now().Sub(opened).Seconds())
+	}
 }
 
 func normHash(h string) string {
@@ -138,6 +181,30 @@ func (r *Round) markLocked(step string) {
 	d := now().Sub(r.trigger)
 	r.steps[step] = d
 	metrics.ConsensusStepSeconds.WithLabelValues(step).Observe(d.Seconds())
+}
+
+// HasVotesFrom reports whether a vote from every peer in voters (except skip)
+// has been stored since the trigger. Empty voters never count as complete.
+func (r *Round) HasVotesFrom(voters map[string]string, skip string) bool {
+	if r == nil || len(voters) == 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.trigger.IsZero() {
+		return false
+	}
+	n := 0
+	for id := range voters {
+		if id == skip {
+			continue
+		}
+		if _, ok := r.votes[id]; !ok {
+			return false
+		}
+		n++
+	}
+	return n > 0
 }
 
 // MarkWaitEnd records the end of the fixed wait before result collection and

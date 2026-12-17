@@ -104,6 +104,21 @@ func checkVoteChainPosition(zkBlock *config.ZKBlock) error {
 		tipTimestamp = parent.Timestamp
 	}
 	if err := votecheck.ExtendsTip(zkBlock.BlockNumber, zkBlock.PrevHash, tip, tipHash); err != nil {
+		// W3 measurement (design doc-W0): how often a validator refuses
+		// because it has not applied the parent yet. This sets the real block
+		// interval once rounds are fast.
+		reason := "parent_mismatch"
+		switch {
+		case zkBlock.BlockNumber <= tip:
+			reason = "already_committed"
+		case zkBlock.BlockNumber > tip+1:
+			reason = "behind_tip"
+		}
+		logger().Info(context.Background(), "vote refused",
+			ion.String("reason", reason),
+			ion.Uint64("height", zkBlock.BlockNumber),
+			ion.Uint64("local_tip", tip),
+			ion.String("function", "Vote.checkVoteChainPosition"))
 		// A proposal AHEAD of our tip means we missed at least one finalized
 		// block. Refusing to vote is correct, but on its own it deadlocks the
 		// chain: the sequencer cannot advance without our votes, and the sync

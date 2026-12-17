@@ -64,6 +64,11 @@ type Consensus struct {
 	// for jmdn_consensus_round_seconds (round_timing.go). Guarded by rejectMu.
 	failReason string
 
+	// cutShort holds the committee members whose result read was cancelled
+	// when collection stopped at quorum (result_collection.go): excluded from
+	// reputation, which would otherwise count them Absent. Guarded by rejectMu.
+	cutShort map[string]bool
+
 	// timing times this round's steps (round_timing.go); nil-safe.
 	timing *roundtiming.Round
 }
