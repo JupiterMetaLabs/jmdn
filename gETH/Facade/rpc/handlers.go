@@ -837,6 +837,29 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 		resp, _ := finish(req, marshalBlockHashes(entries), nil)
 		return resp, nil
 
+	case "jmdt_getDID":
+		// params: [did]. Result: the account the DID names, or null. See
+		// docs/rpc-jmdt.md. One indexed account read by the address the DID
+		// ends in (the read eth_getBalance makes), not GetDID's
+		// GetAccountByDID table scan; a read failure is -32000, never null.
+		if len(req.Params) < 1 {
+			resp, _ := invalidParams(req, "missing DID")
+			return resp, nil
+		}
+		did, perr := parseDIDParam(req.Params[0])
+		if perr != nil {
+			resp, _ := invalidParams(req, perr.Error())
+			return resp, nil
+		}
+		rec, err := handler.service.DIDAccount(ctx, did)
+		if err != nil {
+			resp, _ := finish(req, nil, err)
+			return resp, nil
+		}
+		resp, _ := finish(req, marshalDIDRecord(rec), nil)
+		logRPCResponse(ctx, req.Method, resp)
+		return resp, nil
+
 	case "eth_maxPriorityFeePerGas":
 		result, err := handler.service.GetMaxPriorityFeePerGas(ctx)
 		resp, _ := finish(req, result, err)

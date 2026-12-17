@@ -22,6 +22,10 @@ type Service interface {
 	// [from, to], ascending, omitting heights with no block
 	// (jmdt_getBlockHashes). Reads two columns of the blocks rows only.
 	BlockHashes(ctx context.Context, from, to uint64) ([]Types.BlockHashEntry, error)
+	// DIDAccount returns the account a DID names (jmdt_getDID), or (nil, nil)
+	// when no account has that DID. The match is case-insensitive, as in
+	// DB_OPs.GetAccountByDID; the record carries the DID as stored.
+	DIDAccount(ctx context.Context, did string) (*Types.DIDRecord, error)
 	Balance(ctx context.Context, addr string, block *big.Int, network string) (*big.Int, error)
 	Call(ctx context.Context, msg Types.CallMsg, block *big.Int) ([]byte, error)
 	GetTransactionCount(ctx context.Context, addr string, block string) (*big.Int, error)
