@@ -537,8 +537,13 @@ func askPeersForSubscription(
 
 	log.Printf("All %d goroutines completed for %s peers", spawnedCount, peerType)
 
-	// Give some time for late-arriving responses to be processed
-	time.Sleep(subscriptionLateResponseBuffer)
+	// Give some time for late-arriving responses to be processed. W3
+	// (reuse_round_setup): stop as soon as every asked peer has been counted.
+	if reuseRoundSetup() {
+		waitForCount(func() int { return tracker.GetActiveCount() - initialCount }, spawnedCount, subscriptionLateResponseBuffer, 20*time.Millisecond)
+	} else {
+		time.Sleep(subscriptionLateResponseBuffer)
+	}
 
 	// Calculate how many NEW peers were accepted in this call
 	finalCount := tracker.GetActiveCount()

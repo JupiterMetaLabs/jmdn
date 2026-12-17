@@ -921,58 +921,84 @@ func BroadcastVoteTrigger(h host.Host, consensusMessage *PubSubMessages.Consensu
 	}
 	var successCount int
 	var successMutex sync.Mutex
+	// W3 (reuse_round_setup): one result per send, so the trigger can return
+	// once 2/3 of the sends succeeded; the other sends keep going.
+	sendDone := make(chan bool, len(peers))
+	streamTimeout := voteTriggerStreamTimeout()
 
 	for _, peerID := range peers {
-		BroadcastLocalGRO.Go(GRO.BroadcastVoteTriggerThread, func(ctx context.Context) error {
-			peer := peerID
-			// Open stream to peer with timeout
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
+		startTriggerSend(sendDone, func() error {
+			return BroadcastLocalGRO.Go(GRO.BroadcastVoteTriggerThread, func(ctx context.Context) error {
+				// Exactly one result per send: true only when the message was
+				// written; false on any failure, and on a panic (GRO recovers it,
+				// the deferred report still runs).
+				delivered := false
+				defer func() { sendDone <- delivered }()
+				peer := peerID
+				// Open stream to peer with timeout
+				ctx, cancel := context.WithTimeout(ctx, streamTimeout)
+				defer cancel()
 
-			stream, err := h.NewStream(ctx, peer, config.BroadcastProtocol)
-			if err != nil {
-				broadcastLogger().Warn(context.Background(), "Failed to open broadcast stream for vote trigger",
-					ion.Err(err),
-					ion.String("peer", peer.String()))
-				return err
-			}
-			defer stream.Close()
+				stream, err := h.NewStream(ctx, peer, config.BroadcastProtocol)
+				if err != nil {
+					broadcastLogger().Warn(context.Background(), "Failed to open broadcast stream for vote trigger",
+						ion.Err(err),
+						ion.String("peer", peer.String()))
+					return err
+				}
+				defer stream.Close()
 
-			// Send the message. Bounded write: the sequencer's consensus thread
-			// blocks on this WaitGroup, so one peer whose yamux receive window
-			// is full (stopped reading, half-dead connection) must not stall the
-			// whole round. Observed on testnet 2026-10-13: Write parked 6+ min.
-			_ = stream.SetWriteDeadline(time.Now().Add(broadcastWriteTimeout))
-			_, err = stream.Write(msgBytes)
-			if err != nil {
-				_ = stream.Reset()
-				broadcastLogger().Warn(context.Background(), "Failed to send vote trigger broadcast message",
-					ion.Err(err),
-					ion.String("peer", peer.String()))
-				return err
-			}
+				// Send the message. Bounded write: the sequencer's consensus thread
+				// blocks on this WaitGroup, so one peer whose yamux receive window
+				// is full (stopped reading, half-dead connection) must not stall the
+				// whole round. Observed on testnet 2026-10-13: Write parked 6+ min.
+				_ = stream.SetWriteDeadline(time.Now().Add(broadcastWriteTimeout))
+				_, err = stream.Write(msgBytes)
+				if err != nil {
+					_ = stream.Reset()
+					broadcastLogger().Warn(context.Background(), "Failed to send vote trigger broadcast message",
+						ion.Err(err),
+						ion.String("peer", peer.String()))
+					return err
+				}
 
-			// Record success
-			successMutex.Lock()
-			successCount++
-			successMutex.Unlock()
+				// Record success
+				successMutex.Lock()
+				successCount++
+				successMutex.Unlock()
 
-			// Record metrics
-			metrics.MessagesSentCounter.WithLabelValues("broadcast", metrics.PeerLabel(peer.String())).Inc()
-			return nil
-		}, local.AddToWaitGroup(GRO.BroadcastVoteTriggerWG))
+				// Record metrics
+				metrics.MessagesSentCounter.WithLabelValues("broadcast", metrics.PeerLabel(peer.String())).Inc()
+				delivered = true
+				return nil
+			}, local.AddToWaitGroup(GRO.BroadcastVoteTriggerWG))
+		})
 	}
 
-	// Wait for all sends to complete
-	wg.Wait()
+	// Wait for all sends to complete (or, with reuse_round_setup, for 2/3 of
+	// them to succeed; the rest finish in the background).
+	if voteTriggerQuorumReturn() {
+		ok, all := waitSendQuorum(sendDone, len(peers))
+		if !all {
+			broadcastLogger().Info(context.Background(), "Vote trigger reached 2/3 of targets; remaining sends continue in the background",
+				ion.String("msg_id", msg.ID),
+				ion.Int("success", ok),
+				ion.Int("total", len(peers)))
+		}
+	} else {
+		wg.Wait()
+	}
+	successMutex.Lock()
+	sent := successCount
+	successMutex.Unlock()
 
-	if successCount == 0 {
+	if sent == 0 {
 		return fmt.Errorf("failed to broadcast vote trigger message to any peers")
 	}
 
 	broadcastLogger().Info(context.Background(), "Vote trigger broadcast complete",
 		ion.String("msg_id", msg.ID),
-		ion.Int("success", successCount),
+		ion.Int("success", sent),
 		ion.Int("total", len(peers)))
 
 	return nil

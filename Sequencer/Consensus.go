@@ -570,7 +570,11 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) (retErr error) {
 	// blocks or fails the round — one short-timeout call once per round, and on any
 	// error the heights render as "?".
 	buddyHeads := map[string]uint64{}
-	if sc, err := seednode.NewClient(settings.Get().Network.SeedNode); err != nil {
+	if reuseRoundSetup() {
+		// W3 (reuse_round_setup): the heads only decorate a log line, so fetch
+		// them in the background instead of holding the round up to 800 ms.
+		logBuddyHeadsInBackground(consensus.PeerList.MainPeers)
+	} else if sc, err := seednode.NewClient(settings.Get().Network.SeedNode); err != nil {
 		logger().Info(trace_ctx, "buddy head enrichment skipped: seed client init failed (best-effort)",
 			ion.String("error", err.Error()),
 			ion.String("function", "Consensus.Start.buddyHeads"))

@@ -363,6 +363,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.p2p", d.Consensus.P2P)
 	v.SetDefault("consensus.reward_address", d.Consensus.RewardAddress)
 	v.SetDefault("consensus.reward_split_enabled", d.Consensus.RewardSplitEnabled)
+	v.SetDefault("consensus.reuse_round_setup", d.Consensus.ReuseRoundSetup)
+	v.SetDefault("consensus.vote_trigger_dial_timeout", d.Consensus.VoteTriggerDialTimeout)
 	// Consensus flags (YAML home for the former env-only switches). Registering
 	// them also makes the viper-derived JMDN_CONSENSUS_FLAGS_<KEY> env names
 	// work; the LEGACY names (JMDN_COMMITTEE_V2 etc.) are honoured by
