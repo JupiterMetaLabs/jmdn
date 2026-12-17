@@ -57,6 +57,9 @@ func TestDIDAccount_Found(t *testing.T) {
 		svcTestDID,
 		"did:jmdt:metamask:0x930bb547d78d08114732977e80763b2e145f0e39",
 		"DID:JMDT:METAMASK:0x930BB547D78D08114732977E80763B2E145F0E39",
+		// An upper-case 0X prefix is the same address (case-insensitive match).
+		"did:jmdt:metamask:0X930Bb547D78d08114732977e80763B2E145f0E39",
+		"DID:JMDT:METAMASK:0X930BB547D78D08114732977E80763B2E145F0E39",
 	} {
 		asked := withAccounts(t, svcAccounts(), nil)
 		rec, err := (&ServiceImpl{}).DIDAccount(context.Background(), did)

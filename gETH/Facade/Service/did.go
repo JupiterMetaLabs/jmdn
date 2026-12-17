@@ -15,12 +15,14 @@ import (
 
 // didAddressRe takes the account address from the end of a DID. Every DID
 // the node stores ends in its account's address: did:jmdt:<issuer>:<address>
-// (block apply) and did:jmdn:<address> (genesis seed).
-var didAddressRe = regexp.MustCompile(`:(0x[0-9a-fA-F]{40})$`)
+// (block apply) and did:jmdn:<address> (genesis seed). The 0x prefix may be in
+// either case, as the rest of the match is.
+var didAddressRe = regexp.MustCompile(`:(0[xX][0-9a-fA-F]{40})$`)
 
 // accountByAddressFn is the DB read behind DIDAccount; a seam for tests. It is
 // the account read eth_getBalance and eth_getTransactionCount make: one
-// lookup on idx_accounts_address_lower_leaf, cached.
+// Postgres lookup on idx_accounts_address_lower_leaf. Nodes wire no account
+// cache, so every well-formed DID costs one such read, misses included.
 var accountByAddressFn = DB_OPs.GetAccount
 
 // DIDAccount implements jmdt_getDID. It reads the account by the address the

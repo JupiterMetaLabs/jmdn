@@ -41,7 +41,7 @@ curl -s -X POST http://127.0.0.1:8545 -H 'Content-Type: application/json' \
 
 Returns the account a DID names, for DID resolvers such as the Universal Resolver's `did:jmdt` driver. It lets a resolver use a public RPC node instead of the DID port (`ports.did`, 15052), which needs TLS and a token.
 
-The node takes the address the DID ends in, reads that account with the same indexed, cached read `eth_getBalance` makes, and answers only if the account's stored DID is the DID asked for (compared without case). A DID that does not end in `0x` and 40 hex digits returns `null` with no database read. It does not use `GetDID`'s query (`DB_OPs.GetAccountByDID`), which no index serves for the DID column and so scans the accounts table.
+The node takes the address the DID ends in, reads that account with the same indexed read `eth_getBalance` makes, and answers only if the account's stored DID is the DID asked for (compared without case). That is one indexed Postgres read for each DID that ends in an address; it is not cached, so a DID with no account costs the same read. A DID that does not end in `0x` (or `0X`) and 40 hex digits returns `null` with no database read. It does not use `GetDID`'s query (`DB_OPs.GetAccountByDID`), which no index serves for the DID column and so scans the accounts table.
 
 **Params:** `[did]`, a string that starts with `did:`, at most 256 bytes, printable ASCII with no spaces. Any DID method is accepted; the node only stores `did:jmdt:<issuer>:<address>` and, from the genesis seed, `did:jmdn:<address>`, so any other DID returns `null`. A DID whose address has an account with another DID (another issuer, or the legacy form) also returns `null`.
 
