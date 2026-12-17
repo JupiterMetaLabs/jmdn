@@ -1037,6 +1037,12 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 			}
 			return fmt.Errorf("block %d: state-fingerprint compute failed (fail closed): %w", block.BlockNumber, fperr)
 		}
+		// State fingerprint v2 (LtHash), shadow mode: computed next to v1 and
+		// logged, never compared or stamped, and a failure never fails the
+		// block. Proves v2 matches across nodes before its activation height.
+		if DB_OPs.StateFingerprintV2Enabled() {
+			logShadowFingerprintV2(span_ctx, block, fp)
+		}
 		switch {
 		case block.StateFingerprint == "":
 			// PRODUCER path: stamp our fingerprint so receivers can verify

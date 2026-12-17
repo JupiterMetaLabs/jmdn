@@ -68,6 +68,11 @@ func closeGated(lockBlockApply, lockApply func(time.Duration) bool, acquireAppen
 	if !lockApply(time.Until(deadline)) {
 		return fmt.Errorf("%w (state-apply lock busy)", ErrThebeCloseSkipped)
 	}
+	// Block applies have stopped: save state that must describe exactly this
+	// state (the v2 fingerprint snapshot), before the append slot is taken.
+	if h := beforeThebeClose; h != nil {
+		h()
+	}
 	// The state-apply lock is now held and is not released: no apply or
 	// rollback may start after this point.
 	if acquireAppend != nil {
@@ -79,3 +84,11 @@ func closeGated(lockBlockApply, lockApply func(time.Duration) bool, acquireAppen
 	}
 	return closeFn()
 }
+
+// beforeThebeClose runs inside closeGated once block applies and the
+// state-apply lock are held, before the append slot is taken and ThebeDB
+// closes. Set by main.go; nil = nothing.
+var beforeThebeClose func()
+
+// SetBeforeThebeClose registers fn to run in closeGated (see beforeThebeClose).
+func SetBeforeThebeClose(fn func()) { beforeThebeClose = fn }

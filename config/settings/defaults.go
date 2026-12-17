@@ -271,6 +271,7 @@ func DefaultConfig() NodeConfig {
 			EVMUnstampedAccountRevertHeight: 0,
 			ContractValueRulesHeight:        0,
 			TxGasRulesHeight:                0,
+			StateFingerprintV2Shadow:        false,
 			// Boundary bridging: permissive, as today. See config.go.
 			CommitteeStrictBoundary: false,
 			MaxValidators:           7, // must match config.MaxMainPeers (the voting committee size); never 0
