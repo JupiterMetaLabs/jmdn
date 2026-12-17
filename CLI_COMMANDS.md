@@ -14,6 +14,30 @@ When running as a systemd service, use command mode to execute operations:
 ./jmdn -cmd <command> [arguments...]
 ```
 
+### Enabling the CLI port
+
+The CLI gRPC server is disabled in the shipped configs: `ports.cli` is `0` in
+`jmdn_default.yaml`, `jmdn_testnet.yaml` and `jmdn_exchange.yaml`. With `0` the
+running node starts neither the CLI gRPC server nor the interactive shell, and
+`-cmd` has nothing to connect to.
+
+To use `-cmd`, set a port in the node's `jmdn.yaml` (read from `/etc/jmdn/` or
+the working directory) and restart the node:
+
+```yaml
+ports:
+  cli: 15053
+binds:
+  cli: "127.0.0.1"   # keep it on localhost
+```
+
+`-cmd` reads the same `jmdn.yaml` to find the port. If it runs with a different
+config, pass the port explicitly:
+
+```bash
+./jmdn -cli 15053 -cmd listpeers
+```
+
 ## Available Commands
 
 ### Commands Available via `-cmd` Flag
@@ -79,14 +103,12 @@ Displays messaging statistics (sent, received, failed).
 ```
 Displays the current state of main and accounts databases.
 
-#### Account State Fingerprint
+#### Version
 ```bash
-./jmdn -cmd statefingerprint
+./jmdn -cmd version
 ```
-Computes a deterministic digest over every account's balance, transaction
-nonce, and sent-tx count (full scan), and prints it alongside the latest
-block and applied anchor. Two nodes at the same latest block and anchor must
-print the same fingerprint — compare across nodes to confirm state agreement.
+Prints the local binary version, then the version of the running node if it
+can be reached.
 
 ### Messaging
 
@@ -123,43 +145,27 @@ Example:
 ./jmdn -cmd broadcast "Hello everyone!"
 ```
 
-#### Send File
-```bash
-./jmdn -cmd sendfile <peer> <filepath> <remote_filename>
-```
-Sends a file to a peer.
-
-Example:
-```bash
-./jmdn -cmd sendfile /ip4/192.168.1.1/tcp/15000/p2p/12D3KooW... ./data.txt data.txt
-```
-
 ### Blockchain Operations
-
-#### Fast Sync
-```bash
-./jmdn -cmd fastsync <peer_multiaddr>
-```
-Performs a full FastSync V2 with a peer (5-phase Merkle bisection protocol).
-
-Example:
-```bash
-./jmdn -cmd fastsync /ip4/192.168.1.1/tcp/15000/p2p/12D3KooW...
-```
 
 #### CatchUp Sync
 ```bash
-./jmdn -cmd catchup <peer_multiaddr> <from_block>
+./jmdn -cmd catchup <peer_multiaddr>
 ```
-Triggers a CatchUpSync with a peer starting from the specified block number.
-Lightweight post-bootstrap gap-fill — identifies and fetches only missing headers
-and data blocks without repeating full Merkle bisection. Use this after initial
-bootstrap to fill gaps that have accumulated since.
+Catches the node up to the chain tip from a peer using ThebeSync. The sync
+range is detected from the local tip automatically. An optional trailing block
+number is still accepted for compatibility with older scripts, but it is
+ignored. Fails if pulling is disabled on this node (serve-only).
 
 Example:
 ```bash
-./jmdn -cmd catchup /ip4/<PEER_IP>/tcp/15000/p2p/12D3KooW... 11605
+./jmdn -cmd catchup /ip4/<PEER_IP>/tcp/15000/p2p/12D3KooW...
 ```
+
+#### Retired commands
+`fastsync` (also `fastsyncv2` and `firstsync`), `accountsync`, `propagatedid`,
+`rebuildindex`, `rebuildrange` and `txindexstatus` are still accepted but are
+retired and do no work: most return an error saying so, and `txindexstatus`
+only reports READY and the chain head. Use `catchup` to sync with a peer.
 
 ### DID Operations
 
@@ -176,7 +182,11 @@ Example:
 
 ### Commands Available ONLY in Interactive Mode
 
-These commands require direct access to node state and are **not exposed via gRPC**:
+These commands require direct access to node state and are **not exposed via gRPC**.
+Interactive mode accepts most of the `-cmd` commands above too (`help`, `addrs`,
+`ygg`, `addpeer`, `removepeer`, `listpeers`, `cleanpeers`, `stats`, `broadcast`,
+`catchup`, `dbstate`, `version`, and the retired ones). Command names are
+case-sensitive.
 
 #### Mempool Statistics
 ```bash
@@ -202,11 +212,14 @@ discoverneighbors
 ```
 Discovers and adds neighbors from the seed node.
 
-#### Sync Info
+#### Account State Fingerprint
 ```bash
-syncinfo
+statefingerprint
 ```
-Shows FastSync configuration (batch size, timeouts).
+Computes a deterministic digest over every account's balance, transaction
+nonce, and sent-tx count (full scan), and prints it alongside the latest
+block and applied anchor. Two nodes at the same latest block and anchor must
+print the same fingerprint. Compare across nodes to confirm state agreement.
 
 #### gETH Status
 ```bash
@@ -214,11 +227,18 @@ gethstatus
 ```
 Shows gETH server status (chain ID, ports).
 
-#### Propagate DID
+#### GRO Metrics
 ```bash
-propagateDID <did> <public_key>
+grometrics
 ```
-Propagates a DID to the network (requires database access).
+Shows goroutine-manager (GRO) metrics.
+
+#### Get DID (Interactive)
+```bash
+getDID <did>
+```
+Retrieves a DID document from the network. Interactive mode spells it `getDID`;
+`-cmd` spells it `getdid`.
 
 #### Send Message (Interactive)
 ```bash
@@ -226,17 +246,14 @@ msg <peer_multiaddr> <message>
 ```
 Send message via libp2p in interactive mode.
 
-#### Send File (Interactive)
-```bash
-file <peer_multiaddr> <filepath> [remote_filename]
-```
-Send file in interactive mode.
+`propagateDID` is retired: an account is created by its first incoming transfer.
+There is no file-sending command in either mode.
 
 ### Stop Service
 
 #### Stop Service
 ```bash
-stopservice
+stopService
 ```
 Stops the running service and exits the program (interactive mode only).
 
@@ -265,8 +282,7 @@ Stops the running service and exits the program (interactive mode only).
 
 **Blockchain:**
 ```bash
-./jmdn -cmd fastsync <peer>              # Full FastSync with peer
-./jmdn -cmd catchup <peer> <from_block>  # Lightweight gap-fill from block
+./jmdn -cmd catchup <peer>               # Catch up to chain tip from a peer
 ./jmdn -cmd getdid <did>                 # Get DID document
 ```
 
@@ -274,7 +290,7 @@ Stops the running service and exits the program (interactive mode only).
 
 ### Why Some Commands are Interactive-Only
 
-Certain commands (`mempoolStats`, `seednodeStats`, `listaliases`, `discoverneighbors`, `syncinfo`, `gethstatus`, `propagateDID`) are only available in interactive mode because they:
+Certain commands (`mempoolStats`, `seednodeStats`, `listaliases`, `discoverneighbors`, `statefingerprint`, `gethstatus`, `grometrics`, `msg`) are only available in interactive mode because they:
 
 - Require direct access to node state
 - Need real-time data collection
@@ -283,7 +299,9 @@ Certain commands (`mempoolStats`, `seednodeStats`, `listaliases`, `discoverneigh
 
 ### Accessing Interactive Mode
 
-The service runs with a gRPC server on port 15053. For interactive mode:
+When `ports.cli` is set (see [Enabling the CLI port](#enabling-the-cli-port)), the
+node runs the CLI gRPC server on that port, and the interactive shell reads from
+the node's own terminal when it has one. For interactive mode:
 
 1. Check service status:
    ```bash
@@ -295,10 +313,16 @@ The service runs with a gRPC server on port 15053. For interactive mode:
    journalctl -u jmdn -f
    ```
 
-3. Access the service file log:
-   ```bash
-   tail -f /root/jmdn.log
+3. File logging is off by default (`logging.file.enabled: false`, empty
+   `logging.file.path`), so the node logs to stdout and stderr, which systemd
+   sends to the journal (step 2). To also write a log file, set for example:
+   ```yaml
+   logging:
+     file:
+       enabled: true
+       path: "logs/jmdn.log"   # relative to the node's working directory
    ```
+   then `tail -f` that file.
 
 4. Restart service:
    ```bash
@@ -307,7 +331,7 @@ The service runs with a gRPC server on port 15053. For interactive mode:
 
 ### Architecture
 
-- **Service Mode**: Runs as systemd service with gRPC API on port 15053
+- **Service Mode**: Runs as systemd service; the CLI gRPC API listens on `ports.cli` (for example 15053) only when that is set above 0
 - **Command Mode**: Execute via `./jmdn -cmd <command>` (connects to gRPC)
 - **Interactive Mode**: Direct access to all commands (requires TTY or direct execution)
 
@@ -323,6 +347,9 @@ This means the service is not running or not accessible. Check:
 systemctl status jmdn
 systemctl start jmdn
 ```
+
+Also check that `ports.cli` is set above 0 in the node's `jmdn.yaml`; it is `0`
+in the shipped configs (see [Enabling the CLI port](#enabling-the-cli-port)).
 
 ### "Command not found"
 

@@ -68,7 +68,7 @@ var (
 
 	// PubsubMessagesReceivedTotal counts messages taken off a pubsub
 	// subscription, once per message whatever the handler count. No sender or
-	// peer label: per-peer metrics are banned (docs/telemetry §11).
+	// peer label: per-peer metrics are banned (CONTRIBUTING.md, "Logging and metrics").
 	PubsubMessagesReceivedTotal = factory.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "jmdn_pubsub_messages_received_total",

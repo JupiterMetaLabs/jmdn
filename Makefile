@@ -81,11 +81,11 @@ lint:
 lint-new:
 	golangci-lint run --new-from-rev=HEAD~1
 
-# ── Telemetry conventions (docs/telemetry/) ──────────────────────────────────
-# Mirrors the PR gate: only code you changed relative to the v3base merge point.
+# ── Telemetry conventions (CONTRIBUTING.md, "Logging and metrics") ──────────
+# Mirrors the PR gate: only code you changed relative to the main merge point.
 telemetry-lint:
 	golangci-lint run --config .golangci-telemetry.yml \
-	  --new-from-rev=$$(git merge-base HEAD origin/v3base)
+	  --new-from-rev=$$(git merge-base HEAD origin/main)
 
 # Mirrors nightly: the full outstanding backlog, informational.
 telemetry-backlog:
@@ -140,7 +140,7 @@ verify-pins:
 	@# A replace on a reproducible freeze branch overrides version selection invisibly:
 	@# it needs a reviewed reason, not to arrive as a side effect of unrelated work.
 	@! grep -nE '^[[:space:]]*replace[[:space:]]' go.mod \
-	  || { echo "ERROR: replace directive in go.mod. v3base is a reproducible freeze —"; \
+	  || { echo "ERROR: replace directive in go.mod. main must build reproducibly —"; \
 	       echo "       a replace silently overrides version selection for everyone who builds."; \
 	       echo "       If it is genuinely required: put a comment above it saying why, and"; \
 	       echo "       narrow the grep in this target to exclude that one module path."; exit 1; }

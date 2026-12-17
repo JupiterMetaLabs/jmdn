@@ -8,6 +8,11 @@ Restoring authenticity in digital infrastructure by privately verifying humans, 
 
 [![CERT-IN Security Audit](https://img.shields.io/badge/CERT--IN_Audit-Passed-brightgreen?logo=shield&logoColor=white)](./audits/2026-03-terasoft-certin-vapt/VERIFICATION.md)
 [![Auditor](https://img.shields.io/badge/Auditor-Terasoft_Technologies-blue)](./audits/2026-03-terasoft-certin-vapt/TERA_CERT-IN_03_2026_CR_16_Certificate.pdf)
+[![CI](https://github.com/JupiterMetaLabs/jmdn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JupiterMetaLabs/jmdn/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/JupiterMetaLabs/jmdn?include_prereleases)](https://github.com/JupiterMetaLabs/jmdn/releases)
+[![License](https://img.shields.io/github/license/JupiterMetaLabs/jmdn)](./LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/JupiterMetaLabs/jmdn)](./go.mod)
+[![Whitepaper](https://img.shields.io/badge/Whitepaper-v3.0-blueviolet)](./docs/JMDT-WP.pdf)
 
 Jupiter Meta Data Token Chain (JMDT) is a modular, Ethereum-based Layer 2 (L2) blockchain protocol designed to address the scalability, privacy, and compliance limitations of traditional blockchain systems. Built with Zero-Knowledge Proofs (ZKPs), Decentralized Identity (DID), and our own proprietary Asynchronous Validation Consensus (AVC), JMDT delivers a high-performance, privacy-preserving infrastructure tailored for both decentralized applications and enterprise-grade solutions.
 
@@ -21,32 +26,78 @@ We are enabling a single source of truth for all human information. A next-gen b
 
 ## Architecture
 
-The system is built on a modular architecture combining several advanced distributed systems concepts:
+JMDT runs in three layers:
 
-### Layer 3: Enterprise DAG & Consent Infrastructure
-- **Enterprise DAG Nodes**: Private DAG nodes for high-throughput, localized operations.
-- **Smart Contracts for Consent**: Govern user onboarding and access rights.
-- **InterDAG Bridge**: Facilitates cross-enterprise collaboration.
+- **Layer 1, Ethereum:** the JMDTSettlement contract on Ethereum mainnet records committed ranges of JMDT blocks once three of its four attesters sign them.
+- **Layer 2, the JMDT network:** JMDN nodes (this repo) serve the Ethereum JSON-RPC interface, run AVC consensus on blocks that Ordo builds, and store state in ThebeDB.
+- **Layer 3, applications:** SuperJ and Hercules share a data lake, which is still work in progress and is the starting point of the planned Layer 3 DAG.
 
-### Layer 2: ZK-Enabled State and Rollup Layer
-- **zk Engine (SNARK/STARK)**: Verifies DAG transactions using zero-knowledge proofs.
-- **DID Engine**: W3C-compliant Decentralized Identity for private authentication.
-- **AVC Consensus**: Quorum-based buddy voting and asynchronous global tally.
-- **RISC Zero zkVM**: Executes rollup verification logic as a deterministic guest program.
+How a transaction becomes a finalised block:
 
-### Layer 1: Ethereum Settlement Layer
-- **Finality**: Anchors L2 state changes to Ethereum L1 for global settlement and security.
+```mermaid
+flowchart TB
+    U(["Client / wallet"])
+    F["RPC & APIs<br/>gETH facade · explorer"]
+    R["MRE<br/>sharded mempool"]
+    O["Ordo<br/>block builder"]
+    A["Auspex<br/>STARK prover"]
+    G["Block ingress<br/>gRPC · HTTP"]
+    S["Sequencer<br/>AVC consensus"]
+    B["Buddy committee<br/>up to 7 nodes"]
+    T[("ThebeDB")]
+    P["Peer nodes<br/>verify + apply"]
+    C[["JMDTSettlement<br/>Ethereum L1"]]
+
+    U -->|eth_sendRawTransaction| F
+    F -->|checked tx| R
+    R -->|pending txs| O
+    O <-->|"block · proof"| A
+    O -->|proven block| G
+    O -->|"range commit<br/>3 of 4 attesters"| C
+    G -->|accepted block| S
+    S <-->|BLS votes| B
+    S -->|finalised block| T
+    S -->|block + certificate| P
+    T -.->|state reads| F
+
+    classDef jmdn stroke:#7fb0e8,stroke-width:2px
+    classDef svc stroke:#e0b872,stroke-width:2px,stroke-dasharray:5 4
+    classDef l1 stroke:#8fcf9f,stroke-width:2px
+    class F,G,S,T,B,P jmdn
+    class R,O,A svc
+    class C l1
+```
+
+Blue boxes run inside a JMDN node, amber dashed boxes are JML services that run outside it, and green is Ethereum mainnet. The dotted line is the read path.
+
+1. A wallet sends a transaction to a node's Ethereum JSON-RPC facade. The node checks it and forwards it to the Mempool Routing Engine (MRE), which keeps each sender's transactions together and in nonce order.
+2. Ordo, JML's block builder, takes pending transactions from the MRE, forms a block, gets a STARK proof for it from Auspex, and submits it to a node.
+3. The node's sequencer seats a committee of up to seven nodes. A block is final once a two-thirds quorum of the seats (5 of 7) signs it with BLS; it is then written to ThebeDB and gossiped to peers.
+4. Ordo commits ranges of finalised blocks to the JMDTSettlement contract on Ethereum.
+
+Package layout and the details of each step are in [ARCHITECTURE.md](./ARCHITECTURE.md). Every component is described, with its status, in the [whitepaper](./docs/JMDT-WP.pdf).
 
 ## Technology Stack
 
-- **Zero-Knowledge Proofs (ZKPs)**: zk-SNARKs and zk-STARKs for privacy-preserving identity verification and transactions.
-- **Decentralized Identity (DID)**: W3C-standardized self-sovereign identities without PII exposure.
-- **AVC Consensus**:
-    - VRF-based buddy node selection from an authenticated committee
-    - BLS-signed votes bound to block hash, chain id and height; `2f+1` quorum
-    - libp2p gossip for block and vote propagation
-- **ThebeDB storage**: append-only KV log (BadgerDB) with a PostgreSQL projection for queries.
-- **Ethereum compatibility**: JSON-RPC and WebSocket facade, EVM execution for smart contracts.
+- **AVC consensus**: JML's two-phase BFT protocol. Committees of up to 7 nodes are drawn from a signed seed-node snapshot and a RANDAO and VDF beacon; votes are BLS signatures bound to the block hash, chain id and height, with a `2f+1` quorum.
+- **Auspex**: JML's FRI-based STARK prover. Today its proofs show that blocks are correctly formed and hash-linked; they are not yet verified on Ethereum.
+- **EVM**: go-ethereum's EVM, with every fork from Homestead through Shanghai active. Wallets and Solidity tooling work unchanged over JSON-RPC and WebSocket.
+- **ThebeDB storage**: an append-only key-value log in BadgerDB, projected into PostgreSQL for queries.
+- **ThebeSync**: node-to-node block sync on ThebeDB, which replaced the immudb-era FastSync in v3.
+- **Decentralized identity**: every account has a `did:jmdt` identifier derived from its address ([method spec](https://docs.jmdt.io/docs/did-jmdt-method)).
+- **libp2p networking**: GossipSub for blocks and votes, TCP and QUIC transports secured by TLS 1.3.
+
+## Roadmap
+
+These are designed but not built yet; target dates are in Section 14 of the [whitepaper](./docs/JMDT-WP.pdf):
+
+- the Layer 3 DAG for per-organisation private networks;
+- verifying Auspex proofs on Ethereum, and extending them to validity proofs;
+- slashing for provable misbehaviour such as double-signing;
+- on-chain governance by JMDT holders;
+- decentralised block production by rotating JMDN proposers.
+
+Staking is built but off by default; turning it on for mainnet is planned for Q4 2027.
 
 ## Running a Node
 
@@ -127,5 +178,5 @@ The full VAPT report is available on request — contact security@jupitermeta.io
 To report a vulnerability, see [SECURITY.md](./SECURITY.md).
 
 ---
-**Document Version**: Based on JMDT White Paper 1.3 | Updated Oct 2026
+**Document Version**: Based on JMDT White Paper 3.0 | Updated Dec 2026
 **Copyright**: © 2026 JMDT | Jupiter Meta Labs Foundation | Seychelles

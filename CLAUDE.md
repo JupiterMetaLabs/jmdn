@@ -29,8 +29,8 @@ Notes:
 - Node configuration is read from `jmdn.yaml` (see `jmdn_default.yaml` for the shipped
   defaults) and can be overridden via environment variables (many flags are prefixed
   `JMDN_`).
-- Common runtime flags are defined in `main.go` (for example `-seed`, `-connect`,
-  `-seednode`, `-metrics`, `-cli`, `-did`, `-geth`).
+- Common runtime flags are defined in `main.go` (for example `-seednode`, `-alias`,
+  `-metrics`, `-cli`, `-did`, `-geth`).
 
 ## High-level architecture
 

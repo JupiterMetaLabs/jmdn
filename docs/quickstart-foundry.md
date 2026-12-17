@@ -22,19 +22,16 @@ cast --version
 
 ## 2. Configure Your Project
 
-Copy the example config into your Foundry project root:
-
-```bash
-cp foundry.toml.example foundry.toml
-```
-
-Edit `foundry.toml` to set your node address and chain ID:
+The repo does not ship an example config. Add a JMDT profile to `foundry.toml` in your Foundry project root and set your node address and chain ID:
 
 ```toml
 [profile.jmdt]
-rpc_url = "http://<YOUR_NODE_IP>:8545"
-chain_id = <CHAIN_ID>   # fetch with: cast chain-id --rpc-url http://<YOUR_NODE_IP>:8545
+eth_rpc_url = "http://<YOUR_NODE_IP>:8545"
+chain_id = 7000700        # mainnet; testnet is 8000800. Check with: cast chain-id --rpc-url http://<YOUR_NODE_IP>:8545
+evm_version = "shanghai"  # the JMDT EVM runs up to Shanghai; Cancun and later are off
 ```
+
+Select it with `FOUNDRY_PROFILE=jmdt`.
 
 ---
 
@@ -106,9 +103,12 @@ A successful deployment returns `"status": "0x1"` and a non-null `"contractAddre
 
 ## 6. Trace a Transaction (Debugging)
 
+`debug_traceTransaction` is off by default. To use it, set `features.enable_debug_trace: true` and a `security.admin_token` in the node's `jmdn.yaml` (the `ADMIN_TOKEN` environment variable is used when `security.admin_token` is empty), restart the node, and send the token as a Bearer header. Without both, the node answers with error `-32001`.
+
 ```bash
 curl -s -X POST http://localhost:8545 \
   -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <ADMIN_TOKEN>' \
   -d '{
     "jsonrpc":"2.0",
     "method":"debug_traceTransaction",
@@ -137,7 +137,7 @@ Not supported against a JMDT node today. A fork pins one block number and reads 
 |---|---|
 | Network Name | JMDT Local |
 | RPC URL | `http://localhost:8545` |
-| Chain ID | `1337` (or from `eth_chainId`) |
+| Chain ID | `7000700` on mainnet, `8000800` on testnet (the value in `metamask-network.json`); confirm with `eth_chainId` |
 | Currency Symbol | JMDT |
 | Block Explorer | `http://localhost:8080` |
 

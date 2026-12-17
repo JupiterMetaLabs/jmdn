@@ -1,7 +1,7 @@
 # Block finality
 
 **Status:** phases 1–2 merged (#295). Phase 3 (the locking rule) is implemented and wired (sequencer, buddy vote-result handler, certificate verifiers), off by default (`consensus.locking_from_height: 0`). Devnet tests (§4.4) and the activation height are still to do.
-**Code:** jmdn `v3base` at `38bd828d`.
+**Code:** jmdn `main` (first written against `38bd828d` on the `v3base` branch, which has since been retired).
 
 ## 1. What a certificate guarantees today
 
@@ -45,7 +45,7 @@ So, until phase 3, `finalized` is not protection against a sequencer that deviat
 - **`eth_subscribe("logs")`:** holds a log until its block is stored (up to 10 s), and drops it if a different block, or no block, ends up stored there.
 - **Receipts were already safe.** `eth_getTransactionReceipt` resolves through the stored transaction row, which exists only once its block is stored. A contract receipt row has a foreign key to `blocks`, so it can't land without its block.
 
-## 4. Phase 3: the locking rule (design, not implemented)
+## 4. Phase 3: the locking rule (implemented, off by default)
 
 ### 4.1 Why the simple timeout certificate is not enough
 
@@ -99,7 +99,7 @@ Block and transaction hashing don't change.
 - Hashes are compared case-insensitively everywhere.
 - A member commits only on a proposal it received itself, at the period and consensus hash the certificate names.
 - Locked-height requests are accepted only from the known sequencer (config pin or seed snapshot).
-- The sequencer keeps the body of any block that gathered a PQC and proposes it again when the latest TC names it, reporting the submitted block to the orchestrator as not landed.
+- The sequencer keeps the body of any block that gathered a PQC and proposes it again when the latest TC names it, reporting the submitted block to Ordo as not landed.
 
 ### 4.4 Tests phase 3 must add
 

@@ -12,7 +12,7 @@ version: "2"
 #   ci.yml       diff-only (--new-from-rev)  — blocks NEW violations
 #   nightly.yml  full tree, informational    — tracks the backlog burning down
 #
-# Rationale, evidence and the migration plan: docs/telemetry/
+# Rules: CONTRIBUTING.md, "Logging and metrics"
 # ─────────────────────────────────────────────────────────────────────────────
 
 run:
@@ -42,7 +42,7 @@ linters:
         logging:
           deny:
             - pkg: "github.com/rs/zerolog"
-              desc: "use the injected telemetry logger; zerolog is being removed in v3 (see docs/telemetry/)"
+              desc: "use the injected telemetry logger; zerolog is being removed in v3 (see CONTRIBUTING.md)"
             - pkg: "go.uber.org/zap"
               desc: "use the injected telemetry logger; ion already wraps zap internally"
 
@@ -88,7 +88,7 @@ linters:
           msg: >-
             zerolog is being removed in v3 — use the injected telemetry logger.
             depguard only sees the import, so this rule catches calls added to a
-            file that already imports it. See docs/telemetry/.
+            file that already imports it. See CONTRIBUTING.md.
 
         # NOT HERE: context.Background() passed into a log call.
         #
@@ -103,7 +103,7 @@ linters:
         # — the same defect as a metric that reads healthy through an outage.
         # The 433 severed contexts are assigned to the `ctxlog` custom analyzer
         # (workstream W5), which has the type information to separate the ~163
-        # real bugs from sites with no context in scope. See docs/telemetry/.
+        # real bugs from sites with no context in scope. See CONTRIBUTING.md.
 
     nolintlint:
       require-explanation: true

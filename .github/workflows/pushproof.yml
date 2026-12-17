@@ -15,14 +15,14 @@
 #      repository ruleset next to "Quality Gate" and "Secrets (gitleaks)".
 #
 # Actions are pinned to EXACT versions, per the repository's pinning convention
-# (see the header of ci.yml on v3base). On branches with .github/workflows/actions.lock,
+# (see the header of ci.yml). On branches with .github/workflows/actions.lock,
 # regenerate it with `gh actions-lock` in the same commit as any version change here.
 
 name: pushproof
 
 on:
   pull_request:
-    branches: ["main", "v3base", "release/**"]
+    branches: ["main", "release/**"]
     types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:

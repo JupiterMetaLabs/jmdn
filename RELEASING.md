@@ -146,5 +146,5 @@ git checkout v2.0.0
 Before tagging a release:
 
 - [ ] All CI checks pass on the commit being tagged
-- [ ] SonarQube quality gate passes
+- [ ] SonarQube quality gate passes (currently switched off: the `sonarqube.yml` job has `if: false` until the service is restored; skip this item until then)
 - [ ] SECURITY.md version table is updated

@@ -2,14 +2,13 @@
 
 ## Overview
 
-The Explorer module provides a comprehensive blockchain explorer for the JMDT decentralized network. It offers both a web interface and RESTful API for viewing addresses, balances, transactions, and blocks.
+The Explorer module provides a comprehensive blockchain explorer for the JMDT decentralized network. It offers a RESTful API for viewing blocks, transactions, address history, DIDs and network statistics. It serves no web interface.
 
 ## Purpose
 
 The Explorer module enables:
-- Web-based blockchain exploration
 - RESTful API for programmatic access
-- Real-time transaction streaming via WebSocket
+- Real-time block and transaction-status streaming via Server-Sent Events
 - Network statistics and monitoring
 - Address and transaction history
 - Block browsing and details
@@ -17,30 +16,26 @@ The Explorer module enables:
 ## Key Features
 
 ### 🔍 **Address Management**
-- List all addresses with pagination
-- View address details including balance, nonce, and account type
 - Transaction history for specific addresses
-- Search functionality to find addresses quickly
+- Account (DID) details by address
 
 ### 📊 **Transaction Explorer**
 - Browse all transactions with pagination
 - Transaction details including hash, from/to addresses, value, and block information
 - Filter by address to see transactions for specific accounts
-- Real-time transaction streaming via WebSocket
+- Transaction lifecycle status, polled or streamed
 
 ### 🧱 **Block Explorer**
 - List all blocks with pagination
 - Block details including hash, timestamp, and transaction count
-- Latest blocks with real-time updates
+- Latest block, with real-time updates
 - Missing block detection for network synchronization
 
 ### 📈 **Network Statistics**
 - Total blocks count
 - Total transactions count
-- Total addresses count
+- Total addresses (accounts) count
 - Latest block number
-- Total network balance
-- Database state and merkle root
 
 ## Key Components
 
@@ -49,9 +44,10 @@ The Explorer module enables:
 
 Main HTTP server with Gin framework:
 - RESTful API endpoints
+- JWT bearer-token authentication (`POST /api/auth/token`)
 - CORS support
 - Health check endpoints
-- WebSocket support
+- Server-Sent Events streaming
 
 ### 2. Block Operations
 **File:** `BlockOps.go`
@@ -60,17 +56,14 @@ Block-related API handlers:
 - Get block by number
 - Get block by hash
 - List all blocks
-- Get latest blocks
+- Get latest block
 - Get missing blocks
 
 ### 3. Address Operations
 **File:** `addressOps.go`
 
-Address and balance API handlers:
-- List all addresses
-- Get address details
+Address API handler:
 - Get address transactions
-- Get address balance
 
 ### 4. DID Operations
 **File:** `DIDOps.go`
@@ -83,17 +76,17 @@ DID-related functionality:
 ### 5. Streaming
 **File:** `StreamTxns.go`
 
-Real-time data streaming:
-- WebSocket support for block updates
-- Transaction streaming
-- Real-time statistics
+Real-time data streaming over Server-Sent Events:
+- Block updates
+- Transaction status updates
 
 ### 6. Health Check
 **File:** `health.go`
 
 Health check endpoints:
-- `/health`: Basic health check
-- `/ready`: Readiness check
+- `/api/block/health` and `/api/did/health` (require a token). These are liveness checks only: today they always return `200` with an empty `{}` body, even when the database handle is missing, so do not use them as a database readiness probe.
+
+The unauthenticated liveness check is `GET /`, served from `api.go`.
 
 ### 7. Utilities
 **File:** `utils.go`
@@ -102,16 +95,6 @@ Utility functions:
 - Block polling
 - Data conversion
 - Error handling
-
-### 8. Web Interface
-**File:** `index.html`
-
-Modern, responsive web interface:
-- Dashboard with network statistics
-- Address browser
-- Transaction explorer
-- Block browser
-- Search functionality
 
 ## API Endpoints
 
@@ -127,12 +110,7 @@ The full endpoint reference, with request and response examples, is in
 ./jmdn -api 8085
 ```
 
-### Accessing the Web Interface
-
-Open your browser and go to:
-```
-http://localhost:8085
-```
+The API binds to `binds.api`, default `127.0.0.1`.
 
 ### API Access
 
@@ -141,26 +119,38 @@ All API endpoints are available at:
 http://localhost:8085/api/
 ```
 
-### Example API Calls
+### Authentication
 
-**Get all addresses:**
+Every route except `GET /`, `GET /api/v1/node/version` and `POST /api/auth/token`
+needs a bearer token. Set `security.explorer_api_key` and `security.jwt_secret` on
+the node, then exchange the key for a one-hour JWT:
+
 ```bash
-curl "http://localhost:8085/api/addresses/?page=1&limit=20"
+TOKEN=$(curl -s -X POST "http://localhost:8085/api/auth/token" \
+  -H "Content-Type: application/json" \
+  -d '{"api_key": "<your explorer_api_key>"}' | jq -r '.token')
 ```
 
-**Get address details:**
+Send it as `Authorization: Bearer $TOKEN`. If the node's policy sets
+`security.services.explorer_api.tls: true` (as `jmdn_default.yaml` does), use
+`https://`. See [API_DOCUMENTATION.md](./API_DOCUMENTATION.md#authentication) for details.
+
+### Example API Calls
+
+**Get address transactions:**
 ```bash
-curl "http://localhost:8085/api/addresses/0x1234567890abcdef1234567890abcdef12345678"
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://localhost:8085/api/addresses/transactions/0x1234567890abcdef1234567890abcdef12345678?page=1&limit=20"
 ```
 
 **Get network statistics:**
 ```bash
-curl "http://localhost:8085/api/stats/"
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8085/api/stats/"
 ```
 
-**Get latest blocks:**
+**Get latest block:**
 ```bash
-curl "http://localhost:8085/api/block/latest/10"
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8085/api/block/latest"
 ```
 
 ## Integration Points
@@ -184,10 +174,12 @@ curl "http://localhost:8085/api/block/latest/10"
 
 ## Configuration
 
-Explorer server port can be configured via command-line flag:
+The explorer is enabled by giving it a port, either with `ports.api` in
+`jmdn.yaml` or the `-api` flag (there is no separate `-explorer` flag). `0`, the
+default, disables it:
 
 ```bash
-./jmdn -api 8085 -explorer  # Enable explorer on port 8085
+./jmdn -api 8085  # Enable explorer on port 8085
 ```
 
 ## Error Handling
@@ -216,14 +208,12 @@ Explorer operations are logged to:
 - Pagination for large datasets
 - Connection pooling
 - Efficient database queries
-- Real-time updates via WebSocket
+- Real-time updates via Server-Sent Events
 
 ## Testing
 
 Test files:
-- `explorer_test.go`: Explorer API tests
-- Integration tests
-- WebSocket tests
+- `stats_cache_test.go`: stats count cache tests
 
 ## Future Enhancements
 

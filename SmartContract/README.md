@@ -38,9 +38,9 @@ The module uses an **Ethereum-style StateDB** architecture:
 
 ### Key Components
 
-#### 1. StateDB (`internal/state/`)
+#### 1. StateDB (`DB_OPs/contractDB/`, outside this module)
 
-- **`contractsdb.go`**: Main StateDB implementation
+- **`contractdb.go`**: Main StateDB implementation
 - **`state_object.go`**: Per-account state tracking
 - **`journal.go`**: Transaction journal for atomic commits/reverts
 - **`access_list.go`**: EIP-2930 access list tracking
@@ -59,7 +59,7 @@ The module uses an **Ethereum-style StateDB** architecture:
 
 #### 4. RPC Server (`cmd/main.go`)
 
-- gRPC server on port `15055`
+- gRPC server on port `15056` (`ports.smart` in `jmdn.yaml`)
 - Protobuf-based API (see `proto/smartcontract.proto`)
 
 ## Implementation Flow
@@ -72,11 +72,11 @@ The module uses an **Ethereum-style StateDB** architecture:
 └──────────────────────┬──────────────────────────────────┘
                        ↓
               ┌────────┴────────┐
-              │ Transaction Type │
+              │ Target (tx.To)  │
               └────────┬────────┘
        ┌──────────────┼──────────────┐
        ↓              ↓              ↓
-  Type 0/1        Type 2         Type 2
+  No code at To   To == nil     To has code
   Regular         Deploy         Execute
        ↓              ↓              ↓
 ┌──────────────┐ ┌──────────┐ ┌──────────┐
@@ -93,7 +93,7 @@ The module uses an **Ethereum-style StateDB** architecture:
                        ↓
 ┌─────────────────────────────────────────────────────────┐
 │         Initialize StateDB (Ethereum-style)             │
-│   SmartContract/internal/state/contractsdb.go           │
+│   DB_OPs/contractDB/contractdb.go                       │
 │   • Connect to DID Service (balances/nonces)           │
 │   • Connect to PebbleDB (code/storage)                  │
 │   • Create empty journal for atomicity                  │
@@ -150,7 +150,7 @@ The module uses an **Ethereum-style StateDB** architecture:
      ↓ Creates transaction object
 4. messaging/BlockProcessing/Processing.go
      ↓ ProcessBlockTransactions()
-5. SmartContract/internal/state/contractsdb.go
+5. DB_OPs/contractDB/contractdb.go
      ↓ NewContractDB(didClient, pebbleDB)
 6. SmartContract/internal/evm/deploy_contract.go
      ↓ ProcessContractDeployment(tx, stateDB, chainID)
@@ -165,7 +165,7 @@ The module uses an **Ethereum-style StateDB** architecture:
      • stateDB.SetCode(contractAddr, bytecode)
      • stateDB.SetState(contractAddr, storage)
 
-9. SmartContract/internal/state/journal.go
+9. DB_OPs/contractDB/journal.go
      ↓ All changes recorded in journal
 10. Back to Processing.go
      if success && commitToDB:
@@ -506,7 +506,7 @@ ProcessBlockTransactions(block, accountsClient, commitToDB=false)
 
 ## API Endpoints
 
-### gRPC Service (Port 15055)
+### gRPC Service (Port 15056)
 
 #### Contract Management
 
@@ -609,7 +609,7 @@ func ProcessBlockTransactions(block *config.ZKBlock, accountsClient *config.Pool
 
     // Process each transaction
     for _, tx := range block.Transactions {
-        if tx.Type == 2 { // Smart contract
+        if tx.To == nil || hasCode(*tx.To) { // Smart contract (any tx type 0, 1 or 2)
             if tx.To == nil {
                 // Contract deployment
                 ProcessContractDeployment(tx, stateDB, chainID)
@@ -641,12 +641,6 @@ SmartContract/
 │   ├── evm/
 │   │   ├── deploy_contract.go  # Deployment logic
 │   │   └── executor.go         # EVM execution
-│   ├── state/
-│   │   ├── contractsdb.go      # StateDB implementation
-│   │   ├── state_object.go     # Account state tracking
-│   │   ├── journal.go          # Transaction journal
-│   │   ├── access_list.go      # EIP-2930 support
-│   │   └── state_accessors.go  # State operations
 │   ├── storage/
 │   │   ├── pebble.go          # PebbleDB persistence
 │   │   └── mem_store.go       # In-memory storage
@@ -665,41 +659,56 @@ SmartContract/
 
 ## Configuration
 
-### Environment Variables
+### Configuration Keys
 
-```bash
-# Smart Contract gRPC Server
-SMART_CONTRACT_PORT=15055
+The server reads `jmdn.yaml` through `config/settings` (`SmartContract/cmd/main.go`).
+Any key can be overridden with a `JMDN_` environment variable (for example
+`JMDN_PORTS_SMART=15056`).
 
-# DID Service (for balance/nonce queries)
-DID_SERVICE_ADDR=localhost:50051
+```yaml
+ports:
+  smart: 15056      # Smart Contract gRPC server
+  did: 15052        # DID service (balance/nonce queries), dialled at binds.did
+  geth: 15054       # gETH gRPC
 
-# Storage
-PEBBLE_DB_PATH=./data/contracts
+thebe:
+  enabled: true                   # required; the server exits if false
+  kv_path: "./storage/thebe-kv"   # contract code and storage (ThebeDB KV)
+  sql_dsn: "postgres://..."       # or THEBE_SQL_DSN
+
+network:
+  chain_id: 7000700   # mainnet; testnet is 8000800
 ```
 
 ### Chain Configuration
 
 ```go
-// In config/constants.go
-const (
-    ChainID = 1  // Ethereum mainnet compatible
-)
+// Chain ID comes from network.chain_id (config/settings):
+//   7000700 = mainnet, 8000800 = testnet
 
-// EVM Configuration (Shanghai fork)
+// SmartContract/internal/evm/config.go: NewChainConfig(chainID)
+// Every fork up to Shanghai is active at genesis; Cancun and later stay off.
 chainConfig = &params.ChainConfig{
-    ChainID:             big.NewInt(1),
-    HomesteadBlock:      big.NewInt(0),
-    EIP150Block:         big.NewInt(0),
-    EIP155Block:         big.NewInt(0),
-    EIP158Block:         big.NewInt(0),
-    ByzantiumBlock:      big.NewInt(0),
-    ConstantinopleBlock: big.NewInt(0),
-    PetersburgBlock:     big.NewInt(0),
-    IstanbulBlock:       big.NewInt(0),
-    BerlinBlock:         big.NewInt(0),
-    LondonBlock:         big.NewInt(0),
-    ShanghaiTime:        new(uint64), // Enabled
+    ChainID:                 big.NewInt(int64(chainID)),
+    HomesteadBlock:          zero,
+    DAOForkBlock:            zero,
+    DAOForkSupport:          true,
+    EIP150Block:             zero,
+    EIP155Block:             zero,
+    EIP158Block:             zero,
+    ByzantiumBlock:          zero,
+    ConstantinopleBlock:     zero,
+    PetersburgBlock:         zero,
+    IstanbulBlock:           zero,
+    MuirGlacierBlock:        zero,
+    BerlinBlock:             zero,
+    LondonBlock:             zero,
+    ArrowGlacierBlock:       zero,
+    GrayGlacierBlock:        zero,
+    MergeNetsplitBlock:      zero,
+    TerminalTotalDifficulty: big.NewInt(0),
+    ShanghaiTime:            &zeroTime, // Enabled (PUSH0)
+    CancunTime:              nil,       // Disabled
 }
 ```
 
@@ -720,7 +729,7 @@ go build -o smartcontract cmd/main.go
 
 ```bash
 # Unit tests
-go test ./internal/state/...
+go test ../DB_OPs/contractDB/...
 go test ./internal/evm/...
 
 # Integration test (requires running server)
@@ -792,7 +801,7 @@ zerolog.SetGlobalLevel(zerolog.DebugLevel)
 
 **Issue:** "Method not found" errors
 
-- **Solution**: Server not running or wrong port. Check `localhost:15055`
+- **Solution**: Server not running or wrong port. Check `localhost:15056`
 
 **Issue:** State not persisting
 

@@ -25,7 +25,7 @@ func handlerInvocations(label string) float64 {
 }
 
 // The topic label is a fixed enum: a topic name never becomes a label value,
-// so a new or hostile topic cannot mint a series (docs/telemetry §4.2).
+// so a new or hostile topic cannot mint a series (CONTRIBUTING.md, "Logging and metrics").
 func TestTopicLabel_IsBounded(t *testing.T) {
 	cases := map[string]string{
 		config.PubSub_ConsensusChannel: "consensus",

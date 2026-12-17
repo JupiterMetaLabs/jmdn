@@ -11,7 +11,7 @@ name: Nightly
 #       the repository's DEFAULT branch (main). Until this file is on main the
 #       cron never fires. Once it is, the run checks out and tests main (the
 #       `gate` job resolves the ref).
-#   * push to main (and v3base until it is retired) — every merge into the
+#   * push to main — every merge into the
 #       trunk gets the full suite.
 #   * workflow_dispatch — Actions -> Nightly -> "Run workflow": pick the branch
 #       that CONTAINS this file, type the ref to test. Always runs, even if the
@@ -34,7 +34,7 @@ on:
     # 18:00 UTC = 23:30 IST, after the working day.
     - cron: "0 18 * * *"
   push:
-    branches: ["main", "v3base"]
+    branches: ["main"]
   workflow_dispatch:
     inputs:
       ref:
