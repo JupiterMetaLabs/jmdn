@@ -839,8 +839,9 @@ func (handler *Handlers) handle(ctx context.Context, req Request) (Response, err
 
 	case "jmdt_getDID":
 		// params: [did]. Result: the account the DID names, or null. See
-		// docs/rpc-jmdt.md. One indexed account read, the one the DID gRPC
-		// service's GetDID makes; a read failure is -32000, never null.
+		// docs/rpc-jmdt.md. One indexed account read by the address the DID
+		// ends in (the read eth_getBalance makes), not GetDID's
+		// GetAccountByDID table scan; a read failure is -32000, never null.
 		if len(req.Params) < 1 {
 			resp, _ := invalidParams(req, "missing DID")
 			return resp, nil
