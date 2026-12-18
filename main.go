@@ -1476,6 +1476,46 @@ func main() {
 			DB_OPs.SetContractFoldHook(func(f *consensushash.StateFingerprinterV1) error {
 				return contractDB.FoldAllContracts(kvStore, f)
 			})
+			// Fingerprint v2 (LtHash): the same contract state, as leaves.
+			DB_OPs.SetContractFoldHookV2(func(acc *consensushash.LtHash) error {
+				return contractDB.FoldAllContractsV2(kvStore, acc)
+			})
+			if cfg.Consensus.StateFingerprintV2Shadow {
+				DB_OPs.EnableStateFingerprintV2()
+				// Contract part kept incrementally (not folded in full per block).
+				DB_OPs.SetContractsV2(contractDB.EnableContractsV2(kvStore))
+				// Save both accumulators at a clean shutdown, so the next start
+				// restores them instead of reading the whole state again.
+				DB_OPs.SetBeforeThebeClose(func() {
+					if err := DB_OPs.SaveStateFingerprintV2Snapshot(context.Background()); err != nil {
+						mainLogger().Warn(context.Background(), "State fingerprint v2: shutdown snapshot not saved; the next start recomputes",
+							ion.Err(err))
+					}
+				})
+				// Restore the shutdown snapshot now, synchronously, before the
+				// outbox worker and pending-apply recovery start writing
+				// accounts; a write before it would make the snapshot stale.
+				if ok, err := DB_OPs.RestoreStateFingerprintV2Snapshot(); err != nil {
+					mainLogger().Warn(context.Background(), "State fingerprint v2: shutdown snapshot not restored; recomputing in full",
+						ion.Err(err))
+				} else if ok {
+					mainLogger().Info(context.Background(), "State fingerprint v2: restored from the shutdown snapshot (no full recompute)")
+				}
+				go func() {
+					h, st, err := DB_OPs.SeedStateFingerprintV2(context.Background())
+					if err != nil {
+						mainLogger().Warn(context.Background(), "State fingerprint v2: seeding failed; it will be recomputed at the next block",
+							ion.Err(err))
+						return
+					}
+					mainLogger().Info(context.Background(), "State fingerprint v2: seeded",
+						ion.String("fingerprint_v2", h.Hex()),
+						ion.String("how", st.Reason),
+						ion.Bool("contracts_full", st.ContractsFull),
+						ion.Int64("duration_ms", st.Duration.Milliseconds()))
+				}()
+				mainLogger().Info(context.Background(), "State fingerprint v2 (LtHash) shadow mode ON: tracking account writes; seeding in the background")
+			}
 			mainLogger().Info(context.Background(), "EVM contract execution ENABLED — execbridge executor + state-fingerprint contract fold registered")
 		}
 

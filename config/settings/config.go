@@ -721,6 +721,12 @@ type ConsensusSettings struct {
 	//
 	// A FLEET-AGREED consensus parameter, like ContractValueRulesHeight. 0 = off.
 	TxGasRulesHeight uint64 `mapstructure:"tx_gas_rules_height" yaml:"tx_gas_rules_height"`
+	// StateFingerprintV2Shadow: keep the v2 state fingerprint (LtHash,
+	// "consensus under 5 s" design doc-W5) up to date and, after every block,
+	// log it next to the v1 fingerprint. Shadow only: blocks still carry and
+	// compare v1. Local; turn it on to prove v2 before its activation height.
+	// Seeding it reads the whole accounts table once in the background.
+	StateFingerprintV2Shadow bool `mapstructure:"state_fingerprint_v2_shadow" yaml:"state_fingerprint_v2_shadow"`
 
 	// CommitteeStrictBoundary stops a node bridging an epoch CHANGE with a cached
 	// committee snapshot when the seed is unreachable.

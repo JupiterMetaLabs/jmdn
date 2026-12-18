@@ -107,3 +107,37 @@ func readContractNonce(store kv.Store, addr common.Address) (uint64, error) {
 	}
 	return n, nil
 }
+
+// FoldAllContractsV2 adds every live contract to a v2 (LtHash) accumulator:
+// one meta leaf (address, nonce, code hash) per contract whose code is not
+// tombstoned, and one leaf per non-empty storage slot of that contract. It
+// covers exactly the state FoldAllContracts folds for v1: tombstoned code is
+// skipped, and so are its storage slots; a zeroed slot is absent.
+func FoldAllContractsV2(store kv.Store, acc *consensushash.LtHash) error {
+	codePrefix := []byte("contract:code:")
+	return store.ScanPrefix(codePrefix, func(k, code []byte) error {
+		if len(code) == 0 {
+			return nil // tombstoned code → not a live contract
+		}
+		addr := common.HexToAddress(string(k[len(codePrefix):]))
+		nonce, err := readContractNonce(store, addr)
+		if err != nil {
+			return err
+		}
+		acc.Add(consensushash.ContractMetaLeafBytes(consensushash.ContractMetaLeaf{
+			Address:  addr.Hex(),
+			Nonce:    nonce,
+			CodeHash: crypto.Keccak256Hash(code),
+		}))
+		prefix := kvStoragePrefix(addr)
+		return store.ScanPrefix(prefix, func(sk, v []byte) error {
+			if len(v) == 0 {
+				return nil // tombstone → slot absent
+			}
+			acc.Add(consensushash.StorageSlotLeafBytes(addr.Hex(),
+				common.HexToHash(string(sk[len(prefix):])),
+				common.HexToHash(string(v))))
+			return nil
+		})
+	})
+}

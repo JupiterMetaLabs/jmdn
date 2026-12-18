@@ -161,6 +161,7 @@ func (g *thebeGateway) WriteBlock(ctx context.Context, block *BlockRecord) error
 // WriteAccount appends an account record to ThebeDB and populates the cache.
 // Time: O(1) amortized
 func (g *thebeGateway) WriteAccount(ctx context.Context, account *AccountRecord) error {
+	defer observeAccountWrite(account.Address)()
 	return g.write(ctx, NamespaceAccount, "WriteAccount", account,
 		AccountKey(account.Address), TTLAccount)
 }
@@ -170,6 +171,7 @@ func (g *thebeGateway) WriteAccount(ctx context.Context, account *AccountRecord)
 // returned and NOT enqueued to the outbox: a delete replayed later could remove
 // an account that a later block legitimately created.
 func (g *thebeGateway) DeleteAccount(ctx context.Context, address string) error {
+	defer observeAccountWrite(address)()
 	payload, err := json.Marshal(&AccountRecord{Address: address, Deleted: true})
 	if err != nil {
 		return fmt.Errorf("thebeGateway.DeleteAccount: marshal: %w", err)
@@ -271,6 +273,12 @@ func hexToBytes32(h string) ([]byte, error) {
 
 // WriteContractCode writes contract bytecode to KV (PutWorm — immutable after deploy).
 // Time: O(1) — PutWorm (immutable after deploy)
+// NOTE (state fingerprint v2): contract state is written only through
+// contractDB.KVStateBatch, which reports every write to the incremental v2
+// fingerprint (contractDB/state_fingerprint_v2_tracker.go). These gateway
+// contract writers are not called anywhere; wiring them up would write
+// contract state the v2 fingerprint never sees. Route new contract writes
+// through KVStateBatch instead.
 func (g *thebeGateway) WriteContractCode(_ context.Context, rec *ContractCodeRecord) error {
 	return g.writeKV(kvCodeKey(rec.Address), rec)
 }

@@ -1140,6 +1140,9 @@ func (r *thebeReader) GetTransactionRefsByAddress(ctx context.Context, address s
 // tx_nonce      = nonce of the most recent outgoing tx + 1 (0 if no txs).
 // tx_count_sent = total COUNT of txs where from_addr = address.
 func (r *thebeReader) RefreshAccountTxStats(ctx context.Context, address string) error {
+	// Rewrites tx_nonce / tx_count_sent in SQL, outside WriteAccount: the v2
+	// fingerprint cannot follow it per account, so it is recomputed in full.
+	defer markAccountsDirty("RefreshAccountTxStats " + address)
 	_, err := r.db.ExecContext(ctx, sqlRefreshAccountTxStats, address)
 	if err != nil {
 		return fmt.Errorf("RefreshAccountTxStats(%s): %w", address, err)

@@ -22,6 +22,9 @@ type kvBatchOperation struct {
 type KVStateBatch struct {
 	repo *KVStateRepository
 	ops  []kvBatchOperation
+	// touches lists the contracts (and slots) this batch writes, for the
+	// incremental v2 state fingerprint (state_fingerprint_v2_tracker.go).
+	touches []contractTouch
 }
 
 var _ StateBatch = (*KVStateBatch)(nil)
@@ -32,6 +35,9 @@ func (b *KVStateBatch) stage(fn func() error) {
 
 // Commit flushes all staged writes to BadgerDB in order.
 func (b *KVStateBatch) Commit() error {
+	if t := contractsV2; t != nil && len(b.touches) > 0 {
+		defer t.beforeCommit(b.touches)()
+	}
 	for _, op := range b.ops {
 		if err := op.fn(); err != nil {
 			return fmt.Errorf("KVStateBatch.Commit: %w", err)
@@ -42,12 +48,14 @@ func (b *KVStateBatch) Commit() error {
 
 func (b *KVStateBatch) Close() error {
 	b.ops = nil
+	b.touches = nil
 	return nil
 }
 
 // ── Write operations (stage for Commit) ──────────────────────────
 
 func (b *KVStateBatch) SaveCode(addr common.Address, code []byte) error {
+	b.touches = append(b.touches, contractTouch{addr: addr})
 	key := kvKeyCode(addr)
 	val := make([]byte, len(code))
 	copy(val, code)
@@ -58,6 +66,7 @@ func (b *KVStateBatch) SaveCode(addr common.Address, code []byte) error {
 }
 
 func (b *KVStateBatch) DeleteCode(addr common.Address) error {
+	b.touches = append(b.touches, contractTouch{addr: addr})
 	key := kvKeyCode(addr)
 	b.stage(func() error {
 		return b.repo.kv.PutDerived(key, kvTombstone)
@@ -66,6 +75,7 @@ func (b *KVStateBatch) DeleteCode(addr common.Address) error {
 }
 
 func (b *KVStateBatch) SaveStorage(addr common.Address, key common.Hash, value common.Hash) error {
+	b.touches = append(b.touches, contractTouch{addr: addr, slot: key, hasSlot: true})
 	kvKey := kvKeyStorage(addr, key)
 	val := []byte(value.Hex())
 	b.stage(func() error {
@@ -75,6 +85,7 @@ func (b *KVStateBatch) SaveStorage(addr common.Address, key common.Hash, value c
 }
 
 func (b *KVStateBatch) DeleteStorage(addr common.Address, key common.Hash) error {
+	b.touches = append(b.touches, contractTouch{addr: addr, slot: key, hasSlot: true})
 	kvKey := kvKeyStorage(addr, key)
 	b.stage(func() error {
 		return b.repo.kv.PutDerived(kvKey, kvTombstone)
@@ -105,6 +116,7 @@ func (b *KVStateBatch) DeleteStorageMetadata(addr common.Address, key common.Has
 }
 
 func (b *KVStateBatch) SaveNonce(addr common.Address, nonce uint64) error {
+	b.touches = append(b.touches, contractTouch{addr: addr})
 	key := kvKeyNonce(addr)
 	val := []byte(strconv.FormatUint(nonce, 10))
 	b.stage(func() error {
@@ -114,6 +126,7 @@ func (b *KVStateBatch) SaveNonce(addr common.Address, nonce uint64) error {
 }
 
 func (b *KVStateBatch) DeleteNonce(addr common.Address) error {
+	b.touches = append(b.touches, contractTouch{addr: addr})
 	key := kvKeyNonce(addr)
 	b.stage(func() error {
 		return b.repo.kv.PutDerived(key, kvTombstone)
