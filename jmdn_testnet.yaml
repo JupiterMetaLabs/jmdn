@@ -113,6 +113,7 @@ logging:
     password: ""             # Prefer env: JMDN_LOGGING_OTEL_PASSWORD
     batch_size: 512
     export_interval: "5s"
+    level: ""                # lowest level exported; "" = logging.level (e.g. "warn" exports WARN+ while the journal keeps logging.level)
 
   tracing:
     enabled: false

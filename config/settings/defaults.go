@@ -108,6 +108,7 @@ func DefaultConfig() NodeConfig {
 				Headers:        map[string]string{},
 				BatchSize:      512,
 				ExportInterval: 5 * time.Second,
+				Level:          "", // empty: export at logging.level
 			},
 			Tracing: LogTracingSettings{
 				Enabled: false,

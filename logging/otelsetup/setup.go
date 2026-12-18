@@ -39,65 +39,75 @@ func Setup(logDir string, logFileName string) (*ion.Ion, []ion.Warning, error) {
 			logCfg = settings.Get().Logging
 		}
 
-		// Build Ion configuration from unified settings
-		cfg := ion.Default()
-
-		cfg.ServiceName = logCfg.ServiceName
-		cfg.Version = version.GetVersionInfo().GitTag
-		cfg.Development = logCfg.Development
-		cfg.Level = logCfg.Level
-
-		// Console
-		cfg.Console = ion.ConsoleConfig{
-			Enabled:        logCfg.Console.Enabled,
-			Format:         logCfg.Console.Format,
-			Color:          logCfg.Console.Color,
-			ErrorsToStderr: logCfg.Console.ErrorsToStderr,
-		}
-
-		// File — prefer settings; fall back to function args
-		if logCfg.File.Enabled && logCfg.File.Path != "" {
-			cfg.File = ion.FileConfig{
-				Enabled:    true,
-				Path:       logCfg.File.Path,
-				MaxSizeMB:  logCfg.File.MaxSizeMB,
-				MaxAgeDays: logCfg.File.MaxAgeDays,
-				MaxBackups: logCfg.File.MaxBackups,
-				Compress:   logCfg.File.Compress,
-			}
-		} else if logDir != "" && logFileName != "" {
-			cfg.File = ion.FileConfig{
-				Enabled: true,
-				Path:    filepath.Join(logDir, logFileName),
-			}
-		} else {
-			cfg.File = ion.FileConfig{Enabled: false}
-		}
-
-		// OTEL export
-		if logCfg.OTEL.Enabled && logCfg.OTEL.Endpoint != "" {
-			cfg.OTEL.Enabled = true
-			cfg.OTEL.Endpoint = logCfg.OTEL.Endpoint
-			cfg.OTEL.Protocol = logCfg.OTEL.Protocol
-			cfg.OTEL.Insecure = logCfg.OTEL.Insecure
-			cfg.OTEL.Headers = logCfg.OTEL.Headers
-			cfg.OTEL.Username = logCfg.OTEL.Username
-			cfg.OTEL.Password = logCfg.OTEL.Password
-			cfg.OTEL.BatchSize = logCfg.OTEL.BatchSize
-			cfg.OTEL.ExportInterval = logCfg.OTEL.ExportInterval
-
-			// Tracing (inherits OTEL endpoint)
-			cfg.Tracing = ion.TracingConfig{
-				Enabled: logCfg.Tracing.Enabled,
-				Sampler: logCfg.Tracing.Sampler,
-			}
-		}
+		cfg := ionConfig(logCfg, logDir, logFileName)
 
 		// Initialize Ion
 		globalLogger, globalWarnings, globalInitErr = ion.New(cfg)
 	})
 
 	return globalLogger, globalWarnings, globalInitErr
+}
+
+// ionConfig builds Ion's configuration from jmdn's logging settings.
+// logDir/logFileName are the fallback for file logging when logging.file is
+// not configured.
+func ionConfig(logCfg settings.LoggingSettings, logDir, logFileName string) ion.Config {
+	cfg := ion.Default()
+
+	cfg.ServiceName = logCfg.ServiceName
+	cfg.Version = version.GetVersionInfo().GitTag
+	cfg.Development = logCfg.Development
+	cfg.Level = logCfg.Level
+
+	// Console
+	cfg.Console = ion.ConsoleConfig{
+		Enabled:        logCfg.Console.Enabled,
+		Format:         logCfg.Console.Format,
+		Color:          logCfg.Console.Color,
+		ErrorsToStderr: logCfg.Console.ErrorsToStderr,
+	}
+
+	// File — prefer settings; fall back to function args
+	if logCfg.File.Enabled && logCfg.File.Path != "" {
+		cfg.File = ion.FileConfig{
+			Enabled:    true,
+			Path:       logCfg.File.Path,
+			MaxSizeMB:  logCfg.File.MaxSizeMB,
+			MaxAgeDays: logCfg.File.MaxAgeDays,
+			MaxBackups: logCfg.File.MaxBackups,
+			Compress:   logCfg.File.Compress,
+		}
+	} else if logDir != "" && logFileName != "" {
+		cfg.File = ion.FileConfig{
+			Enabled: true,
+			Path:    filepath.Join(logDir, logFileName),
+		}
+	} else {
+		cfg.File = ion.FileConfig{Enabled: false}
+	}
+
+	// OTEL export
+	if logCfg.OTEL.Enabled && logCfg.OTEL.Endpoint != "" {
+		cfg.OTEL.Enabled = true
+		cfg.OTEL.Endpoint = logCfg.OTEL.Endpoint
+		cfg.OTEL.Protocol = logCfg.OTEL.Protocol
+		cfg.OTEL.Insecure = logCfg.OTEL.Insecure
+		cfg.OTEL.Headers = logCfg.OTEL.Headers
+		cfg.OTEL.Username = logCfg.OTEL.Username
+		cfg.OTEL.Password = logCfg.OTEL.Password
+		cfg.OTEL.BatchSize = logCfg.OTEL.BatchSize
+		cfg.OTEL.ExportInterval = logCfg.OTEL.ExportInterval
+		// Export level; empty keeps ion's default of the global level.
+		cfg.OTEL.Level = logCfg.OTEL.Level
+
+		// Tracing (inherits OTEL endpoint)
+		cfg.Tracing = ion.TracingConfig{
+			Enabled: logCfg.Tracing.Enabled,
+			Sampler: logCfg.Tracing.Sampler,
+		}
+	}
+
+	return cfg
 }
 
 // Shutdown gracefully shuts down Ion, flushing all pending logs and traces
