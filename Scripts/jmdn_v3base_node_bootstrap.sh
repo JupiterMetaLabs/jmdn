@@ -41,7 +41,7 @@ set -euo pipefail
 # v3.0.0-beta.8 idx_accounts_address_lower_leaf, which replaces
 # idx_accounts_address_lower, and autovacuum settings on accounts), so a
 # snapshot from an older build still restores.
-JMDN_REF="${JMDN_REF:-v3.0.0-beta.8}"
+JMDN_REF="${JMDN_REF:-v3.0.0-rc.1}"
 BUCKET="${BUCKET:-jmdt-v3-snapshots}"
 PREFIX="${PREFIX:-jmdn-transfer/canary-22454}"
 BUCKET_REGION="${BUCKET_REGION:-us-east-1}"
