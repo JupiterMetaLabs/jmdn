@@ -52,8 +52,9 @@ func TestCommitteeGrowth_SizeAndQuorum(t *testing.T) {
 	}
 }
 
-// The member hook reports k(p) only while the growing committee applies, and
-// 0 (keep today's size) below the activation height.
+// The member hook reports the round's committee size under committee v2:
+// min(N, max_validators) below the growth height, k(p) from it; 0 (keep
+// today's size) without committee v2.
 func TestMemberCommitteeSize(t *testing.T) {
 	wireEligibility(t, 100)
 	enableV2(t)
@@ -61,11 +62,15 @@ func TestMemberCommitteeSize(t *testing.T) {
 	t.Cleanup(func() { committeeGrowthFromHeight = prev })
 	committeeGrowthFromHeight = func() uint64 { return 4000 }
 
-	if n, err := memberCommitteeSize(blockAt(3999, 10)); err != nil || n != 0 {
-		t.Fatalf("below activation: %d %v, want 0", n, err)
+	if n, err := memberCommitteeSize(blockAt(3999, 10)); err != nil || n != committeeSizeLimit() {
+		t.Fatalf("below the growth height: %d %v, want max_validators %d", n, err, committeeSizeLimit())
 	}
 	if n, err := memberCommitteeSize(blockAt(4000, 10)); err != nil || n != 17 {
 		t.Fatalf("p=10 at N=100: %d %v, want 17", n, err)
+	}
+	CommitteeV2Enabled = false
+	if n, err := memberCommitteeSize(blockAt(4000, 10)); err != nil || n != 0 {
+		t.Fatalf("without committee v2: %d %v, want 0", n, err)
 	}
 }
 
@@ -75,24 +80,24 @@ func blockAt(height, period uint64) *config.ZKBlock {
 
 // W2: the vote trigger keeps the whole k(p) committee, not the first 7.
 func TestVoteTriggerBuddyLimit(t *testing.T) {
-	prev := committeeGrowthFromHeight
-	t.Cleanup(func() { committeeGrowthFromHeight = prev })
-	committeeGrowthFromHeight = func() uint64 { return 0 }
+	prevV2 := CommitteeV2Enabled
+	t.Cleanup(func() { CommitteeV2Enabled = prevV2 })
+	CommitteeV2Enabled = false
 	if got := voteTriggerBuddyLimit(&config.ZKBlock{BlockNumber: 100, Period: 20}, 27); got != config.MaxMainPeers {
-		t.Fatalf("below the growth height: %d, want %d", got, config.MaxMainPeers)
+		t.Fatalf("without committee v2: %d, want %d", got, config.MaxMainPeers)
 	}
 	if got := voteTriggerBuddyLimit(nil, 27); got != config.MaxMainPeers {
 		t.Fatalf("no block: %d", got)
 	}
-	committeeGrowthFromHeight = func() uint64 { return 50 }
+	CommitteeV2Enabled = true
 	prevSize := voteTriggerCommitteeSize
 	t.Cleanup(func() { voteTriggerCommitteeSize = prevSize })
 	voteTriggerCommitteeSize = func(*config.ZKBlock) (int, error) { return 17, nil }
 	if got := voteTriggerBuddyLimit(&config.ZKBlock{BlockNumber: 100, Period: 10}, 27); got != 17 {
-		t.Fatalf("under growth the limit is k(p): %d, want 17", got)
+		t.Fatalf("under committee v2 the limit is the round size: %d, want 17", got)
 	}
 	voteTriggerCommitteeSize = func(*config.ZKBlock) (int, error) { return 0, errors.New("no snapshot") }
 	if got := voteTriggerBuddyLimit(&config.ZKBlock{BlockNumber: 100, Period: 20}, 27); got != 27 {
-		t.Fatalf("under growth without a derivable size the whole list is kept: %d", got)
+		t.Fatalf("under committee v2 without a derivable size the whole list is kept: %d", got)
 	}
 }

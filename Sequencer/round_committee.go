@@ -1,11 +1,13 @@
 package Sequencer
 
-// Round committee size (W2 growing committee). Below
-// consensus.committee_growth_from_height every round seats config.MaxMainPeers
-// members. From it, the committee of period p has k(p) members
-// (messaging.CommitteeSizeForBlock), so the sequencer recruits, subscribes
-// and asks that many, and the round's formation quorum is ceil(2k/3). The
-// sequencer runs one round at a time; Start sets the size for its round.
+// Round committee size. Under committee v2 a round seats the committee its
+// draw returns (messaging.CommitteeSizeForBlock): min(N, max_validators), or
+// k(p) once consensus.committee_growth_from_height is reached. So the
+// sequencer recruits, subscribes and asks that many, and the round's
+// formation quorum is ceil(2k/3) - for any max_validators, not only 7 (the
+// paper's committee-size sweep). Without committee v2 every round keeps
+// config.MaxMainPeers. The sequencer runs one round at a time; Start sets the
+// size for its round.
 
 import (
 	"sync/atomic"
@@ -17,7 +19,7 @@ import (
 
 var (
 	roundCommitteeSize atomic.Int64 // 0: not set (config.MaxMainPeers)
-	roundGrowth        atomic.Bool  // the growing committee applies this round
+	roundGrowth        atomic.Bool  // the round's size comes from its committee draw
 )
 
 // committeeSize is the number of committee members of the current round.
@@ -28,14 +30,14 @@ func committeeSize() int {
 	return config.MaxMainPeers
 }
 
-// setRoundCommitteeSize records the committee size of block's round. Below the
-// growth activation height, or when the size cannot be derived, the round
-// keeps config.MaxMainPeers (today's behaviour).
+// setRoundCommitteeSize records the committee size of block's round. Without
+// committee v2, or when the size cannot be derived, the round keeps
+// config.MaxMainPeers (today's behaviour).
 func setRoundCommitteeSize(block *config.ZKBlock) {
 	roundCommitteeSize.Store(0)
 	roundGrowth.Store(false)
 	defer func() { metrics.CommitteeSeats.Set(float64(committeeSize())) }()
-	if block == nil || !messaging.CommitteeV2Enabled || !growthActive(block.BlockNumber) {
+	if block == nil || !messaging.CommitteeV2Enabled {
 		return
 	}
 	n, err := committeeSizeForBlock(block)
@@ -46,9 +48,5 @@ func setRoundCommitteeSize(block *config.ZKBlock) {
 	roundGrowth.Store(true)
 }
 
-// committeeSizeForBlock and growthActive are the messaging functions; seams
-// for tests.
-var (
-	committeeSizeForBlock = messaging.CommitteeSizeForBlock
-	growthActive          = messaging.CommitteeGrowthActive
-)
+// committeeSizeForBlock is messaging.CommitteeSizeForBlock; a seam for tests.
+var committeeSizeForBlock = messaging.CommitteeSizeForBlock
