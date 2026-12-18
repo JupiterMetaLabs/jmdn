@@ -2115,6 +2115,10 @@ func main() {
 			}
 		} else {
 			selfPeerID := n.Host.ID().String()
+			// F5: sign this node's block-state reports with its own identity key.
+			if sk := n.Host.Peerstore().PrivKey(n.Host.ID()); sk != nil {
+				seednode.SetSelfSignKey(sk)
+			}
 			seedCli, err := seednode.NewClient(cfg.Network.SeedNode)
 			if err != nil {
 				log.Error().Err(err).Msg("[SyncMonitor] failed to create seednode client — sync monitor disabled")
