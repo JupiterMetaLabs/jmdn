@@ -142,6 +142,13 @@ type RoundContext struct {
 	// instead of retrying the same members. Callers that do not yet track
 	// timeouts pass 0; see the migration note on VerifyCertificateForRound.
 	Period uint64
+
+	// Pi is the sequencer's pi for (Height, draw of Period) (W2,
+	// committee_pi.go). From consensus.seed_v2_from_height the seed is seed v2
+	// (no PrevHash, pi mixed in) and selection verifies Pi against the pinned
+	// sequencer key; empty, it falls back to a pi this node has already
+	// verified for the round, else fails closed. Ignored below that height.
+	Pi []byte
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +182,7 @@ func RoundContextForBlock(b *config.ZKBlock) RoundContext {
 		PrevHash:        b.PrevHash.Bytes(),
 		Height:          b.BlockNumber,
 		Period:          b.Period,
+		Pi:              b.CommitteePi,
 	}
 
 	// Cross-node determinism check (operator-facing, not debug-only): every
@@ -352,12 +360,7 @@ func selectCommittee(rc RoundContext, sizeFor func(pool int) int) ([]committee.M
 		return nil, err
 	}
 
-	seed, err := committee.DeriveSeed(seedSrc, committee.SeedInput{
-		EntropyEpoch: rc.EntropyEpoch,
-		PrevHash:     rc.PrevHash,
-		Height:       rc.Height,
-		Period:       rc.Period,
-	})
+	seed, seedVersion, err := roundSeed(seedSrc, rc)
 	if err != nil {
 		return nil, err
 	}
@@ -399,6 +402,7 @@ func selectCommittee(rc RoundContext, sizeFor func(pool int) int) ([]committee.M
 		Uint64("entropy_epoch", uint64(rc.EntropyEpoch)).
 		Uint64("selection_period", uint64(rc.SelectionPeriod)).
 		Str("seed", seed.String()).
+		Str("seed_version", seedVersion).
 		Int("committee_size", len(members)).
 		Str("committee_members", strings.Join(memberIDs, ","))
 	if entropy, entropyErr := seedSrc.EpochEntropy(rc.EntropyEpoch); entropyErr == nil {

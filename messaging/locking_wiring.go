@@ -117,7 +117,22 @@ func LockingRoundContext(height, period uint64, prevHash []byte) RoundContext {
 		PrevHash:        prevHash,
 		Height:          height,
 		Period:          period,
+		Pi:              lockingRoundPi(height, period),
 	}
+}
+
+// lockingRoundPi is the verified pi of (height, period) when seed v2 is
+// active there (nil otherwise, or when this node has not seen it: selection
+// then fails closed).
+func lockingRoundPi(height, period uint64) []byte {
+	if !SeedV2Active(height) {
+		return nil
+	}
+	pi, err := CommitteePiFor(height, period)
+	if err != nil {
+		return nil
+	}
+	return pi
 }
 
 // LockingCommitteeSource returns the committees seated at the height whose
@@ -174,6 +189,11 @@ var lockingParentFn = func(height uint64) ([]byte, error) {
 // chain: the parent is the stored block at height-1. A node that has not
 // stored it cannot check the height's certificates and must not sign.
 func LockingVerifierAt(height uint64) (locking.Verifier, error) {
+	// Seed v2 (W2): committees come from pi, not the parent hash, so the
+	// verifier needs no stored parent.
+	if SeedV2Active(height) {
+		return LockingVerifier(nil), nil
+	}
 	prev, err := lockingParentFn(height)
 	if err != nil {
 		return locking.Verifier{}, err
