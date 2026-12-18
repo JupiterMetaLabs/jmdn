@@ -142,6 +142,8 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) (retErr error) {
 	// Round timing (W1): from here on this is a round. If Start fails before
 	// handing off to the async flow, the round ends here as setup_failed.
 	consensus.beginRoundTiming(zkblock)
+	// W2: this round's committee size (k(p) from the growth height, else 7).
+	setRoundCommitteeSize(zkblock)
 	defer func() {
 		if retErr != nil {
 			consensus.finishRound(context.Background(), metrics.OutcomeFailed, metrics.ReasonSetupFailed)
@@ -391,7 +393,7 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) (retErr error) {
 	// Now connect to final buddy nodes - ONLY main candidates first, backup only if needed
 	connectednessCtx, connectednessSpan := tracer.Start(trace_ctx, "Consensus.Start.verifyConnectedness")
 	connectednessStartTime := time.Now().UTC()
-	maxPeersToCheck := config.MaxMainPeers + config.MaxBackupPeers
+	maxPeersToCheck := committeeSize() + config.MaxBackupPeers
 
 	// ConvertMapToSlice ranges over a map, so the order it hands to
 	// ConnectedNessCheck — which TRUNCATES at maxPeersToCheck — is randomized per
@@ -459,7 +461,7 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) (retErr error) {
 	// Iterate through original candidates to preserve order, but only include connected ones
 	for _, candidate := range candidates {
 		if _, isConnected := reachablePeers[candidate.PeerID]; isConnected {
-			if mainCount < config.MaxMainPeers {
+			if mainCount < committeeSize() {
 				MainCandidates = append(MainCandidates, candidate)
 				mainCount++
 			} else {
@@ -473,20 +475,20 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) (retErr error) {
 	requiredPeers := requiredMainPeers()
 	if len(MainCandidates) < requiredPeers {
 		ErrorMessage := fmt.Sprintf("CONSENSUSERROR.POPULATEPEERLIST: insufficient actually connected peers: got %d, need at least %d (BFT quorum; committee cap %d). Connected: %d, Unreachable: %d",
-			len(MainCandidates), requiredPeers, config.MaxMainPeers, len(reachablePeers), len(stats.GetUnreachablePeers()))
+			len(MainCandidates), requiredPeers, committeeSize(), len(reachablePeers), len(stats.GetUnreachablePeers()))
 
 		splitSpan.RecordError(fmt.Errorf("%s", ErrorMessage))
 		splitSpan.SetAttributes(
 			attribute.String("status", "insufficient_peers"),
 			attribute.Int("main_candidates", len(MainCandidates)),
-			attribute.Int("required", config.MaxMainPeers),
+			attribute.Int("required", committeeSize()),
 		)
 		splitDuration := time.Since(splitStartTime).Seconds()
 		splitSpan.SetAttributes(attribute.Float64("duration", splitDuration))
 		logger().Error(splitCtx, "Insufficient connected peers",
 			fmt.Errorf("%s", ErrorMessage),
 			ion.Int("main_candidates", len(MainCandidates)),
-			ion.Int("required", config.MaxMainPeers),
+			ion.Int("required", committeeSize()),
 			ion.Int("connected", len(reachablePeers)),
 			ion.Int("unreachable", len(stats.GetUnreachablePeers())),
 			ion.String("function", "Consensus.Start.splitCandidates"))
@@ -1026,10 +1028,10 @@ func (consensus *Consensus) RequestSubscriptionPermission() error {
 	span.SetAttributes(
 		attribute.Float64("duration", duration),
 		attribute.String("status", "success"),
-		attribute.Int("expected_subscribers", config.MaxMainPeers),
+		attribute.Int("expected_subscribers", committeeSize()),
 	)
 	logger().Info(trace_ctx, "Successfully obtained subscription permission",
-		ion.Int("expected_subscribers", config.MaxMainPeers),
+		ion.Int("expected_subscribers", committeeSize()),
 		ion.Float64("duration", duration),
 		ion.String("function", "Consensus.RequestSubscriptionPermission"))
 	return nil
@@ -1348,13 +1350,13 @@ func (consensus *Consensus) VerifySubscriptions(logger_ctx context.Context) erro
 	span.SetAttributes(attribute.Int("verified_peers_count", len(verifiedPeerIDs)))
 	logger().Info(trace_ctx, "Received verification responses from peers",
 		ion.Int("verified_peers", len(verifiedPeerIDs)),
-		ion.Int("expected_peers", config.MaxMainPeers),
+		ion.Int("expected_peers", committeeSize()),
 		ion.String("function", "Consensus.VerifySubscriptions"))
 
 	// Verify we have at least a BFT quorum of subscribers (not the full committee —
 	// see Sequencer/committee_quorum.go).
 	if minVerified := requiredMainPeers(); len(verifiedPeerIDs) < minVerified {
-		err := fmt.Errorf("insufficient verified peers: got %d, need at least %d (BFT quorum; committee cap %d)", len(verifiedPeerIDs), minVerified, config.MaxMainPeers)
+		err := fmt.Errorf("insufficient verified peers: got %d, need at least %d (BFT quorum; committee cap %d)", len(verifiedPeerIDs), minVerified, committeeSize())
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "count_mismatch"))
 		duration := time.Since(startTime).Seconds()
@@ -1362,7 +1364,7 @@ func (consensus *Consensus) VerifySubscriptions(logger_ctx context.Context) erro
 		logger().Error(trace_ctx, "Incorrect number of verified peers",
 			err,
 			ion.Int("got", len(verifiedPeerIDs)),
-			ion.Int("expected", config.MaxMainPeers),
+			ion.Int("expected", committeeSize()),
 			ion.Float64("duration", duration),
 			ion.String("function", "Consensus.VerifySubscriptions"))
 		return err
@@ -1980,7 +1982,7 @@ func (consensus *Consensus) CollectVoteResultsFromBuddies(listenerNode *PubSubMe
 	}
 
 	var blsResultsMu sync.Mutex
-	blsResults := make([]BLS_Signer.BLSresponse, 0, config.MaxMainPeers)
+	blsResults := make([]BLS_Signer.BLSresponse, 0, committeeSize())
 
 	// W3: stop at quorum (consensus.result_quorum_grace > 0) instead of
 	// waiting for every member's answer or its 45 s timeout.

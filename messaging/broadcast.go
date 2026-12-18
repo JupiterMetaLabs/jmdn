@@ -600,13 +600,14 @@ func handleVoteTriggerBroadcast(msg BroadcastMessageStruct, from peer.ID) {
 	// IMPORTANT: Populate buddy nodes list from consensus message
 	// Extract ONLY the final connected buddy nodes (MaxMainPeers) from consensus message's Buddies map
 	// These are the buddy nodes selected by sequencer (main candidates + backup fill-ins if needed)
-	buddyPeerIDs := make([]peer.ID, 0, config.MaxMainPeers)
 	buddiesMap := consensusMessage.GetBuddies()
+	limit := voteTriggerBuddyLimit(consensusMessage.GetZKBlock(), len(buddiesMap))
+	buddyPeerIDs := make([]peer.ID, 0, limit)
 	if len(buddiesMap) > 0 {
 		// Buddies is a map[int]Buddy_PeerMultiaddr
 		// The consensus message contains exactly MaxMainPeers buddies (the final connected ones)
 		// Extract them in order (by map key index 0, 1, 2, ... MaxMainPeers-1)
-		for i := 0; i < config.MaxMainPeers && i < len(buddiesMap); i++ {
+		for i := 0; i < limit && i < len(buddiesMap); i++ {
 			if buddy, exists := buddiesMap[i]; exists {
 				// Check if PeerID is valid (not empty)
 				if buddy.PeerID != "" && len(buddy.PeerID.String()) > 0 {
@@ -621,7 +622,7 @@ func handleVoteTriggerBroadcast(msg BroadcastMessageStruct, from peer.ID) {
 		listenerNode.BuddyNodes.Buddies_Nodes = buddyPeerIDs
 		broadcastLogger().Info(context.Background(), "Populated buddy nodes list from consensus message",
 			ion.Int("buddy_count", len(buddyPeerIDs)),
-			ion.Int("max_main_peers", config.MaxMainPeers))
+			ion.Int("committee_size", limit))
 	} else {
 		broadcastLogger().Warn(context.Background(), "No buddy nodes found in consensus message - CRDT sync may fail",
 			ion.String("msg_id", msg.ID))
@@ -1467,3 +1468,21 @@ retry:
 	haltBlockApply(ctx, reason)
 	return fmt.Errorf("%w: %s", BlockProcessing.ErrApplyHalted, reason)
 }
+
+// voteTriggerBuddyLimit is how many buddies of a vote trigger's list belong
+// to the round's committee: config.MaxMainPeers, or k(p) of the block's
+// round once the growing committee applies (W2), so a committee larger than
+// 7 is not cut to its first 7 members. Falls back to the list's own length
+// when k(p) cannot be derived under growth.
+func voteTriggerBuddyLimit(block *config.ZKBlock, listed int) int {
+	if block == nil || !CommitteeGrowthActive(block.BlockNumber) {
+		return config.MaxMainPeers
+	}
+	if n, err := voteTriggerCommitteeSize(block); err == nil && n > 0 {
+		return n
+	}
+	return listed
+}
+
+// voteTriggerCommitteeSize is CommitteeSizeForBlock; a seam for tests.
+var voteTriggerCommitteeSize = CommitteeSizeForBlock

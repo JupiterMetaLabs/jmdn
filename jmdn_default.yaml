@@ -211,6 +211,10 @@ consensus:
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
   # only once committee_anchor_activation_height is set. 0 = off.
   compact_certificate_from_height: 0
+  # W2 growing committee (L2 flag day): from this height the committee of
+  # period p is min(pool, max_validators + floor(p/10) * ceil(pool/10)).
+  # Fleet-agreed: same value on every node. 0 = off.
+  committee_growth_from_height: 0
   # Certify blocks under the committee locking rule (PREPARE, COMMIT, and a
   # timeout certificate before each new period) from this height on, so a
   # deviating sequencer cannot get two blocks certified at one height

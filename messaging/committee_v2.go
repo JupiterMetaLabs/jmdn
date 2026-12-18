@@ -252,7 +252,51 @@ func epochLengthBlocks() uint64 {
 // It fails closed. Any error means no committee, and the caller must refuse the
 // block rather than fall back to an unauthenticated or differently-derived set.
 func SelectCommittee(rc RoundContext) ([]committee.Member, error) {
-	return SelectCommitteeWithSize(rc, committeeSizeLimit())
+	return selectCommittee(rc, func(pool int) int { return committeeSizeForRound(rc, pool) })
+}
+
+// committeeGrowthFromHeight is consensus.committee_growth_from_height; a seam
+// for tests.
+var committeeGrowthFromHeight = func() uint64 {
+	if !settings.IsLoaded() {
+		return 0
+	}
+	return settings.Get().Consensus.CommitteeGrowthFromHeight
+}
+
+// CommitteeGrowthActive reports whether the W2 growing committee applies at
+// height.
+func CommitteeGrowthActive(height uint64) bool {
+	from := committeeGrowthFromHeight()
+	return from > 0 && height >= from
+}
+
+// committeeSizeForRound is the committee size of a round over an eligible
+// pool of pool members: the growing schedule k(p) from the activation
+// height, the max_validators cap below it (0 = whole pool).
+func committeeSizeForRound(rc RoundContext, pool int) int {
+	if !CommitteeGrowthActive(rc.Height) {
+		return committeeSizeLimit()
+	}
+	base := committeeSizeLimit()
+	if base <= 0 {
+		base = config.MaxMainPeers
+	}
+	return config.GrowingCommitteeSize(base, pool, rc.Period)
+}
+
+// CommitteeSizeForBlock is the number of seated members of block's round
+// (its height and period): len(SelectCommittee) for that round. Sequencers
+// recruit this many members and committee members sync with this many.
+func CommitteeSizeForBlock(block *config.ZKBlock) (int, error) {
+	if block == nil {
+		return 0, fmt.Errorf("committee size: nil block")
+	}
+	seated, err := SelectCommittee(RoundContextForBlock(block))
+	if err != nil {
+		return 0, err
+	}
+	return len(seated), nil
 }
 
 // ErrLegacySourceUnderV2 is returned when v2 selection is enabled but the
@@ -278,6 +322,12 @@ var ErrLegacySourceUnderV2 = errors.New(
 // Production calls SelectCommittee; k <= 0 means "no cap", which seats the whole
 // eligible set.
 func SelectCommitteeWithSize(rc RoundContext, k int) ([]committee.Member, error) {
+	return selectCommittee(rc, func(int) int { return k })
+}
+
+// selectCommittee draws the committee of rc; sizeFor gives its size from the
+// eligible pool's size.
+func selectCommittee(rc RoundContext, sizeFor func(pool int) int) ([]committee.Member, error) {
 	if CommitteeV2Enabled && !seedAuthorityPinned() {
 		return nil, ErrLegacySourceUnderV2
 	}
@@ -312,6 +362,7 @@ func SelectCommitteeWithSize(rc RoundContext, k int) ([]committee.Member, error)
 		return nil, err
 	}
 
+	k := sizeFor(len(snap.Members))
 	if k <= 0 || k > len(snap.Members) {
 		// No cap configured, or the pool is not larger than the cap: seat
 		// everyone. This is today's shape (MaxValidators = 7 = pool size), where

@@ -37,6 +37,8 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 	// window runs exactly as before.
 	cfg := loadSyncSettings()
 	target := syncTarget{BlockHash: targetBlockHash, Height: targetHeight}
+	// W2: the round's committee size (k(p) with the growing committee, else 7).
+	roundSize := roundCommitteeSizeFor(targetBlockHash)
 	// W3 measurement: votes for this block arriving while the window is open.
 	defer roundtiming.OpenMemberWindow(targetBlockHash)()
 	if listenerNode == nil || listenerNode.Host == nil {
@@ -60,30 +62,30 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 	// Ensure buddy nodes list is populated from cached consensus if empty
 	if len(listenerNode.BuddyNodes.Buddies_Nodes) == 0 {
 		logger().Info(context.Background(), "⚠️ Buddy list empty at CRDT sync; attempting to populate from consensus cache")
-		buddyIDs := make([]peer.ID, 0, config.MaxMainPeers)
+		buddyIDs := make([]peer.ID, 0, roundSize)
 		count := 0
 		for _, consensusMsg := range AVCStruct.SnapshotConsensusMessages() {
 			if consensusMsg == nil || consensusMsg.Buddies == nil {
 				continue
 			}
-			for i := 0; i < config.MaxMainPeers && i < len(consensusMsg.Buddies); i++ {
+			for i := 0; i < roundSize && i < len(consensusMsg.Buddies); i++ {
 				if b, ok := consensusMsg.Buddies[i]; ok {
 					if b.PeerID != listenerNode.PeerID {
 						buddyIDs = append(buddyIDs, b.PeerID)
 						count++
-						if count >= config.MaxMainPeers {
+						if count >= roundSize {
 							break
 						}
 					}
 				}
 			}
-			if count >= config.MaxMainPeers {
+			if count >= roundSize {
 				break
 			}
 		}
 		if len(buddyIDs) > 0 {
 			listenerNode.BuddyNodes.Buddies_Nodes = buddyIDs
-			logger().Info(context.Background(), "✅ Populated buddy nodes from cache for CRDT sync:", ion.String("args", fmt.Sprintf("✅ Populated buddy nodes from cache for CRDT sync: %d peers (MaxMainPeers=%d)", len(buddyIDs), config.MaxMainPeers)))
+			logger().Info(context.Background(), "✅ Populated buddy nodes from cache for CRDT sync:", ion.String("args", fmt.Sprintf("✅ Populated buddy nodes from cache for CRDT sync: %d peers (MaxMainPeers=%d)", len(buddyIDs), roundSize)))
 		}
 	}
 
@@ -95,7 +97,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 
 	// STEP 1: Connect to all buddy nodes before sync starts
 	logger().Info(context.Background(), "🔌 Connecting to buddy nodes for CRDT sync...")
-	if err := connectToBuddyNodesForSync(listenerNode); err != nil {
+	if err := connectToBuddyNodesForSync(listenerNode, roundSize); err != nil {
 		log.Warn().
 			Str("self", listenerNode.PeerID.String()).
 			Err(err).
@@ -131,7 +133,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 
 	// IMPORTANT: Only sync with config.MaxMainPeers buddy nodes (the vote aggregating nodes)
 	// NOT all nodes in the network - we want exactly MaxMainPeers nodes for CRDT sync
-	expectedBuddyCount := config.MaxMainPeers
+	expectedBuddyCount := roundSize
 
 	// Get buddy nodes - only use the first MaxMainPeers nodes
 	// This ensures we sync with the same set of nodes that are performing vote aggregation
@@ -578,14 +580,14 @@ drainLoop:
 
 // connectToBuddyNodesForSync connects to all buddy nodes before CRDT sync
 // This ensures nodes are connected via libp2p so pubsub messages can be delivered
-func connectToBuddyNodesForSync(listenerNode *AVCStruct.BuddyNode) error {
+func connectToBuddyNodesForSync(listenerNode *AVCStruct.BuddyNode, roundSize int) error {
 	if listenerNode == nil || listenerNode.Host == nil {
 		return fmt.Errorf("listener node or host not initialized")
 	}
 
-	// IMPORTANT: Only connect to config.MaxMainPeers buddy nodes for CRDT sync
-	// NOT all nodes in the network - we want exactly MaxMainPeers nodes
-	expectedBuddyCount := config.MaxMainPeers
+	// IMPORTANT: Only connect to the round's committee (config.MaxMainPeers,
+	// or k(p) with the W2 growing committee), not every node in the network.
+	expectedBuddyCount := roundSize
 
 	// Prefer multiaddr-based targets taken directly from cached consensus message
 	// This avoids relying on peerstore-only lookups and ensures we dial using explicit multiaddrs

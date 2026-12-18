@@ -569,6 +569,14 @@ type ConsensusSettings struct {
 	// carry the same value, set to a height the chain has not reached yet,
 	// because the reward split is read from the stored certificate. 0 = off.
 	CompactCertificateFromHeight uint64 `mapstructure:"compact_certificate_from_height" yaml:"compact_certificate_from_height"`
+	// CommitteeGrowthFromHeight (W2, part of the L2 flag day): from this
+	// height on, the committee of period p has
+	// k(p) = min(N, max_validators + ⌊p/10⌋ × ⌈N/10⌉) members, N the eligible
+	// pool of the signed snapshot, and every quorum (certificate, PREPARE,
+	// COMMIT, TIMEOUT) is ⌈2k(p)/3⌉. Below it the committee is max_validators.
+	// A FLEET-AGREED parameter: every node must carry the same value, a
+	// height not reached yet. 0 = off.
+	CommitteeGrowthFromHeight uint64 `mapstructure:"committee_growth_from_height" yaml:"committee_growth_from_height"`
 
 	// LockingFromHeight: from this block height on, a block is certified under
 	// the committee locking rule (internal/locking, docs/finality.md §4):

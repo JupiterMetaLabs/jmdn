@@ -112,6 +112,10 @@ Alert rules for the halt and a stuck start. A halt is urgent; an unknown state i
   expr: jmdn_startup_db_lock_failures >= 5
 ```
 
+## W2 growing committee
+
+From `consensus.committee_growth_from_height` (fleet-agreed, 0 = off), the committee of period p has k(p) = min(N, max_validators + ⌊p/10⌋ × ⌈N/10⌉) members, N the eligible pool of the signed snapshot. Every quorum (certificate, PREPARE, COMMIT, TIMEOUT) is ⌈2k(p)/3⌉ of that committee. Normal blocks finish in periods 0–9 with 7 members; the committee grows only after failed periods (N = 100: 7, 17, 27, … 100; N = 15: 7, 9, 11, 13, 15). The sequencer recruits k(p) members for the round, and each committee member syncs with k(p) members. Below the activation height every round keeps max_validators.
+
 ## Sequencer proposal refusals
 
 | Metric | Type | Labels | Meaning | Updated |

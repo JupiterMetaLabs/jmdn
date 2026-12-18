@@ -1087,6 +1087,7 @@ func main() {
 			ion.Uint64("header_binding_from_height", cfg.Consensus.HeaderBindingFromHeight),
 			ion.Uint64("committee_anchor_activation_height", cfg.Consensus.CommitteeAnchorActivationHeight),
 			ion.Uint64("compact_certificate_from_height", cfg.Consensus.CompactCertificateFromHeight),
+			ion.Uint64("committee_growth_from_height", cfg.Consensus.CommitteeGrowthFromHeight),
 			ion.Uint64("period_cap_raise_from_height", cfg.Consensus.PeriodCapRaiseFromHeight),
 			ion.Bool("sequencer_pinned", cfg.Consensus.SequencerPinnedPeerID != ""),
 			ion.Int("max_validators", cfg.Consensus.MaxValidators),

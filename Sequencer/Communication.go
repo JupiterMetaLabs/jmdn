@@ -204,7 +204,7 @@ func AskForSubscription(Listener *MessagePassing.StructListener, topic string, c
 
 	// Quorum, not full strength — see Sequencer/committee_quorum.go.
 	if minPeers := requiredMainPeers(); mainPeersCount+backupPeersCount < minPeers {
-		return fmt.Errorf("not enough peers to achieve consensus: got %d main + %d backup = %d total, need at least %d (BFT quorum; committee cap %d)", mainPeersCount, backupPeersCount, mainPeersCount+backupPeersCount, minPeers, config.MaxMainPeers)
+		return fmt.Errorf("not enough peers to achieve consensus: got %d main + %d backup = %d total, need at least %d (BFT quorum; committee cap %d)", mainPeersCount, backupPeersCount, mainPeersCount+backupPeersCount, minPeers, committeeSize())
 	}
 
 	// First, try main peers (MaxMainPeers)
@@ -227,7 +227,7 @@ func AskForSubscription(Listener *MessagePassing.StructListener, topic string, c
 
 	// A BFT quorum of main peers is enough to proceed — see Sequencer/committee_quorum.go.
 	if mainAcceptedCount >= requiredMainPeers() {
-		log.Printf("Got %d main peers for consensus (quorum %d, committee cap %d)", mainAcceptedCount, requiredMainPeers(), config.MaxMainPeers)
+		log.Printf("Got %d main peers for consensus (quorum %d, committee cap %d)", mainAcceptedCount, requiredMainPeers(), committeeSize())
 		// Verify with global tracker
 		if tracker.HasRequiredSubscriptions(requiredMainPeers()) {
 			log.Printf("Global tracker confirms: %d active subscriptions", tracker.GetActiveCount())
@@ -240,7 +240,7 @@ func AskForSubscription(Listener *MessagePassing.StructListener, topic string, c
 		// If we have less than required main peers, use backup peers as replacements
 		// Proceed only if we have backup peers configured
 		if config.MaxBackupPeers > 0 {
-			needed := config.MaxMainPeers - mainAcceptedCount
+			needed := committeeSize() - mainAcceptedCount
 			log.Printf("Need %d backup nodes as replacements for failed main nodes", needed)
 
 			// Check if we have backup peers available
@@ -328,12 +328,12 @@ func AskForSubscription(Listener *MessagePassing.StructListener, topic string, c
 				}
 				peerIDsStr := strings.Join(peerIDStrings, "\n")
 
-				return fmt.Errorf("insufficient subscribers for consensus: got %d, need at least %d (BFT quorum; committee cap %d).\nAccepted peer IDs:\n%s", totalAccepted, minSubs, config.MaxMainPeers, peerIDsStr)
+				return fmt.Errorf("insufficient subscribers for consensus: got %d, need at least %d (BFT quorum; committee cap %d).\nAccepted peer IDs:\n%s", totalAccepted, minSubs, committeeSize(), peerIDsStr)
 			}
 
 			// Handle over-subscription case (log warning, but proceed)
-			if totalAccepted > config.MaxMainPeers {
-				log.Printf("WARNING: Got more subscribers than needed (%d > %d) - proceeding with all", totalAccepted, config.MaxMainPeers)
+			if totalAccepted > committeeSize() {
+				log.Printf("WARNING: Got more subscribers than needed (%d > %d) - proceeding with all", totalAccepted, committeeSize())
 			}
 
 			log.Printf("Successfully achieved consensus: 1 creator + %d MaxMainPeers subscribers", totalAccepted)
@@ -350,14 +350,14 @@ func AskForSubscription(Listener *MessagePassing.StructListener, topic string, c
 		}
 	}
 
-	return fmt.Errorf("global tracker validation failed: got %d, need at least %d (BFT quorum; committee cap %d)", tracker.GetActiveCount(), requiredMainPeers(), config.MaxMainPeers)
+	return fmt.Errorf("global tracker validation failed: got %d, need at least %d (BFT quorum; committee cap %d)", tracker.GetActiveCount(), requiredMainPeers(), committeeSize())
 }
 
 func setFinalConsensusPeers(consensus *Consensus, finalPeers []peer.ID) {
 	if consensus == nil {
 		return
 	}
-	if len(finalPeers) < requiredMainPeers() || len(finalPeers) > config.MaxMainPeers {
+	if len(finalPeers) < requiredMainPeers() || len(finalPeers) > committeeSize() {
 		// Defensive: accept any committee between the BFT quorum and the cap
 		// (see Sequencer/committee_quorum.go); reject anything outside that band.
 		return
@@ -568,10 +568,10 @@ func ValidateConsensusConfiguration(consensus *Consensus) error {
 	// formed at quorum is valid (see Sequencer/committee_quorum.go).
 	minMain := requiredMainPeers()
 	if len(consensus.PeerList.MainPeers) < minMain {
-		return fmt.Errorf("main peers count must be at least %d (BFT quorum; committee cap %d), got %d", minMain, config.MaxMainPeers, len(consensus.PeerList.MainPeers))
+		return fmt.Errorf("main peers count must be at least %d (BFT quorum; committee cap %d), got %d", minMain, committeeSize(), len(consensus.PeerList.MainPeers))
 	}
-	if len(consensus.PeerList.MainPeers) > config.MaxMainPeers {
-		return fmt.Errorf("main peers count must not exceed %d (committee cap), got %d", config.MaxMainPeers, len(consensus.PeerList.MainPeers))
+	if len(consensus.PeerList.MainPeers) > committeeSize() {
+		return fmt.Errorf("main peers count must not exceed %d (committee cap), got %d", committeeSize(), len(consensus.PeerList.MainPeers))
 	}
 
 	// Backup peers are now optional/empty - they're only used during selection, not stored separately
@@ -611,8 +611,8 @@ func ValidateConsensusConfiguration(consensus *Consensus) error {
 	// Total peers validation: only check main peers (backup peers may be empty).
 	// Band, not equality — see Sequencer/committee_quorum.go.
 	totalPeers := len(consensus.PeerList.MainPeers)
-	if totalPeers < minMain || totalPeers > config.MaxMainPeers {
-		return fmt.Errorf("total main peers count must be between %d (BFT quorum) and %d (committee cap), got %d", minMain, config.MaxMainPeers, totalPeers)
+	if totalPeers < minMain || totalPeers > committeeSize() {
+		return fmt.Errorf("total main peers count must be between %d (BFT quorum) and %d (committee cap), got %d", minMain, committeeSize(), totalPeers)
 	}
 
 	log.Printf("Consensus configuration validated: %d final buddy nodes (main peers), %d backup peers (1 creator + %d active = %d total allowed)",

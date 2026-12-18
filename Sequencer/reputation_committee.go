@@ -43,7 +43,6 @@ package Sequencer
 //     MainPeers exactly as before.
 
 import (
-	"gossipnode/config"
 	PubSubMessages "gossipnode/config/PubSubMessages"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -65,7 +64,7 @@ func ReputationCommittee(
 	buddies map[int]PubSubMessages.Buddy_PeerMultiaddr,
 ) []string {
 	onWire := make(map[peer.ID]struct{}, len(buddies))
-	for i := 0; i < config.MaxMainPeers && i < len(buddies); i++ {
+	for i := 0; i < committeeSize() && i < len(buddies); i++ {
 		if b, ok := buddies[i]; ok && b.PeerID != "" {
 			onWire[b.PeerID] = struct{}{}
 		}
