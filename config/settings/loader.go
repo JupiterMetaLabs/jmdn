@@ -279,6 +279,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("logging.otel.password", d.Logging.OTEL.Password)
 	v.SetDefault("logging.otel.batch_size", d.Logging.OTEL.BatchSize)
 	v.SetDefault("logging.otel.export_interval", d.Logging.OTEL.ExportInterval)
+	v.SetDefault("logging.otel.level", d.Logging.OTEL.Level)
 
 	// Logging > Tracing
 	v.SetDefault("logging.tracing.enabled", d.Logging.Tracing.Enabled)
