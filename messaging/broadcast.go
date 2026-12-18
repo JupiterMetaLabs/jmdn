@@ -1470,12 +1470,13 @@ retry:
 }
 
 // voteTriggerBuddyLimit is how many buddies of a vote trigger's list belong
-// to the round's committee: config.MaxMainPeers, or k(p) of the block's
-// round once the growing committee applies (W2), so a committee larger than
-// 7 is not cut to its first 7 members. Falls back to the list's own length
-// when k(p) cannot be derived under growth.
+// to the round's committee: under committee v2 the size of the block's
+// round (min(N, max_validators), or k(p) with the growing committee), so a
+// committee larger than 7 is not cut to its first 7 members; without v2,
+// config.MaxMainPeers. Falls back to the list's own length when the size
+// cannot be derived.
 func voteTriggerBuddyLimit(block *config.ZKBlock, listed int) int {
-	if block == nil || !CommitteeGrowthActive(block.BlockNumber) {
+	if block == nil || !CommitteeV2Enabled {
 		return config.MaxMainPeers
 	}
 	if n, err := voteTriggerCommitteeSize(block); err == nil && n > 0 {

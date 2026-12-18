@@ -12,11 +12,11 @@ func init() {
 	MessagePassing.SetCommitteeSizeForBlock(memberCommitteeSize)
 }
 
-// memberCommitteeSize is k(p) for block's round while the growing committee
-// applies there, and 0 otherwise, so members keep config.MaxMainPeers below
-// the activation height exactly as before.
+// memberCommitteeSize is the committee size of block's round under committee
+// v2 (min(N, max_validators), or k(p) with the growing committee), and 0
+// without committee v2, so members then keep config.MaxMainPeers.
 func memberCommitteeSize(block *config.ZKBlock) (int, error) {
-	if block == nil || !CommitteeV2Enabled || !CommitteeGrowthActive(block.BlockNumber) {
+	if block == nil || !CommitteeV2Enabled {
 		return 0, nil
 	}
 	return CommitteeSizeForBlock(block)
