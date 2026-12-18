@@ -80,7 +80,7 @@ Details and reward tiers will be published at [jmdt.io](https://jmdt.io) once th
 
 | Version | Supported |
 |---------|-----------|
-| v3 (pre-release, `main` branch) | ✅ Reports accepted |
+| v3.0.x (release candidates on `release/3.0.x`; `main`) | ✅ Reports accepted |
 | v2.0.x | ✅ Until v3 is released |
 | v1.x   | ❌ No |
 
