@@ -163,6 +163,13 @@ func lockingPrepare(height, period uint64, blockHash, consensusHash string, tc *
 	if err != nil {
 		return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalBadCertificate, err)
 	}
+	// Handover §9 Q1: re-proposing the block the timeout certificate carries
+	// must keep every consensus field but the period.
+	if high != nil && locking.SameBlockHash(high.BlockHash, blockHash) {
+		if err := checkReproposal(blockHash, high); err != nil {
+			return BLS_Signer.BLSresponse{}, refusedFor(metrics.RefusalFieldsChanged, err)
+		}
+	}
 	if r := lockingLedger.Prepare(height, period, blockHash, consensusHash, tc, high); r != locking.None {
 		return BLS_Signer.BLSresponse{}, refusedFor(ledgerReason(r), fmt.Errorf("prepare refused: %s", r))
 	}
@@ -380,4 +387,27 @@ func handleLockingTimeout(s network.Stream, listenerNode *AVCStruct.BuddyNode, h
 		return
 	}
 	writeLockingResult(s, listenerNode, map[string]interface{}{"phase": PhaseTimeout, "result": 0, "timeout": to})
+}
+
+// reproposalCheck is messaging.CheckReproposalFields (installed by messaging,
+// which imports this package): a re-proposal keeps every consensus field of
+// the certificate's proposal except the period.
+var reproposalCheck func(proposal *config.ZKBlock, high *locking.PQC) error
+
+// SetReproposalCheck installs the handover §9 Q1 check (messaging, at init).
+func SetReproposalCheck(fn func(proposal *config.ZKBlock, high *locking.PQC) error) {
+	reproposalCheck = fn
+}
+
+// checkReproposal applies the Q1 check to this node's own copy of the
+// proposal. Fails closed: without the copy or the check, nothing is signed.
+func checkReproposal(blockHash string, high *locking.PQC) error {
+	if reproposalCheck == nil {
+		return errors.New("re-proposal field check not wired")
+	}
+	local := lockingLocalBlock(blockHash)
+	if local == nil {
+		return fmt.Errorf("no local copy of block %s", blockHash)
+	}
+	return reproposalCheck(local, high)
 }

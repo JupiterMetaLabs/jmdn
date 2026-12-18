@@ -116,6 +116,7 @@ const (
 	RefusalNoLocalBlock      = "no_local_block"       // commit: no local copy of the proposal
 	RefusalProposalMismatch  = "proposal_mismatch"    // commit: PQC does not match the local proposal
 	RefusalSignFailed        = "sign_failed"          // signing the answer failed
+	RefusalFieldsChanged     = "fields_changed"       // re-proposal changed a consensus field other than the period
 	RefusalNoSequencerPin    = "no_sequencer_pin"     // no known sequencer to accept locking requests from
 	RefusalNotSequencer      = "not_sequencer"        // the request did not come from the sequencer
 	RefusalWrongRule         = "wrong_rule"           // request phase does not match the rule active at its height
@@ -128,7 +129,7 @@ var LockingRefusalReasons = []string{
 	RefusalConflict, RefusalTimedOut, RefusalLocked, RefusalUnjustified,
 	RefusalHeightCommitted, RefusalLedgerUnavailable, RefusalLockedAbove,
 	RefusalPeriodCap, RefusalNotLocking, RefusalVerifier, RefusalBadCertificate,
-	RefusalNoLocalBlock, RefusalProposalMismatch, RefusalSignFailed,
+	RefusalNoLocalBlock, RefusalProposalMismatch, RefusalSignFailed, RefusalFieldsChanged,
 	RefusalNoSequencerPin, RefusalNotSequencer, RefusalWrongRule, RefusalBadRequest,
 	RefusalOther,
 }
@@ -300,5 +301,25 @@ func init() {
 	}
 	for _, r := range []string{CRDTWindowComplete, CRDTWindowMembersMissing} {
 		CRDTSyncWindowsTotal.WithLabelValues(r)
+	}
+}
+
+// W2 vote rules (consensus.vote_rules_v2_from_height): committee member
+// decisions under the 2/3-of-pool rule, and validators excluded for YES votes
+// on two different blocks at one (height, period).
+var (
+	VoteDecisionsTotal = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "jmdn_vote_decisions_total",
+		Help: "Committee member: block decisions under the 2/3-of-pool vote rule (decision=accept|reject|none)",
+	}, []string{"decision"})
+	VoteDoubleVotesTotal = factory.NewCounter(prometheus.CounterOpts{
+		Name: "jmdn_vote_double_votes_total",
+		Help: "Committee member: validators excluded for YES votes on two different blocks at the same height and period",
+	})
+)
+
+func init() {
+	for _, d := range []string{"accept", "reject", "none"} {
+		VoteDecisionsTotal.WithLabelValues(d)
 	}
 }

@@ -22,6 +22,8 @@ import (
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/messaging"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // attachAVCConsensusFields sets the two fields that already have a real, live
@@ -111,15 +113,33 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 		if err != nil {
 			return fmt.Errorf("attachAVCConsensusFields: %w", err)
 		}
-		if locked != nil && !strings.EqualFold(locked.BlockHash.Hex(), block.BlockHash.Hex()) {
-			submitted := *block
-			lockedHash := locked.BlockHash.Hex()
-			supersededReport = func() {
-				// Reported when the round ends (Sequencer.flushSupersededReports),
-				// after the submit call has returned.
-				lockedRejectionFn(&submitted, lockedHash)
+		if locked != nil {
+			if !strings.EqualFold(locked.BlockHash.Hex(), block.BlockHash.Hex()) {
+				submitted := *block
+				lockedHash := locked.BlockHash.Hex()
+				supersededReport = func() {
+					// Reported when the round ends (Sequencer.flushSupersededReports),
+					// after the submit call has returned.
+					lockedRejectionFn(&submitted, lockedHash)
+				}
 			}
+			// Handover §9 Q1 (W2 item 7): a re-proposal of the locked block
+			// keeps every consensus field of the proposal it was locked on and
+			// changes only the period. Members refuse anything else
+			// (MessagePassing lockingPrepare), so the round fields are not
+			// rebuilt here, also when the submitted block is the locked one.
 			adoptLockedBlock(block, locked)
+			block.Period = messaging.DefaultProposerPeriods.PeriodFor(block.BlockNumber)
+			// W2 seed v2: the new period's pi (the locked copy carried its own
+			// period's, cleared by adoptLockedBlock). Not in the ConsensusHash.
+			if err := messaging.StampCommitteePi(block); err != nil {
+				return fmt.Errorf("attachAVCConsensusFields: %w", err)
+			}
+			block.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(block)
+			if supersededReport != nil {
+				supersededReport()
+			}
+			return nil
 		}
 	}
 	block.Slot = messaging.LiveSlotFor(block.BlockNumber)
@@ -132,6 +152,11 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// its first step, before this read, so a second explicit call here was
 	// redundant and has been removed. (#10)
 	block.Period = messaging.DefaultProposerPeriods.PeriodFor(block.BlockNumber)
+	// W2 seed v2: pi for this height and period (messaging/committee_pi.go).
+	// Not in the ConsensusHash, so its place relative to the hash is free.
+	if err := messaging.StampCommitteePi(block); err != nil {
+		return fmt.Errorf("attachAVCConsensusFields: %w", err)
+	}
 	// F-6 / messaging.checkConsensusBinding: that check rejects a block whose
 	// Period is nonzero with a still-zero ConsensusHash - the invariant this
 	// function must uphold is that EVERY early return between here and the
@@ -199,7 +224,7 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// defines the next selection period's pool. The older hash-only anchor
 	// above is refused at startup when this is on (ValidateCommitteeAnchorConfig).
 	if messaging.CommitteeAnchoringEnabled() {
-		body, hash, aerr := messaging.BuildCommitteeAnchor(block.BlockNumber)
+		body, hash, aerr := messaging.BuildCommitteeAnchor(block.BlockNumber, block.Timestamp)
 		if aerr != nil {
 			return fmt.Errorf("attachAVCConsensusFields: committee anchor for block %d: %w", block.BlockNumber, aerr)
 		}
@@ -274,8 +299,15 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 // nothing from the earlier round (its period, certificate, anchor, fee split,
 // VDF proof) is carried into this one.
 func adoptLockedBlock(block, locked *config.ZKBlock) {
+	// Keep the locked proposal's consensus fields (slot, reveals, parent
+	// certificate, fee split, committee anchor, VDF proof): a re-proposal may
+	// change only its period, which the caller sets with the consensus hash.
+	// Clear only what is not a proposal field.
 	next := *locked
-	Sequencer.ClearRoundFields(&next)
+	next.ConsensusHash = common.Hash{}
+	next.CommitteeCertificate = ""
+	next.StateFingerprint = ""
+	next.CommitteePi = nil // per period: the caller stamps the new period's pi
 	*block = next
 }
 

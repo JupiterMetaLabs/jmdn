@@ -61,3 +61,17 @@ func TestBlockRecordToZKBlock_RecoversVdfParamsDigest(t *testing.T) {
 		t.Fatal("a non-string vdf_params_digest must fail closed")
 	}
 }
+
+// W2: a block's seed v2 pi survives the JSONB round trip (a syncing node
+// rebuilds the block's committee from it).
+func TestBlockRecordToZKBlock_RecoversCommitteePi(t *testing.T) {
+	pi := []byte{0xde, 0xad, 0xbe, 0xef, 0x01}
+	rec := &thebegateway.BlockRecord{BlockNumber: 900, ExtraData: throughJSON(t, map[string]any{"committee_pi": pi})}
+	blk, err := blockRecordToZKBlock(rec)
+	if err != nil || string(blk.CommitteePi) != string(pi) {
+		t.Fatalf("CommitteePi = %x (err=%v)", blk.CommitteePi, err)
+	}
+	if blk, err := blockRecordToZKBlock(&thebegateway.BlockRecord{BlockNumber: 901, ExtraData: map[string]any{}}); err != nil || blk.CommitteePi != nil {
+		t.Fatalf("absent pi must decode empty (err=%v)", err)
+	}
+}

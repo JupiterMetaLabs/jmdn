@@ -181,6 +181,14 @@ func blockRecordToZKBlock(r *thebegateway.BlockRecord) (*config.ZKBlock, error) 
 		}
 		blk.CommitteeSnapshotHash = b
 	}
+	// Seed v2 pi (W2): see DB_OPs/backend/block.go.
+	if v, ok := r.ExtraData["committee_pi"]; ok {
+		b, err := extraDataBytes(v)
+		if err != nil {
+			return nil, fmt.Errorf("blockRecordToZKBlock: block %d: decoding committee_pi: %w", r.BlockNumber, err)
+		}
+		blk.CommitteePi = b
+	}
 	// Committee anchor body (W1): see DB_OPs/backend/block.go.
 	if v, ok := r.ExtraData["committee_snapshot_anchor"]; ok {
 		s, ok2 := v.(string)

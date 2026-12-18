@@ -952,6 +952,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w) //nolint:forbidigo // CLI output: boot warning printed before the logger is up, like the posture refusal above.
 	}
 	// Committee locking rule preconditions (messaging/locking_wiring.go).
+	// W2 vote rules: 2/3 of the pool needs the pool voter set (vote_rules_v2.go).
+	if err := Structs.ValidateVoteRulesV2Config(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
+		os.Exit(1)
+	}
 	if err := messaging.ValidateLockingConfig(); err != nil {
 		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
 		os.Exit(1)
@@ -960,6 +965,22 @@ func main() {
 	if err := messaging.ValidateCommitteeAnchorConfig(); err != nil {
 		fmt.Printf("Refusing to start: %v\n", err)
 		os.Exit(1)
+	}
+	// W2: seed v2 pi preconditions (committee_pi.go).
+	if err := messaging.ValidateSeedV2Config(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
+		os.Exit(1)
+	}
+	if line := messaging.SeedV2StartupLine(); line != "" {
+		fmt.Println(line) //nolint:forbidigo // CLI output: boot line printed before the logger is up, like the refusals above.
+	}
+	// W2 flag day: seed v2 = locking height, period-cap raise by then (w2_flagday.go).
+	if err := messaging.ValidateW2FlagDay(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
+		os.Exit(1)
+	}
+	for _, w := range messaging.W2FlagDayWarnings() {
+		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w) //nolint:forbidigo // CLI output: boot warning printed before the logger is up, like the posture refusal above.
 	}
 
 	// D-858 finding 4 (#154 empty-pin liveness trap): fail hard at boot — on every
@@ -1084,9 +1105,11 @@ func main() {
 			ion.Uint64("header_binding_from_height", cfg.Consensus.HeaderBindingFromHeight),
 			ion.Uint64("committee_anchor_activation_height", cfg.Consensus.CommitteeAnchorActivationHeight),
 			ion.Uint64("compact_certificate_from_height", cfg.Consensus.CompactCertificateFromHeight),
+			ion.Uint64("committee_growth_from_height", cfg.Consensus.CommitteeGrowthFromHeight),
 			ion.Uint64("period_cap_raise_from_height", cfg.Consensus.PeriodCapRaiseFromHeight),
 			ion.Bool("sequencer_pinned", cfg.Consensus.SequencerPinnedPeerID != ""),
 			ion.Int("max_validators", cfg.Consensus.MaxValidators),
+			ion.Uint64("vote_rules_v2_from_height", cfg.Consensus.VoteRulesV2FromHeight),
 			ion.String("vote_collection_wait", cfg.Consensus.VoteCollectionWait.String()),
 			ion.Bool("vote_collection_early", cfg.Consensus.VoteCollectionEarly),
 			ion.String("result_quorum_grace", cfg.Consensus.ResultQuorumGrace.String()),

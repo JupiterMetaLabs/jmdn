@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"gossipnode/config"
 	"gossipnode/internal/locking"
 	"gossipnode/metrics"
 
@@ -173,5 +174,41 @@ func TestLockingMetrics_EarlyRefusals(t *testing.T) {
 	countEarlyRefusal("evil-phase", refusedFor(metrics.RefusalBadRequest, errors.New("unknown phase")))
 	if got := refusals(metrics.LockingPhaseOther, metrics.RefusalBadRequest) - before; got != 1 {
 		t.Fatalf("unknown phase: counter rose by %v, want 1", got)
+	}
+}
+
+// Handover §9 Q1 (W2 item 7): a PREPARE that re-proposes the block the timeout
+// certificate carries is signed only if the re-proposal kept every consensus
+// field but the period; otherwise it is refused as fields_changed. Without
+// the check wired, nothing is signed (fail closed).
+func TestLockingPrepare_ReproposalFieldCheck(t *testing.T) {
+	setupLocking(t)
+	prev := reproposalCheck
+	t.Cleanup(func() { reproposalCheck = prev })
+
+	pqc := lkPQC(10, 0, "0xa", lkChA0, "self", "m2", "m3")
+	tc0 := &locking.TC{Height: 10, Period: 0, Timeouts: []locking.Timeout{
+		lkTimeout("m2", 10, 0, pqc), lkTimeout("m3", 10, 0, pqc), lkTimeout("m4", 10, 0, pqc),
+	}}
+
+	reproposalCheck = func(*config.ZKBlock, *locking.PQC) error { return errors.New("slot changed") }
+	expectRefusal(t, metrics.LockingPhasePrepare, metrics.RefusalFieldsChanged, "slot changed", func() error {
+		_, err := lockingPrepare(10, 1, "0xa", "0xch-a-1", tc0)
+		return err
+	})
+
+	reproposalCheck = nil
+	expectRefusal(t, metrics.LockingPhasePrepare, metrics.RefusalFieldsChanged, "re-proposal field check not wired", func() error {
+		_, err := lockingPrepare(10, 1, "0xa", "0xch-a-1", tc0)
+		return err
+	})
+
+	var checked *locking.PQC
+	reproposalCheck = func(_ *config.ZKBlock, high *locking.PQC) error { checked = high; return nil }
+	if _, err := lockingPrepare(10, 1, "0xa", "0xch-a-1", tc0); err != nil {
+		t.Fatalf("a re-proposal that kept its fields must be prepared: %v", err)
+	}
+	if checked == nil || checked.BlockHash != "0xa" {
+		t.Fatal("the check must run against the certificate's PQC")
 	}
 }

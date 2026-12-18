@@ -60,6 +60,7 @@ import (
 	seedcommittee "gossipnode/seednode/committee"
 
 	"github.com/JupiterMetaLabs/avc/committee"
+	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/rs/zerolog/log"
 )
@@ -240,6 +241,16 @@ func checkCommitteeAnchor(b *config.ZKBlock) *blockRejection {
 		return reject("committee_anchor_regressed",
 			"anchor block %d: snapshot epoch %d is older than the previous anchor's %d",
 			b.BlockNumber, snap.Epoch, prev.Snapshot.Epoch)
+	}
+	if anchorUniqueActive(b.BlockNumber) {
+		var prevSnap *seedcommittee.CommitteeSnapshot
+		if prev != nil {
+			prevSnap = &prev.Snapshot
+		}
+		if err := anchorUniqueError(b.BlockNumber, b.Timestamp, snap, prevSnap); err != nil {
+			return reject("committee_anchor_not_unique", "%v", err)
+		}
+		noteAnchorChoices(b.BlockNumber, b.Timestamp, snap, prevSnap)
 	}
 	return nil
 }
@@ -593,7 +604,11 @@ func PreflightCommitteeAnchorSource() (epoch uint64, members int, err error) {
 // epoch backwards, it re-carries the previous anchor's snapshot, so the pool
 // simply stays the same and the chain stays live. Only the very first anchor
 // has no fallback.
-func BuildCommitteeAnchor(height uint64) (body string, hash []byte, err error) {
+//
+// From L1 or L2 (W2, anchorUniqueActive) only a snapshot for the epoch of timestamp is
+// taken; any other seed snapshot falls back to the previous pool, the one
+// other choice the receive path accepts (committee_anchor_unique.go).
+func BuildCommitteeAnchor(height uint64, timestamp int64) (body string, hash []byte, err error) {
 	if !IsCommitteeAnchorHeight(height) {
 		return "", nil, nil
 	}
@@ -623,6 +638,9 @@ func BuildCommitteeAnchor(height uint64) (body string, hash []byte, err error) {
 		case prev != nil && snap.Epoch < prev.Epoch:
 			log.Warn().Uint64("height", height).Uint64("seed_epoch", snap.Epoch).Uint64("prev_epoch", prev.Epoch).
 				Msg("committee anchor: seed snapshot is older than the previous anchor, re-carrying the previous pool")
+		case anchorUniqueActive(height) && snap.Epoch != expectedAnchorEpoch(timestamp):
+			broadcastLogger().Warn(context.Background(), "committee anchor: seed snapshot is not for the block's epoch, re-carrying the previous pool",
+				ion.Uint64("height", height), ion.Uint64("seed_epoch", snap.Epoch), ion.Uint64("want_epoch", expectedAnchorEpoch(timestamp)))
 		default:
 			chosen = snap
 		}

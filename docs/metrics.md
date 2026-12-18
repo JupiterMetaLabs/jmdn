@@ -16,6 +16,22 @@ curl -s http://127.0.0.1:8081/metrics | grep -E '^jmdn_(block_|build_info|node_i
 
 The same registry also carries the standard Go runtime (`go_*`) and process (`process_*`) collectors (registered in `metrics/goroutines_metrics.go`).
 
+## Committee anchor choices (W2)
+
+From `consensus.vote_rules_v2_from_height` or `consensus.locking_from_height`, whichever comes first, an anchor block carries either the committee snapshot of its timestamp's hour or the previous anchor's snapshot (when the seed node is down). Both leave the sequencer a choice, so both are counted:
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_committee_anchor_recarried_total` | counter | none | Accepted anchor blocks that re-carried the previous snapshot. Two snapshots to pick from roughly doubles the sequencer's pick of committees (at 20 bad of 100: about 14% to 26% per height). | Each accepted anchor block (receive and sync paths). |
+| `jmdn_committee_anchor_hour_edge_total` | counter | none | Accepted anchor blocks whose timestamp is less than `consensus.block_timestamp_max_future_seconds` (15 s) after an hour boundary: the timestamp, which the sequencer sets, also picked the hour. | Each accepted anchor block (receive and sync paths). |
+
+Each is also logged (`committee anchor: accepted an anchor that used one of the sequencer's residual snapshot choices`, with `choice`, `height`, `timestamp`, `snapshot_epoch`). Two series per node.
+
+```yaml
+- alert: JmdnCommitteeAnchorChoiceUsed
+  expr: increase(jmdn_committee_anchor_recarried_total[1h]) > 0 or increase(jmdn_committee_anchor_hour_edge_total[1h]) > 0
+```
+
 ## Node-status metrics
 
 | Metric | Type | Labels | Meaning | Updated |
@@ -97,6 +113,10 @@ Alert rules for the halt and a stuck start. A halt is urgent; an unknown state i
   expr: jmdn_startup_db_lock_failures >= 5
 ```
 
+## W2 growing committee
+
+From `consensus.committee_growth_from_height` (fleet-agreed, 0 = off), the committee of period p has k(p) = min(N, max_validators + ⌊p/10⌋ × ⌈N/10⌉) members, N the eligible pool of the signed snapshot. Every quorum (certificate, PREPARE, COMMIT, TIMEOUT) is ⌈2k(p)/3⌉ of that committee. Normal blocks finish in periods 0–9 with 7 members; the committee grows only after failed periods (N = 100: 7, 17, 27, … 100; N = 15: 7, 9, 11, 13, 15). The sequencer recruits k(p) members for the round, and each committee member syncs with k(p) members. Below the activation height every round keeps max_validators.
+
 ## Sequencer proposal refusals
 
 | Metric | Type | Labels | Meaning | Updated |
@@ -112,6 +132,29 @@ Both `kind` series exist from start (2 series), so `rate()` reads `0` before the
 sum by (kind) (rate(jmdn_sequencer_txs_refused_total[5m])) * 60
 ```
 
+## W2 committee seats and stall alerts
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_committee_seats` | gauge | none | Committee size of the sequencer's current round: `max_validators` normally, k(p) after failed periods once `consensus.committee_growth_from_height` is reached. 0 on nodes that are not the sequencer. | At the start of each round on the sequencer. |
+
+One series per node.
+
+```yaml
+- alert: JmdnHeightStalled           # urgent: no block for 5 minutes
+  expr: changes(jmdn_block_height[5m]) == 0
+  for: 5m
+- alert: JmdnCommitteeGrowing        # rounds are failing: the committee grew past max_validators (7)
+  expr: jmdn_committee_seats > 7
+  for: 1m
+- alert: JmdnEntropyLastResort       # an epoch seed came from the last-resort path
+  expr: increase(jmdn_entropy_last_resort_total[1h]) > 0
+```
+
+`jmdn_entropy_last_resort_total` counts epochs finalised from the last-resort seed (`LastResortSeedForEpoch`), the path where the sequencer can choose which signers count. Each use also logs `entropy: epoch seed from the last-resort path` with `epoch` and `signers`.
+
+At start a node refuses to run when `consensus.seed_v2_from_height` is set and `consensus.locking_from_height` differs from it, or `consensus.vote_rules_v2_from_height` or `consensus.period_cap_raise_from_height` is unset or above it. It also refuses `consensus.vote_rules_v2_from_height` with `consensus.flags.validator_voter_set` off. It warns when locking is on without seed v2, or when `consensus.committee_growth_from_height` is set to a different height.
+
 ## Consensus round timing
 
 How long each step of a consensus round takes, so the fixed waits (the sequencer's 15 s wait, the members' CRDT sync window (20 s; 30 s before W3), the 45 s result read) can be measured before they are changed. Measurement only: nothing here changes how consensus behaves.
@@ -124,7 +167,7 @@ How long each step of a consensus round takes, so the fixed waits (the sequencer
 | `jmdn_consensus_votes_at_wait_end` | histogram | none | Sequencer: distinct validators whose vote was stored when the fixed wait before result collection ended. | Once per round. |
 | `jmdn_consensus_result_seconds` | histogram | `outcome` | Sequencer: time from asking a committee member for its result to the read returning. `ok`: a result was parsed. `refused`: the member answered without a usable result. `error`: the stream could not be opened, written or read. `timeout`: no answer within the 45 s read timeout. `cancelled`: the read was cancelled because the answers already collected passed the certificate check (`consensus.result_quorum_grace`). | Once per committee member and round. |
 | `jmdn_locking_phase_seconds` | histogram | `phase`, `role` | Locking rule (`consensus.locking_from_height`). `role="sequencer"`: one phase's fan-out to the committee (`commit`, `timeout`, `body`). `role="member"`: handling one `prepare`, `commit` or `timeout` request, accepted or refused. `phase="other"` only for an unknown wire phase. | Once per fan-out, and once per request on a member. |
-| `jmdn_locking_refusals_total` | counter | `phase`, `reason` | Committee member: locking requests refused. `reason` is the ledger's refusal (`conflict`, `timed_out`, `locked`, `unjustified`, `height_committed`, `ledger_unavailable`, `locked_above_period`) or a check before the ledger (`period_cap`, `not_locking_height`, `verifier_unavailable`, `bad_certificate`, `no_local_block`, `proposal_mismatch`, `sign_failed`), a check of the request itself (`no_sequencer_pin`: no known sequencer to accept it from; `not_sequencer`: it did not come from the sequencer; `wrong_rule`: its phase does not match the rule active at its height; `bad_request`: unknown phase), else `other`. | Once per refused request, including requests refused before any phase handling and `body` requests. A refused PREPARE is answered as an unsigned dissent and still counted. |
+| `jmdn_locking_refusals_total` | counter | `phase`, `reason` | Committee member: locking requests refused. `reason` is the ledger's refusal (`conflict`, `timed_out`, `locked`, `unjustified`, `height_committed`, `ledger_unavailable`, `locked_above_period`) or a check before the ledger (`period_cap`, `not_locking_height`, `verifier_unavailable`, `bad_certificate`, `no_local_block`, `proposal_mismatch`, `sign_failed`, `fields_changed`: a re-proposal of the block the timeout certificate carries changed a consensus field other than the period), a check of the request itself (`no_sequencer_pin`: no known sequencer to accept it from; `not_sequencer`: it did not come from the sequencer; `wrong_rule`: its phase does not match the rule active at its height; `bad_request`: unknown phase), else `other`. | Once per refused request, including requests refused before any phase handling and `body` requests. A refused PREPARE is answered as an unsigned dissent and still counted. |
 | `jmdn_consensus_period_changes_total` | counter | `via` | Sequencer: a height moved to a later period. `via="tc"`: with a timeout certificate (locking rule). `via="hint"`: on refusal hints after a failed round (below the locking height). | Once per period change. |
 | `jmdn_crdt_sync_all_reported_seconds` | histogram | none | Committee member: time from opening the CRDT sync window until every committee member had reported. Without the early exit the window still stays open its full cap (`consensus.crdt_sync_max_wait`, 20 s); the gap between this and the cap is what closing it early saves. | Once per window in which every member reported. |
 | `jmdn_crdt_sync_window_seconds` | histogram | `end` | Committee member: how long the CRDT sync window stayed open, `end="early"` (the early-exit rule held, `consensus.crdt_sync_early_exit`) or `end="cap"` (`consensus.crdt_sync_max_wait`). Observed only when `crdt_sync_vote_reshare` or `crdt_sync_early_exit` is on; otherwise the window is always the cap. | Once per window. |
@@ -180,7 +223,7 @@ At start, the `Starting JMDN node` log line carries the build (`version`: tag, b
 
 ### Series count
 
-981 series per node: the five labelled histograms have 10, 11, 5, 10 and 2 label sets, 21 series each (18 buckets, `+Inf`, `_sum`, `_count`): 798; the four unlabelled histograms 21 + 21 + 21 + 18 = 81; the counters 95 + 2 + 2 + 3 = 102.
+986 series per node: the five labelled histograms have 10, 11, 5, 10 and 2 label sets, 21 series each (18 buckets, `+Inf`, `_sum`, `_count`): 798; the four unlabelled histograms 21 + 21 + 21 + 18 = 81; the counters 100 + 2 + 2 + 3 = 107.
 
 ```
 # Median time from trigger to each step, last hour
@@ -192,3 +235,14 @@ sum by (reason) (increase(jmdn_consensus_round_seconds_count{outcome="failed"}[1
 # p95 vote arrival after the trigger
 histogram_quantile(0.95, sum by (le) (rate(jmdn_consensus_vote_arrival_seconds_bucket[1h])))
 ```
+
+## W2 vote rules
+
+From `consensus.vote_rules_v2_from_height` (fleet-agreed, 0 = off), a committee member accepts a block only when YES votes reach ⌈2N/3⌉ of the whole eligible pool N (the fleet-agreed voter set, not the votes that arrived), rejects only when NO votes reach ⌈2N/3⌉, and otherwise makes no decision, so the round fails. A validator with YES votes for two different blocks at the same height and period is excluded from every count; both signed votes are logged (`Double vote: YES for two different blocks…`, with both signatures). Votes for different blocks at different periods both count.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `jmdn_vote_decisions_total` | counter | `decision` | Committee member decisions under the 2/3 rule: `accept`, `reject`, `none` (no 2/3 either way). |
+| `jmdn_vote_double_votes_total` | counter | none | Validators excluded for YES votes on two different blocks at one (height, period). |
+
+Each decision also logs `Vote decision (2/3 of pool)` with `yes`, `no`, `need` and `pool`.

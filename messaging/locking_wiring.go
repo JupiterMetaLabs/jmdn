@@ -17,11 +17,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 
 	blssign "gossipnode/AVC/BLS/bls-sign"
+	MessagePassing "gossipnode/AVC/BuddyNodes/MessagePassing"
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
 	BLS_Verifier "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Verifier"
 	"gossipnode/DB_OPs"
+	"gossipnode/Security"
 	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/internal/locking"
@@ -114,7 +117,22 @@ func LockingRoundContext(height, period uint64, prevHash []byte) RoundContext {
 		PrevHash:        prevHash,
 		Height:          height,
 		Period:          period,
+		Pi:              lockingRoundPi(height, period),
 	}
+}
+
+// lockingRoundPi is the verified pi of (height, period) when seed v2 is
+// active there (nil otherwise, or when this node has not seen it: selection
+// then fails closed).
+func lockingRoundPi(height, period uint64) []byte {
+	if !SeedV2Active(height) {
+		return nil
+	}
+	pi, err := CommitteePiFor(height, period)
+	if err != nil {
+		return nil
+	}
+	return pi
 }
 
 // LockingCommitteeSource returns the committees seated at the height whose
@@ -148,6 +166,7 @@ func LockingVerifier(prevHash []byte) locking.Verifier {
 		ChainID:   BLS_Signer.DomainChainID(),
 		Committee: LockingCommitteeSource(prevHash),
 		Verify:    blssign.BLSVerify,
+		LearnPi:   LearnCommitteePi,
 	}
 }
 
@@ -170,6 +189,11 @@ var lockingParentFn = func(height uint64) ([]byte, error) {
 // chain: the parent is the stored block at height-1. A node that has not
 // stored it cannot check the height's certificates and must not sign.
 func LockingVerifierAt(height uint64) (locking.Verifier, error) {
+	// Seed v2 (W2): committees come from pi, not the parent hash, so the
+	// verifier needs no stored parent.
+	if SeedV2Active(height) {
+		return LockingVerifier(nil), nil
+	}
 	prev, err := lockingParentFn(height)
 	if err != nil {
 		return locking.Verifier{}, err
@@ -252,5 +276,42 @@ func VerifyLockedBody(b *config.ZKBlock, prevHash []byte, pqc *locking.PQC) erro
 	if r := checkConsensusBinding(b); r != nil {
 		return fmt.Errorf("locking: fetched block's consensus fields do not match its consensus hash: %s: %w", r.reason, r.err)
 	}
+	// Handover §9 Q1: the body must carry the consensus fields of the proposal
+	// the certificate was formed on (it may be a later re-proposal of it,
+	// which keeps them and differs only in the period), so the next
+	// re-proposal can keep them too.
+	if err := CheckReproposalFields(b, pqc); err != nil {
+		return fmt.Errorf("locking: fetched block: %w", err)
+	}
 	return nil
+}
+
+// CheckReproposalFields enforces handover §9 Q1 (W2 item 7): a block
+// re-proposed at a later period under the inherit rule must keep every
+// consensus field of the proposal its prepare certificate high was formed
+// on, changing only the period. With the period set back to the
+// certificate's, its consensus hash must then be exactly the certificate's:
+// any other changed field (slot, reveals, parent certificate, fee split,
+// committee anchor, VDF proof) changes that hash. The fee split and header
+// fields are in the consensus hash only at header-bound heights; every locked
+// height is one (ValidateLockingConfig requires header binding at or before
+// locking_from_height).
+func CheckReproposalFields(proposal *config.ZKBlock, high *locking.PQC) error {
+	if proposal == nil || high == nil {
+		return errors.New("locking: no proposal or no prepare certificate")
+	}
+	if !locking.SameBlockHash(proposal.BlockHash.Hex(), high.BlockHash) {
+		return fmt.Errorf("locking: re-proposal is %s, the certificate names %s", proposal.BlockHash.Hex(), high.BlockHash)
+	}
+	cp := *proposal
+	cp.Period = high.Period
+	if got := Security.RecomputeBlockHashWithConsensusFields(&cp); !strings.EqualFold(got.Hex(), high.ConsensusHash) {
+		return fmt.Errorf("locking: re-proposal at period %d changes consensus fields other than the period (consensus hash at the certificate's period %d is %s, the certificate's is %s)",
+			proposal.Period, high.Period, got.Hex(), high.ConsensusHash)
+	}
+	return nil
+}
+
+func init() {
+	MessagePassing.SetReproposalCheck(CheckReproposalFields)
 }

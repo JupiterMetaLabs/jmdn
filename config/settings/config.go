@@ -495,6 +495,27 @@ type ConsensusSettings struct {
 	// (internal/sequencerid). When set, this value wins and a disagreeing seed
 	// value is logged.
 	SequencerPinnedPeerID string `mapstructure:"sequencer_pinned_peer_id" yaml:"sequencer_pinned_peer_id"`
+
+	// SequencerBLSPub is the PINNED BLS public key (hex) of this fleet's
+	// sequencer: the key that signs pi(h, draw), the committee-draw input of
+	// seed v2 (W2, messaging/committee_pi.go). Distributed out of band like
+	// SeedAuthorityBLSPub, until the seed-signed snapshot carries it. It must
+	// be fixed before the epoch entropy of any height it signs for is known.
+	// Required when SeedV2FromHeight is set.
+	SequencerBLSPub string `mapstructure:"sequencer_bls_pub" yaml:"sequencer_bls_pub"`
+	// SeedV2FromHeight: from this block height on, every proposal carries pi,
+	// the sequencer's unique BLS signature over (chain, height, draw), and the
+	// committee seed is seed v2 (no parent hash, pi mixed in). A proposal,
+	// timeout certificate or prepare certificate at or above it without a
+	// valid pi is refused. A FLEET-AGREED parameter (the W2 flag day): every
+	// node and the sequencer must carry the same value, equal to
+	// locking_from_height, a height the chain has not reached yet. 0 = off.
+	SeedV2FromHeight uint64 `mapstructure:"seed_v2_from_height" yaml:"seed_v2_from_height"`
+	// SeedV2Draw picks the draw index pi and seed v2 use for period p:
+	// "band" = floor(p/10) (the committee changes every 10 periods, so forcing
+	// timeouts inside a band gives no new committee) or "period" = p. Fleet-
+	// agreed. Default "band".
+	SeedV2Draw string `mapstructure:"seed_v2_draw" yaml:"seed_v2_draw"`
 	// SyncCertificateRequiredFrom is the first block height that catch-up sync
 	// requires to carry a committee certificate. 1 for a chain certified from
 	// genesis; the first certified height for a chain with an older,
@@ -569,6 +590,14 @@ type ConsensusSettings struct {
 	// carry the same value, set to a height the chain has not reached yet,
 	// because the reward split is read from the stored certificate. 0 = off.
 	CompactCertificateFromHeight uint64 `mapstructure:"compact_certificate_from_height" yaml:"compact_certificate_from_height"`
+	// CommitteeGrowthFromHeight (W2, part of the L2 flag day): from this
+	// height on, the committee of period p has
+	// k(p) = min(N, max_validators + ⌊p/10⌋ × ⌈N/10⌉) members, N the eligible
+	// pool of the signed snapshot, and every quorum (certificate, PREPARE,
+	// COMMIT, TIMEOUT) is ⌈2k(p)/3⌉. Below it the committee is max_validators.
+	// A FLEET-AGREED parameter: every node must carry the same value, a
+	// height not reached yet. 0 = off.
+	CommitteeGrowthFromHeight uint64 `mapstructure:"committee_growth_from_height" yaml:"committee_growth_from_height"`
 
 	// LockingFromHeight: from this block height on, a block is certified under
 	// the committee locking rule (internal/locking, docs/finality.md §4):
@@ -681,6 +710,15 @@ type ConsensusSettings struct {
 	// validation does not check it. Set the same value on every RPC node, or the
 	// same transfer is accepted by one node and rejected by another. 0 = off.
 	NewRecipientGasFromHeight uint64 `mapstructure:"new_recipient_gas_from_height" yaml:"new_recipient_gas_from_height"`
+	// VoteRulesV2FromHeight (W2, activation height L1): from this height on a
+	// committee member accepts a block only when YES votes reach 2/3 of the
+	// whole eligible pool (not a majority of the votes received), rejects only
+	// when NO votes reach 2/3, and otherwise makes no decision (the round
+	// fails). A validator with YES votes for two different blocks at the same
+	// height and period is excluded from every count, and both signed votes
+	// are logged as proof. A FLEET-AGREED parameter: every node must carry the
+	// same value, set to a height not reached yet. 0 = off.
+	VoteRulesV2FromHeight uint64 `mapstructure:"vote_rules_v2_from_height" yaml:"vote_rules_v2_from_height"`
 	// LegacyFollow makes this v3base node follow the mainnet sequencer that
 	// still runs the main branch during the migration (see LegacyFollowSettings).
 	LegacyFollow LegacyFollowSettings `mapstructure:"legacy_follow" yaml:"legacy_follow"`

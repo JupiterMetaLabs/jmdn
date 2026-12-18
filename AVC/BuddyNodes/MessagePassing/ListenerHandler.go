@@ -1748,24 +1748,24 @@ func (lh *ListenerHandler) handleVoteResultRequest(logger_ctx context.Context, s
 	// This guards cases where the broadcast handler didn't run yet on this node
 	if len(listenerNode.BuddyNodes.Buddies_Nodes) == 0 {
 		logger().Info(context.Background(), "⚠️ Buddy list empty at vote result request; attempting to populate from consensus cache")
-		buddyIDs := make([]peer.ID, 0, config.MaxMainPeers)
+		buddyIDs := make([]peer.ID, 0, roundCommitteeSizeFor(targetBlockHash))
 		count := 0
 		for _, consensusMsg := range AVCStruct.SnapshotConsensusMessages() {
 			if consensusMsg == nil || consensusMsg.Buddies == nil {
 				continue
 			}
-			for i := 0; i < config.MaxMainPeers && i < len(consensusMsg.Buddies); i++ {
+			for i := 0; i < roundCommitteeSizeFor(targetBlockHash) && i < len(consensusMsg.Buddies); i++ {
 				if b, ok := consensusMsg.Buddies[i]; ok {
 					if b.PeerID != listenerNode.PeerID {
 						buddyIDs = append(buddyIDs, b.PeerID)
 						count++
-						if count >= config.MaxMainPeers {
+						if count >= roundCommitteeSizeFor(targetBlockHash) {
 							break
 						}
 					}
 				}
 			}
-			if count >= config.MaxMainPeers {
+			if count >= roundCommitteeSizeFor(targetBlockHash) {
 				break
 			}
 		}

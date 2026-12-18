@@ -39,7 +39,6 @@ package Sequencer
 import (
 	"strings"
 
-	"gossipnode/config"
 	"gossipnode/config/settings"
 	"gossipnode/messaging"
 
@@ -56,11 +55,11 @@ import (
 // cannot authenticate its committee does not get a laxer formation rule.
 func requiredMainPeers() int {
 	if !settings.IsLoaded() {
-		return config.MaxMainPeers
+		return committeeSize()
 	}
 	if strings.TrimSpace(settings.Get().Consensus.SeedAuthorityBLSPub) == "" {
 		// Unpinned (legacy) selection — unchanged.
-		return config.MaxMainPeers
+		return committeeSize()
 	}
 
 	// n is the fleet-agreed committee size, not this node's blocklist-filtered
@@ -72,15 +71,19 @@ func requiredMainPeers() int {
 		// Fail to the STRICTER rule, not the laxer one.
 		log.Warn().Err(err).
 			Msg("committee quorum: eligible set unavailable, requiring the full committee (unchanged behaviour)")
-		return config.MaxMainPeers
+		return committeeSize()
 	}
 
+	if roundGrowth.Load() {
+		// W2 growing committee: the quorum is over this round's k(p).
+		n = committeeSize()
+	}
 	q := messaging.ByzantineQuorum(n)
 
 	// Never require more than the sequencer would actually select: MainCandidates
 	// is capped at MaxMainPeers, so demanding more than that is unsatisfiable.
-	if q > config.MaxMainPeers {
-		q = config.MaxMainPeers
+	if q > committeeSize() {
+		q = committeeSize()
 	}
 	if q < 1 {
 		q = 1

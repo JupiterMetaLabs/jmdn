@@ -206,11 +206,23 @@ consensus:
   seed_authority_bls_pub: ""
   # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
   sequencer_pinned_peer_id: ""
+  # W2: the sequencer's BLS public key (hex), pinned out of band. It signs pi,
+  # the committee-draw input of seed v2. Required with seed_v2_from_height.
+  sequencer_bls_pub: ""
+  # W2 flag day: from this height on proposals carry pi and committees are
+  # drawn with seed v2. Fleet-agreed, equal to locking_from_height. 0 = off.
+  seed_v2_from_height: 0
+  # W2 draw index for period p: "band" = floor(p/10), or "period" = p.
+  seed_v2_draw: band
   # Store each block's committee certificate as one aggregate signature plus a
   # signer bitmap (~150 B instead of the full vote list) from this height on.
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
   # only once committee_anchor_activation_height is set. 0 = off.
   compact_certificate_from_height: 0
+  # W2 growing committee (L2 flag day): from this height the committee of
+  # period p is min(pool, max_validators + floor(p/10) * ceil(pool/10)).
+  # Fleet-agreed: same value on every node. 0 = off.
+  committee_growth_from_height: 0
   # Certify blocks under the committee locking rule (PREPARE, COMMIT, and a
   # timeout certificate before each new period) from this height on, so a
   # deviating sequencer cannot get two blocks certified at one height
@@ -280,6 +292,10 @@ consensus:
   # exempt. Submission and estimation only; block validation does not check
   # it. Set the same value on every RPC node. 0 = off.
   new_recipient_gas_from_height: 0
+  # W2 vote rules (L1): accept at 2/3 YES of the whole pool, reject at 2/3 NO,
+  # otherwise no decision; YES for two blocks at one (height, period) is
+  # excluded. Fleet-agreed: same value on every node. 0 = off.
+  vote_rules_v2_from_height: 0
   # From this height on, a contract transaction whose execution creates an
   # account that carries no block-stamped identity is applied as a status-0
   # revert (gas charged, no other effect) instead of failing its whole block.

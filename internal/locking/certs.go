@@ -22,6 +22,12 @@ type PQC struct {
 	BlockHash     string `json:"block_hash"`
 	ConsensusHash string `json:"consensus_hash"`
 	Votes         []Vote `json:"votes"`
+	// Pi is the seed v2 committee-draw input for (Height, Period) (W2,
+	// messaging/committee_pi.go), so a node can rebuild the committee that
+	// signed this certificate. Not covered by any vote: pi verifies itself
+	// against the pinned sequencer key, and only one value does. Empty below
+	// seed_v2_from_height.
+	Pi []byte `json:"pi,omitempty"`
 }
 
 // BlockID is the certified block's identity.
@@ -43,6 +49,8 @@ type TC struct {
 	Height   uint64    `json:"height"`
 	Period   uint64    `json:"period"`
 	Timeouts []Timeout `json:"timeouts"`
+	// Pi is the seed v2 committee-draw input for (Height, Period); see PQC.Pi.
+	Pi []byte `json:"pi,omitempty"`
 }
 
 // Committee is the set seated for one (height, period): peer ID -> BLS public
@@ -75,6 +83,22 @@ type Verifier struct {
 	ChainID   uint64
 	Committee CommitteeSource
 	Verify    SigVerifier
+	// LearnPi, when set, is given the Pi a certificate carries before its
+	// committee is built (seed v2: the committee depends on it). It returns an
+	// error for a pi that does not verify; an empty pi is the caller's to
+	// accept or not (the committee source fails closed without one).
+	LearnPi func(height, period uint64, pi []byte) error
+}
+
+// learnPi passes a certificate's Pi to LearnPi.
+func (v Verifier) learnPi(height, period uint64, pi []byte) error {
+	if v.LearnPi == nil {
+		return nil
+	}
+	if err := v.LearnPi(height, period, pi); err != nil {
+		return fmt.Errorf("locking: certificate h=%d p=%d: %w", height, period, err)
+	}
+	return nil
 }
 
 var (
@@ -152,6 +176,9 @@ func (v Verifier) VerifyPQC(q *PQC) error {
 	if q == nil {
 		return errors.New("locking: nil prepare certificate")
 	}
+	if err := v.learnPi(q.Height, q.Period, q.Pi); err != nil {
+		return err
+	}
 	c, err := v.committee(q.Height, q.Period)
 	if err != nil {
 		return err
@@ -221,6 +248,9 @@ func (v Verifier) VerifyTimeout(height, period uint64, to Timeout) error {
 func (v Verifier) VerifyTC(tc *TC) (*PQC, error) {
 	if tc == nil {
 		return nil, errors.New("locking: nil timeout certificate")
+	}
+	if err := v.learnPi(tc.Height, tc.Period, tc.Pi); err != nil {
+		return nil, err
 	}
 	c, err := v.committee(tc.Height, tc.Period)
 	if err != nil {

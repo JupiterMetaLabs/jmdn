@@ -77,6 +77,10 @@ func applyBlock(ctx context.Context, block *config.ZKBlock, prevNumber uint64, p
 	if aerr := messaging.ValidateCommitteeAnchor(block); aerr != nil {
 		return false, fmt.Errorf("thebesync apply: block %d: %w", block.BlockNumber, aerr)
 	}
+	// 2b'. Seed v2 pi (W2): same rule as the live receive path.
+	if perr := messaging.CheckBlockPi(block); perr != nil {
+		return false, fmt.Errorf("thebesync apply: block %d: %w", block.BlockNumber, perr)
+	}
 
 	// 2c. Slot = block number (pre-slot history: Slot 0 under a Slot-0 parent).
 	if serr := messaging.CheckSyncedSlot(block, func() (uint64, error) {

@@ -29,3 +29,13 @@ func TestToBlockRecord_PersistsVdfParamsDigest(t *testing.T) {
 		t.Fatal("an empty digest must not be written")
 	}
 }
+
+func TestToBlockRecord_PersistsCommitteePi(t *testing.T) {
+	rec := toBlockRecord(&config.ZKBlock{BlockNumber: 900, CommitteePi: []byte{1, 2}})
+	if got, ok := rec.ExtraData["committee_pi"].([]byte); !ok || string(got) != string([]byte{1, 2}) {
+		t.Fatalf("committee_pi not persisted: %v", rec.ExtraData["committee_pi"])
+	}
+	if _, ok := toBlockRecord(&config.ZKBlock{BlockNumber: 901}).ExtraData["committee_pi"]; ok {
+		t.Fatal("an empty pi must not be written")
+	}
+}

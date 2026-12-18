@@ -240,6 +240,12 @@ func toBlockRecord(b *config.ZKBlock) *thebegateway.BlockRecord {
 	if b.CommitteeSnapshotAnchor != "" {
 		rec.ExtraData["committee_snapshot_anchor"] = b.CommitteeSnapshotAnchor
 	}
+	// Seed v2 pi (W2, messaging/committee_pi.go): persisted so a node syncing
+	// from this record can rebuild the block's committee and check its
+	// certificate. Omitted when empty (below seed_v2_from_height).
+	if len(b.CommitteePi) > 0 {
+		rec.ExtraData["committee_pi"] = b.CommitteePi
+	}
 	// VdfParamsDigest is one of the fields ConsensusHash covers
 	// (Security.RecomputeBlockHashWithConsensusFields) but was never persisted, so
 	// a stored epoch-boundary block no longer recomputed to its own ConsensusHash.
