@@ -42,12 +42,13 @@ func fillAll(t *testing.T, b *config.ZKBlock, seed byte) {
 }
 
 func TestAdoptLockedBlock(t *testing.T) {
-	// Fields attachAVCConsensusFields or the round sets; everything else is the
-	// locked block's own content and must come from it unchanged.
+	// Handover §9 Q1 (W2 item 7): a re-proposal keeps every consensus field of
+	// the locked proposal (slot, reveals, parent certificate, fee split,
+	// committee anchor, VDF proof) and changes only the period, which the
+	// caller sets together with the consensus hash. Only fields that are not
+	// proposal fields are cleared; everything else comes from the locked
+	// block unchanged.
 	cleared := map[string]bool{
-		"Slot": true, "Period": true, "RandaoReveals": true, "PrevAggCert": true,
-		"FeeRecipients": true, "CommitteeSnapshotHash": true, "CommitteeSnapshotAnchor": true,
-		"VdfProof": true, "SeedEpoch": true, "VdfParamsDigest": true, "VotingSnapshotEpoch": true,
 		"ConsensusHash": true, "CommitteeCertificate": true, "StateFingerprint": true,
 	}
 	var submitted, locked config.ZKBlock

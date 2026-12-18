@@ -87,7 +87,7 @@ func TestSequencerReplacement_BAnchorsThePeriodAfter(t *testing.T) {
 	s46 := signedSnapshot(t, env.auth, 502, 30, 200)
 	SetCommitteeAnchorSource(func(context.Context) (*seedcommittee.CommitteeSnapshot, error) { return s46, nil })
 
-	body, hash, err := BuildCommitteeAnchor(900) // B, as the new proposer
+	body, hash, err := BuildCommitteeAnchor(900, 0) // B, as the new proposer
 	if err != nil || body == "" {
 		t.Fatalf("B could not build the next anchor: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestSequencerReplacement_BAnchorsThePeriodAfter(t *testing.T) {
 	SetCommitteeAnchorSource(func(context.Context) (*seedcommittee.CommitteeSnapshot, error) {
 		return signedSnapshot(t, env.auth, 499, 10, 0), nil
 	})
-	_, hash2, err := BuildCommitteeAnchor(920)
+	_, hash2, err := BuildCommitteeAnchor(920, 0)
 	want := AnchorSnapshotHash(s46)
 	if err != nil || string(hash2) != string(want[:]) {
 		t.Fatalf("an older seed snapshot must be refused and S46 re-carried (err=%v)", err)

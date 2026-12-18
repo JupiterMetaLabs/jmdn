@@ -15,6 +15,22 @@ curl -s http://127.0.0.1:8081/metrics | grep -E '^jmdn_(block_|build_info|node_i
 
 The same registry also carries the standard Go runtime (`go_*`) and process (`process_*`) collectors (registered in `metrics/goroutines_metrics.go`).
 
+## Committee anchor choices (W2)
+
+From `consensus.vote_rules_v2_from_height` or `consensus.locking_from_height`, whichever comes first, an anchor block carries either the committee snapshot of its timestamp's hour or the previous anchor's snapshot (when the seed node is down). Both leave the sequencer a choice, so both are counted:
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_committee_anchor_recarried_total` | counter | none | Accepted anchor blocks that re-carried the previous snapshot. Two snapshots to pick from roughly doubles the sequencer's pick of committees (at 20 bad of 100: about 14% to 26% per height). | Each accepted anchor block (receive and sync paths). |
+| `jmdn_committee_anchor_hour_edge_total` | counter | none | Accepted anchor blocks whose timestamp is less than `consensus.block_timestamp_max_future_seconds` (15 s) after an hour boundary: the timestamp, which the sequencer sets, also picked the hour. | Each accepted anchor block (receive and sync paths). |
+
+Each is also logged (`committee anchor: accepted an anchor that used one of the sequencer's residual snapshot choices`, with `choice`, `height`, `timestamp`, `snapshot_epoch`). Two series per node.
+
+```yaml
+- alert: JmdnCommitteeAnchorChoiceUsed
+  expr: increase(jmdn_committee_anchor_recarried_total[1h]) > 0 or increase(jmdn_committee_anchor_hour_edge_total[1h]) > 0
+```
+
 ## Node-status metrics
 
 | Metric | Type | Labels | Meaning | Updated |
@@ -123,7 +139,7 @@ How long each step of a consensus round takes, so the fixed waits (the sequencer
 | `jmdn_consensus_votes_at_wait_end` | histogram | none | Sequencer: distinct validators whose vote was stored when the fixed wait before result collection ended. | Once per round. |
 | `jmdn_consensus_result_seconds` | histogram | `outcome` | Sequencer: time from asking a committee member for its result to the read returning. `ok`: a result was parsed. `refused`: the member answered without a usable result. `error`: the stream could not be opened, written or read. `timeout`: no answer within the 45 s read timeout. `cancelled`: the read was cancelled because the answers already collected passed the certificate check (`consensus.result_quorum_grace`). | Once per committee member and round. |
 | `jmdn_locking_phase_seconds` | histogram | `phase`, `role` | Locking rule (`consensus.locking_from_height`). `role="sequencer"`: one phase's fan-out to the committee (`commit`, `timeout`, `body`). `role="member"`: handling one `prepare`, `commit` or `timeout` request, accepted or refused. `phase="other"` only for an unknown wire phase. | Once per fan-out, and once per request on a member. |
-| `jmdn_locking_refusals_total` | counter | `phase`, `reason` | Committee member: locking requests refused. `reason` is the ledger's refusal (`conflict`, `timed_out`, `locked`, `unjustified`, `height_committed`, `ledger_unavailable`, `locked_above_period`) or a check before the ledger (`period_cap`, `not_locking_height`, `verifier_unavailable`, `bad_certificate`, `no_local_block`, `proposal_mismatch`, `sign_failed`), a check of the request itself (`no_sequencer_pin`: no known sequencer to accept it from; `not_sequencer`: it did not come from the sequencer; `wrong_rule`: its phase does not match the rule active at its height; `bad_request`: unknown phase), else `other`. | Once per refused request, including requests refused before any phase handling and `body` requests. A refused PREPARE is answered as an unsigned dissent and still counted. |
+| `jmdn_locking_refusals_total` | counter | `phase`, `reason` | Committee member: locking requests refused. `reason` is the ledger's refusal (`conflict`, `timed_out`, `locked`, `unjustified`, `height_committed`, `ledger_unavailable`, `locked_above_period`) or a check before the ledger (`period_cap`, `not_locking_height`, `verifier_unavailable`, `bad_certificate`, `no_local_block`, `proposal_mismatch`, `sign_failed`, `fields_changed`: a re-proposal of the block the timeout certificate carries changed a consensus field other than the period), a check of the request itself (`no_sequencer_pin`: no known sequencer to accept it from; `not_sequencer`: it did not come from the sequencer; `wrong_rule`: its phase does not match the rule active at its height; `bad_request`: unknown phase), else `other`. | Once per refused request, including requests refused before any phase handling and `body` requests. A refused PREPARE is answered as an unsigned dissent and still counted. |
 | `jmdn_consensus_period_changes_total` | counter | `via` | Sequencer: a height moved to a later period. `via="tc"`: with a timeout certificate (locking rule). `via="hint"`: on refusal hints after a failed round (below the locking height). | Once per period change. |
 | `jmdn_crdt_sync_all_reported_seconds` | histogram | none | Committee member: time from opening the CRDT sync window until every committee member had reported. Without the early exit the window still stays open its full cap (`consensus.crdt_sync_max_wait`, 20 s); the gap between this and the cap is what closing it early saves. | Once per window in which every member reported. |
 | `jmdn_crdt_sync_window_seconds` | histogram | `end` | Committee member: how long the CRDT sync window stayed open, `end="early"` (the early-exit rule held, `consensus.crdt_sync_early_exit`) or `end="cap"` (`consensus.crdt_sync_max_wait`). Observed only when `crdt_sync_vote_reshare` or `crdt_sync_early_exit` is on; otherwise the window is always the cap. | Once per window. |
@@ -179,7 +195,7 @@ At start, the `Starting JMDN node` log line carries the build (`version`: tag, b
 
 ### Series count
 
-981 series per node: the five labelled histograms have 10, 11, 5, 10 and 2 label sets, 21 series each (18 buckets, `+Inf`, `_sum`, `_count`): 798; the four unlabelled histograms 21 + 21 + 21 + 18 = 81; the counters 95 + 2 + 2 + 3 = 102.
+986 series per node: the five labelled histograms have 10, 11, 5, 10 and 2 label sets, 21 series each (18 buckets, `+Inf`, `_sum`, `_count`): 798; the four unlabelled histograms 21 + 21 + 21 + 18 = 81; the counters 100 + 2 + 2 + 3 = 107.
 
 ```
 # Median time from trigger to each step, last hour

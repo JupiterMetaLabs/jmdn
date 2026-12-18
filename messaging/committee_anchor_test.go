@@ -223,7 +223,7 @@ func TestCommitteeAnchor_OffByDefaultIsInert(t *testing.T) {
 	if err := RecordCommitteeAnchor(withBody); err != nil {
 		t.Fatalf("anchoring off must not record anything: %v", err)
 	}
-	if body, hash, err := BuildCommitteeAnchor(860); body != "" || hash != nil || err != nil {
+	if body, hash, err := BuildCommitteeAnchor(860, 0); body != "" || hash != nil || err != nil {
 		t.Fatalf("no anchor may be built when off")
 	}
 }
@@ -546,7 +546,7 @@ func TestBuildCommitteeAnchor_CarriesTheSeedSnapshotAndPassesVerification(t *tes
 	snap := signedSnapshot(t, env.auth, 500, 29, 0)
 	SetCommitteeAnchorSource(func(context.Context) (*seedcommittee.CommitteeSnapshot, error) { return snap, nil })
 
-	body, hash, err := BuildCommitteeAnchor(860)
+	body, hash, err := BuildCommitteeAnchor(860, 0)
 	if err != nil || body == "" {
 		t.Fatalf("anchor build failed: %v", err)
 	}
@@ -555,7 +555,7 @@ func TestBuildCommitteeAnchor_CarriesTheSeedSnapshotAndPassesVerification(t *tes
 	if rej := checkCommitteeAnchor(blk); rej != nil {
 		t.Fatalf("a proposer-built anchor must pass the receiver check: %+v", rej)
 	}
-	if b, h, err := BuildCommitteeAnchor(861); b != "" || h != nil || err != nil {
+	if b, h, err := BuildCommitteeAnchor(861, 0); b != "" || h != nil || err != nil {
 		t.Fatalf("non-anchor heights carry nothing")
 	}
 }
@@ -578,7 +578,7 @@ func TestBuildCommitteeAnchor_ReCarriesThePreviousPoolWhenTheSeedFails(t *testin
 		},
 	} {
 		SetCommitteeAnchorSource(src)
-		_, hash, err := BuildCommitteeAnchor(880)
+		_, hash, err := BuildCommitteeAnchor(880, 0)
 		if err != nil || string(hash) != string(wantHash[:]) {
 			t.Fatalf("%s: must re-carry the previous pool (err=%v)", name, err)
 		}
@@ -588,7 +588,7 @@ func TestBuildCommitteeAnchor_ReCarriesThePreviousPoolWhenTheSeedFails(t *testin
 func TestBuildCommitteeAnchor_FirstAnchorWithoutSeedFailsLoudly(t *testing.T) {
 	withAnchoring(t, 860)
 	SetCommitteeAnchorSource(func(context.Context) (*seedcommittee.CommitteeSnapshot, error) { return nil, errors.New("down") })
-	if _, _, err := BuildCommitteeAnchor(860); err == nil {
+	if _, _, err := BuildCommitteeAnchor(860, 0); err == nil {
 		t.Fatalf("the first anchor has nothing to fall back to and must refuse")
 	}
 }
@@ -602,7 +602,7 @@ func TestBuildCommitteeAnchor_UnreadablePreviousAnchorFailsClosed(t *testing.T) 
 	SetCommitteeAnchorSource(func(context.Context) (*seedcommittee.CommitteeSnapshot, error) { return snap, nil })
 	// Deliberately record nothing for period 44 before building the anchor at
 	// 880, which must prove period 44 is not regressed before using the seed.
-	if _, _, err := BuildCommitteeAnchor(880); err == nil {
+	if _, _, err := BuildCommitteeAnchor(880, 0); err == nil {
 		t.Fatalf("an unreadable previous anchor must fail closed, even with a healthy seed source")
 	}
 }

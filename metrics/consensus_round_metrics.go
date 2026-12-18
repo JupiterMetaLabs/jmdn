@@ -116,6 +116,7 @@ const (
 	RefusalNoLocalBlock      = "no_local_block"       // commit: no local copy of the proposal
 	RefusalProposalMismatch  = "proposal_mismatch"    // commit: PQC does not match the local proposal
 	RefusalSignFailed        = "sign_failed"          // signing the answer failed
+	RefusalFieldsChanged     = "fields_changed"       // re-proposal changed a consensus field other than the period
 	RefusalNoSequencerPin    = "no_sequencer_pin"     // no known sequencer to accept locking requests from
 	RefusalNotSequencer      = "not_sequencer"        // the request did not come from the sequencer
 	RefusalWrongRule         = "wrong_rule"           // request phase does not match the rule active at its height
@@ -128,7 +129,7 @@ var LockingRefusalReasons = []string{
 	RefusalConflict, RefusalTimedOut, RefusalLocked, RefusalUnjustified,
 	RefusalHeightCommitted, RefusalLedgerUnavailable, RefusalLockedAbove,
 	RefusalPeriodCap, RefusalNotLocking, RefusalVerifier, RefusalBadCertificate,
-	RefusalNoLocalBlock, RefusalProposalMismatch, RefusalSignFailed,
+	RefusalNoLocalBlock, RefusalProposalMismatch, RefusalSignFailed, RefusalFieldsChanged,
 	RefusalNoSequencerPin, RefusalNotSequencer, RefusalWrongRule, RefusalBadRequest,
 	RefusalOther,
 }
