@@ -132,6 +132,12 @@ func TestBuildPQC(t *testing.T) {
 	if err := v.VerifyPQC(q); err != nil {
 		t.Fatalf("one bad answer must not spoil a quorum of good ones: %v", err)
 	}
+	// W2: the certificate carries the block's pi, so a node can rebuild the
+	// committee that signed it.
+	b.CommitteePi = []byte("pi")
+	if q = buildPQC(b, nil); string(q.Pi) != "pi" {
+		t.Fatalf("PQC must carry the block's pi, got %q", q.Pi)
+	}
 }
 
 func TestKeepVerifiableTimeouts(t *testing.T) {

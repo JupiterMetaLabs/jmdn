@@ -217,6 +217,17 @@ type ZKBlock struct {
 	// is 0.
 	CommitteeSnapshotAnchor string `json:"committee_snapshot_anchor,omitempty"`
 
+	// CommitteePi is pi(h, draw): the sequencer's BLS signature over
+	// (chain, BlockNumber, draw of Period), the input that makes the seed v2
+	// committee draw unpredictable to everyone but the sequencer and leaves it
+	// no choice (messaging/committee_pi.go, W2). Required from
+	// consensus.seed_v2_from_height on, empty below. NOT in the ConsensusHash
+	// preimage, on purpose: a BLS signature is unique, so for one pinned key
+	// exactly one pi verifies for (height, draw) and binding it adds nothing;
+	// leaving it out keeps the frozen preimage and lets a re-proposal at a new
+	// period carry the new period's pi while keeping its consensus hash rule.
+	CommitteePi []byte `json:"committee_pi,omitempty"`
+
 	// ConsensusHash is the M2b consensus-fields digest
 	// (Security.RecomputeBlockHashWithConsensusFields): a hash over the six AVC
 	// consensus fields (Slot/Period/RandaoReveals/VdfProof/SeedEpoch/

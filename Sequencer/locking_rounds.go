@@ -289,6 +289,7 @@ func buildPQC(block *config.ZKBlock, prepares []BLS_Signer.BLSresponse) *locking
 		Period:        block.Period,
 		BlockHash:     block.BlockHash.Hex(),
 		ConsensusHash: block.ConsensusHashHex(),
+		Pi:            block.CommitteePi,
 	}
 	seen := make(map[string]bool, len(prepares))
 	for _, r := range prepares {
@@ -408,6 +409,14 @@ func (consensus *Consensus) lockingTimeoutRound(ctx context.Context, block *conf
 	}
 	answers := consensus.lockingFanOut(ctx, peers, payload)
 	tc := &locking.TC{Height: h, Period: p}
+	if messaging.SeedV2Active(h) {
+		// W2: the committee this TC is verified against is drawn from pi(h, p).
+		pi, err := messaging.SignCommitteePi(h, p)
+		if err != nil {
+			return nil, err
+		}
+		tc.Pi = pi
+	}
 	for pid, ans := range answers {
 		var to locking.Timeout
 		if err := json.Unmarshal(ans["timeout"], &to); err != nil {
@@ -990,6 +999,7 @@ func ClearRoundFields(b *config.ZKBlock) {
 	b.FeeRecipients = nil
 	b.CommitteeSnapshotHash = nil
 	b.CommitteeSnapshotAnchor = ""
+	b.CommitteePi = nil
 	b.VdfProof = nil
 	b.SeedEpoch = 0
 	b.VdfParamsDigest = ""

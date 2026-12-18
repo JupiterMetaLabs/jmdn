@@ -739,6 +739,13 @@ func validateRemoteBlock(ctx context.Context, msg config.BlockMessage) *blockRej
 		return rej
 	}
 
+	// (Seed v2 pi, W2) From seed_v2_from_height the block must carry the
+	// sequencer's valid pi for its height and period: the certificate check
+	// below rebuilds the committee from it. See committee_pi.go.
+	if err := CheckBlockPi(b); err != nil {
+		return reject("committee_pi_invalid", "%v", err)
+	}
+
 	// (Committee certificate) MANDATORY and must reach quorum. Absent or empty
 	// bls_results is a rejection, not a pass.
 	if rej := verifyBlockCertificate(msg); rej != nil {

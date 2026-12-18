@@ -121,3 +121,22 @@ Block and transaction hashing don't change.
 | `eth_feeHistory` | Accepts `"finalized"` and `"safe"` as the newest block: fee history up to the finalized height. |
 | `jmdt_getCertifiedBlock` | New method. |
 | P2P protocol IDs, message formats | **None changed.** |
+
+## 6. Seed v2 input pi (W2)
+
+From `consensus.seed_v2_from_height` (fleet-agreed, the same height as `locking_from_height`; 0 = off) every proposal carries `committee_pi`:
+
+```
+pi(h, d) = BLS_sign(sk_seq, SHA256(len:"jmdt/committee-vrf/v1" || u64:chain_id || u64:h || u64:d))
+d        = floor(p / 10)   (consensus.seed_v2_draw = "band", the default)
+         = p               (consensus.seed_v2_draw = "period")
+```
+
+`sk_seq` is the sequencer's BLS key; its public key is pinned in `consensus.sequencer_bls_pub` (hex). A node refuses to start with `seed_v2_from_height` set and no valid key, and only a node whose own BLS key is the pinned key signs pi.
+
+- **Unique.** For one key and message there is exactly one valid canonical BLS signature, so the sequencer cannot choose among several pi values, and no one without its key can compute pi in advance.
+- **Not in the ConsensusHash.** pi verifies itself against the pinned key, so it needs no hash binding. A re-proposal at a new period carries that period's pi and keeps its other fields.
+- **Where it is carried.** In the block (`committee_pi`, persisted with it), in every prepare certificate (`pi`, the pi of the certificate's period) and in every timeout certificate (`pi`). No signed message changes: members sign the same PREPARE, COMMIT and TIMEOUT bytes.
+- **Checks.** At or above the height, a received or synced block without a valid pi for its height and period is rejected (`committee_pi_invalid`), and a certificate carrying a bad pi is refused before its committee is built. Below the height a block carrying pi is rejected.
+- **Key on every node.** `consensus.sequencer_bls_pub` must be the same on every node; each node prints `seed v2: seed_v2_from_height=… seed_v2_draw=… sequencer_bls_pub_sha256=…` at start so the fleet can be compared (all three must match). A node with a different key only cuts itself out (it cannot rebuild committees); it cannot cause a second final block. **Changing the key** is a coordinated config change, like `locking_from_height`: the setting holds one key (there is no by-height key schedule), so the whole fleet stops, every node gets the new key, and all restart together; heights already committed keep their pi in the stored block, but a node that must re-verify an old block's pi needs the key it was signed with, so plan the change with a fresh activation height and keep the old key on record.
+- **Store.** Each node keeps the verified pi of the last 64 heights by (height, draw). The seed v2 committee draw reads it, and fails closed for a draw whose pi the node has not seen.

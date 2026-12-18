@@ -495,6 +495,27 @@ type ConsensusSettings struct {
 	// (internal/sequencerid). When set, this value wins and a disagreeing seed
 	// value is logged.
 	SequencerPinnedPeerID string `mapstructure:"sequencer_pinned_peer_id" yaml:"sequencer_pinned_peer_id"`
+
+	// SequencerBLSPub is the PINNED BLS public key (hex) of this fleet's
+	// sequencer: the key that signs pi(h, draw), the committee-draw input of
+	// seed v2 (W2, messaging/committee_pi.go). Distributed out of band like
+	// SeedAuthorityBLSPub, until the seed-signed snapshot carries it. It must
+	// be fixed before the epoch entropy of any height it signs for is known.
+	// Required when SeedV2FromHeight is set.
+	SequencerBLSPub string `mapstructure:"sequencer_bls_pub" yaml:"sequencer_bls_pub"`
+	// SeedV2FromHeight: from this block height on, every proposal carries pi,
+	// the sequencer's unique BLS signature over (chain, height, draw), and the
+	// committee seed is seed v2 (no parent hash, pi mixed in). A proposal,
+	// timeout certificate or prepare certificate at or above it without a
+	// valid pi is refused. A FLEET-AGREED parameter (the W2 flag day): every
+	// node and the sequencer must carry the same value, equal to
+	// locking_from_height, a height the chain has not reached yet. 0 = off.
+	SeedV2FromHeight uint64 `mapstructure:"seed_v2_from_height" yaml:"seed_v2_from_height"`
+	// SeedV2Draw picks the draw index pi and seed v2 use for period p:
+	// "band" = floor(p/10) (the committee changes every 10 periods, so forcing
+	// timeouts inside a band gives no new committee) or "period" = p. Fleet-
+	// agreed. Default "band".
+	SeedV2Draw string `mapstructure:"seed_v2_draw" yaml:"seed_v2_draw"`
 	// SyncCertificateRequiredFrom is the first block height that catch-up sync
 	// requires to carry a committee certificate. 1 for a chain certified from
 	// genesis; the first certified height for a chain with an older,

@@ -151,6 +151,7 @@ func LockingVerifier(prevHash []byte) locking.Verifier {
 		ChainID:   BLS_Signer.DomainChainID(),
 		Committee: LockingCommitteeSource(prevHash),
 		Verify:    blssign.BLSVerify,
+		LearnPi:   LearnCommitteePi,
 	}
 }
 

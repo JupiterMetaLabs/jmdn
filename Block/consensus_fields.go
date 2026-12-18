@@ -130,6 +130,11 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 			// rebuilt here, also when the submitted block is the locked one.
 			adoptLockedBlock(block, locked)
 			block.Period = messaging.DefaultProposerPeriods.PeriodFor(block.BlockNumber)
+			// W2 seed v2: the new period's pi (the locked copy carried its own
+			// period's, cleared by adoptLockedBlock). Not in the ConsensusHash.
+			if err := messaging.StampCommitteePi(block); err != nil {
+				return fmt.Errorf("attachAVCConsensusFields: %w", err)
+			}
 			block.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(block)
 			if supersededReport != nil {
 				supersededReport()
@@ -147,6 +152,11 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// its first step, before this read, so a second explicit call here was
 	// redundant and has been removed. (#10)
 	block.Period = messaging.DefaultProposerPeriods.PeriodFor(block.BlockNumber)
+	// W2 seed v2: pi for this height and period (messaging/committee_pi.go).
+	// Not in the ConsensusHash, so its place relative to the hash is free.
+	if err := messaging.StampCommitteePi(block); err != nil {
+		return fmt.Errorf("attachAVCConsensusFields: %w", err)
+	}
 	// F-6 / messaging.checkConsensusBinding: that check rejects a block whose
 	// Period is nonzero with a still-zero ConsensusHash - the invariant this
 	// function must uphold is that EVERY early return between here and the
@@ -297,6 +307,7 @@ func adoptLockedBlock(block, locked *config.ZKBlock) {
 	next.ConsensusHash = common.Hash{}
 	next.CommitteeCertificate = ""
 	next.StateFingerprint = ""
+	next.CommitteePi = nil // per period: the caller stamps the new period's pi
 	*block = next
 }
 

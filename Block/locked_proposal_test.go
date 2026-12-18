@@ -50,6 +50,7 @@ func TestAdoptLockedBlock(t *testing.T) {
 	// block unchanged.
 	cleared := map[string]bool{
 		"ConsensusHash": true, "CommitteeCertificate": true, "StateFingerprint": true,
+		"CommitteePi": true,
 	}
 	var submitted, locked config.ZKBlock
 	fillAll(t, &submitted, 1)

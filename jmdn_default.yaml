@@ -206,6 +206,14 @@ consensus:
   seed_authority_bls_pub: ""
   # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
   sequencer_pinned_peer_id: ""
+  # W2: the sequencer's BLS public key (hex), pinned out of band. It signs pi,
+  # the committee-draw input of seed v2. Required with seed_v2_from_height.
+  sequencer_bls_pub: ""
+  # W2 flag day: from this height on proposals carry pi and committees are
+  # drawn with seed v2. Fleet-agreed, equal to locking_from_height. 0 = off.
+  seed_v2_from_height: 0
+  # W2 draw index for period p: "band" = floor(p/10), or "period" = p.
+  seed_v2_draw: band
   # Store each block's committee certificate as one aggregate signature plus a
   # signer bitmap (~150 B instead of the full vote list) from this height on.
   # Fleet-agreed: same value on every node, a height not yet reached. Applies

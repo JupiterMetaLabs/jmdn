@@ -179,6 +179,12 @@ func DefaultConfig() NodeConfig {
 			SequencerPinnedPeerID:       "", // D-26(d)/CON-03: no pin by default; see config.go doc comment.
 			SyncCertificateRequiredFrom: 0,  // set per network; required under production posture
 			CommitteeEpochSeconds:       3600,
+			// W2 (messaging/committee_pi.go): sequencer key required with
+			// seed_v2_from_height (the flag day, = locking_from_height; 0 = off);
+			// draw index floor(period/10).
+			SequencerBLSPub:  "",
+			SeedV2FromHeight: 0,
+			SeedV2Draw:       "band",
 			// Selection-epoch length in BLOCKS (messaging.EpochForHeight).
 			//
 			// SET TO 1 (2026-08-27, operator decision): every height is its own
