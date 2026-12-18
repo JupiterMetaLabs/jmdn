@@ -670,6 +670,15 @@ type ConsensusSettings struct {
 	// validation does not check it. Set the same value on every RPC node, or the
 	// same transfer is accepted by one node and rejected by another. 0 = off.
 	NewRecipientGasFromHeight uint64 `mapstructure:"new_recipient_gas_from_height" yaml:"new_recipient_gas_from_height"`
+	// VoteRulesV2FromHeight (W2, activation height L1): from this height on a
+	// committee member accepts a block only when YES votes reach 2/3 of the
+	// whole eligible pool (not a majority of the votes received), rejects only
+	// when NO votes reach 2/3, and otherwise makes no decision (the round
+	// fails). A validator with YES votes for two different blocks at the same
+	// height and period is excluded from every count, and both signed votes
+	// are logged as proof. A FLEET-AGREED parameter: every node must carry the
+	// same value, set to a height not reached yet. 0 = off.
+	VoteRulesV2FromHeight uint64 `mapstructure:"vote_rules_v2_from_height" yaml:"vote_rules_v2_from_height"`
 	// LegacyFollow makes this v3base node follow the mainnet sequencer that
 	// still runs the main branch during the migration (see LegacyFollowSettings).
 	LegacyFollow LegacyFollowSettings `mapstructure:"legacy_follow" yaml:"legacy_follow"`

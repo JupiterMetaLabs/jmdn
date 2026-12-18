@@ -302,3 +302,23 @@ func init() {
 		CRDTSyncWindowsTotal.WithLabelValues(r)
 	}
 }
+
+// W2 vote rules (consensus.vote_rules_v2_from_height): committee member
+// decisions under the 2/3-of-pool rule, and validators excluded for YES votes
+// on two different blocks at one (height, period).
+var (
+	VoteDecisionsTotal = factory.NewCounterVec(prometheus.CounterOpts{
+		Name: "jmdn_vote_decisions_total",
+		Help: "Committee member: block decisions under the 2/3-of-pool vote rule (decision=accept|reject|none)",
+	}, []string{"decision"})
+	VoteDoubleVotesTotal = factory.NewCounter(prometheus.CounterOpts{
+		Name: "jmdn_vote_double_votes_total",
+		Help: "Committee member: validators excluded for YES votes on two different blocks at the same height and period",
+	})
+)
+
+func init() {
+	for _, d := range []string{"accept", "reject", "none"} {
+		VoteDecisionsTotal.WithLabelValues(d)
+	}
+}

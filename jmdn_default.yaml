@@ -274,6 +274,10 @@ consensus:
   # exempt. Submission and estimation only; block validation does not check
   # it. Set the same value on every RPC node. 0 = off.
   new_recipient_gas_from_height: 0
+  # W2 vote rules (L1): accept at 2/3 YES of the whole pool, reject at 2/3 NO,
+  # otherwise no decision; YES for two blocks at one (height, period) is
+  # excluded. Fleet-agreed: same value on every node. 0 = off.
+  vote_rules_v2_from_height: 0
   # From this height on, a contract transaction whose execution creates an
   # account that carries no block-stamped identity is applied as a status-0
   # revert (gas charged, no other effect) instead of failing its whole block.

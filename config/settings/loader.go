@@ -360,6 +360,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.crdt_sync_grace", d.Consensus.CRDTSyncGrace)
 	v.SetDefault("consensus.period_cap_raise_from_height", d.Consensus.PeriodCapRaiseFromHeight)
 	v.SetDefault("consensus.new_recipient_gas_from_height", d.Consensus.NewRecipientGasFromHeight)
+	v.SetDefault("consensus.vote_rules_v2_from_height", d.Consensus.VoteRulesV2FromHeight)
 	v.SetDefault("consensus.legacy_follow.enabled", d.Consensus.LegacyFollow.Enabled)
 	v.SetDefault("consensus.legacy_follow.main_sequencer", d.Consensus.LegacyFollow.MainSequencer)
 	v.SetDefault("consensus.legacy_follow.until_height", d.Consensus.LegacyFollow.UntilHeight)

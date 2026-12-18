@@ -191,3 +191,14 @@ sum by (reason) (increase(jmdn_consensus_round_seconds_count{outcome="failed"}[1
 # p95 vote arrival after the trigger
 histogram_quantile(0.95, sum by (le) (rate(jmdn_consensus_vote_arrival_seconds_bucket[1h])))
 ```
+
+## W2 vote rules
+
+From `consensus.vote_rules_v2_from_height` (fleet-agreed, 0 = off), a committee member accepts a block only when YES votes reach ⌈2N/3⌉ of the whole eligible pool N (the fleet-agreed voter set, not the votes that arrived), rejects only when NO votes reach ⌈2N/3⌉, and otherwise makes no decision, so the round fails. A validator with YES votes for two different blocks at the same height and period is excluded from every count; both signed votes are logged (`Double vote: YES for two different blocks…`, with both signatures). Votes for different blocks at different periods both count.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `jmdn_vote_decisions_total` | counter | `decision` | Committee member decisions under the 2/3 rule: `accept`, `reject`, `none` (no 2/3 either way). |
+| `jmdn_vote_double_votes_total` | counter | none | Validators excluded for YES votes on two different blocks at one (height, period). |
+
+Each decision also logs `Vote decision (2/3 of pool)` with `yes`, `no`, `need` and `pool`.

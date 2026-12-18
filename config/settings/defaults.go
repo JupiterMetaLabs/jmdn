@@ -266,6 +266,7 @@ func DefaultConfig() NodeConfig {
 			VotePeriodMinRoundSeconds:       1,
 			PeriodCapRaiseFromHeight:        0,
 			NewRecipientGasFromHeight:       0,
+			VoteRulesV2FromHeight:           0,
 			VotePeriodSlack:                 16,
 			VoteCollectionWait:              15 * time.Second,
 			VoteCollectionEarly:             true,

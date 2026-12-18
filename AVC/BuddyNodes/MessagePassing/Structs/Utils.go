@@ -19,6 +19,7 @@ import (
 	voteaggregation "gossipnode/AVC/VoteModule"
 	"gossipnode/config/PubSubMessages"
 	"gossipnode/config/settings"
+	"gossipnode/metrics"
 	"gossipnode/seednode"
 
 	avcvotes "github.com/JupiterMetaLabs/avc/crdt/votes"
@@ -156,6 +157,12 @@ func processVotesFromCRDT_v2(logger_ctx context.Context, listenerNode *PubSubMes
 	avcvotes.ApplyEquivocationPolicy(tally, targetBlockHash, height, nil)
 
 	single := tally.SingleVotePeers()
+	// W2 vote rules (L1): drop validators with YES for another block at the
+	// same (height, period) before anything counts or certifies these votes.
+	rulesV2 := voteRulesV2Active(height)
+	if rulesV2 {
+		applyVoteRulesV2(logger_ctx, listenerNode, height, targetBlockHash, single, tally.Signatures)
+	}
 
 	// Gap 1: recover RejectionReason per -1 voter from the typed VoteRecord
 	// backing that peer's single counted vote. Equivocating peers (2+
@@ -219,6 +226,29 @@ func processVotesFromCRDT_v2(logger_ctx context.Context, listenerNode *PubSubMes
 			ion.String("function", "Structs.processVotesFromCRDT_v2"))
 	} else {
 		validatorCert = &built
+	}
+
+	// W2 vote rules (L1): 2/3 of the whole pool, not a majority of the votes
+	// that arrived; short of 2/3 either way there is no decision and the
+	// round fails.
+	if rulesV2 {
+		n := poolSizeFor(height, authorized)
+		decision, yes, no, need := decidePool(single, n)
+		label := map[int8]string{poolAccept: "accept", poolReject: "reject", poolNoAnswer: "none"}[decision]
+		metrics.VoteDecisionsTotal.WithLabelValues(label).Inc()
+		logger().Info(logger_ctx, "Vote decision (2/3 of pool)",
+			ion.String("decision", label),
+			ion.Int("yes", yes),
+			ion.Int("no", no),
+			ion.Int("need", need),
+			ion.Int("pool", n),
+			ion.Uint64("height", height),
+			ion.String("target_block_hash", targetBlockHash),
+			ion.String("function", "Structs.processVotesFromCRDT_v2"))
+		if decision == poolAccept {
+			return 1, rejectionReasons, cert, validatorCert, nil
+		}
+		return -1, rejectionReasons, cert, validatorCert, nil
 	}
 
 	// Gap 2: plain majority over authorized, non-equivocating votes — no
@@ -786,7 +816,16 @@ func VerifiedVoteSummary(listenerNode *PubSubMessages.BuddyNode, targetBlockHash
 		return VoteSetSummary{}, err
 	}
 	avcvotes.ApplyEquivocationPolicy(tally, targetBlockHash, height, nil)
-	return summarizeVotes(tally.SingleVotePeers(), len(authorized)), nil
+	single := tally.SingleVotePeers()
+	if voteRulesV2Active(height) {
+		// Same exclusion as the count, so the summary hashes the counted set.
+		if cm := PubSubMessages.LookupConsensusMessageByBlockHash(targetBlockHash); cm != nil && cm.ZKBlock != nil {
+			for _, dv := range crossBlockDoubleVoters(listenerNode, height, cm.ZKBlock.Period, targetBlockHash, single, tally.Signatures) {
+				delete(single, dv.peer)
+			}
+		}
+	}
+	return summarizeVotes(single, len(authorized)), nil
 }
 
 // summarizeVotes hashes a counted vote set in a fixed order.
