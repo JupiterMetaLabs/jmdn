@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -91,5 +92,29 @@ func applyConsensusFlags(cfg *settings.NodeConfig) {
 	lines = append(lines, fmt.Sprintf("VOTE_CRDT_COMPACT_K=%d(%s)", voteCRDTCompactK, kSrc))
 
 	sort.Strings(lines)
+	consensusFlagsLine = strings.Join(lines, " ")
 	fmt.Printf("consensus flags (env > yaml > default): %s\n", strings.Join(lines, " "))
+}
+
+// consensusFlagsLine is the effective flags line applyConsensusFlags printed,
+// kept so the structured "Starting JMDN node" log carries it too (W1: every
+// run's log names its build and consensus flags).
+var consensusFlagsLine string
+
+// avcModuleVersion is the avc module version this binary was built with,
+// from the embedded build info ("unknown" if there is none).
+func avcModuleVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == "github.com/JupiterMetaLabs/avc" {
+			if dep.Replace != nil {
+				return dep.Version + " => " + dep.Replace.Path + " " + dep.Replace.Version
+			}
+			return dep.Version
+		}
+	}
+	return "unknown"
 }

@@ -105,7 +105,7 @@ func (consensus *Consensus) ConnectedNessCheck(candidates []PubSubMessages.Buddy
 	return reachablePeers, nil
 }
 
-func (consensus *Consensus) Start(zkblock *config.ZKBlock) error {
+func (consensus *Consensus) Start(zkblock *config.ZKBlock) (retErr error) {
 	// A node whose block apply is halted (BlockProcessing.ErrApplyHalted)
 	// cannot apply what it would propose: a round would only have the
 	// committee certify a block this node then withholds. Refuse until the
@@ -138,6 +138,15 @@ func (consensus *Consensus) Start(zkblock *config.ZKBlock) error {
 			return fmt.Errorf("CONSENSUSERROR.LOCKING: not proposing: %w", err)
 		}
 	}
+
+	// Round timing (W1): from here on this is a round. If Start fails before
+	// handing off to the async flow, the round ends here as setup_failed.
+	consensus.beginRoundTiming(zkblock)
+	defer func() {
+		if retErr != nil {
+			consensus.finishRound(context.Background(), metrics.OutcomeFailed, metrics.ReasonSetupFailed)
+		}
+	}()
 
 	// Create root context for the entire consensus process
 	rootCtx := context.Background()
@@ -1047,6 +1056,14 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 		// This ensures the complete trace is recorded with proper parent-child relationships
 		parentRootSpan.End()
 	}()
+	// Round timing (W1): every return before the wait goroutine takes over
+	// ends the round here.
+	flowFailReason, handedOff := metrics.ReasonSetupFailed, false
+	defer func() {
+		if !handedOff {
+			consensus.finishRound(traceCtx, metrics.OutcomeFailed, flowFailReason)
+		}
+	}()
 
 	startTime := time.Now().UTC()
 	logger().Info(trace_ctx, "Starting event-driven consensus flow",
@@ -1144,6 +1161,11 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 		return
 	}
 
+	flowFailReason = metrics.ReasonTriggerFailed
+	// Mark the trigger BEFORE sending: BroadcastVoteTrigger returns only when
+	// the send to the slowest voter has finished, and fast voters' votes
+	// arrive (and are timed from here) before that.
+	consensus.timing.MarkTrigger()
 	if err := consensus.BroadcastVoteTrigger(); err != nil {
 		broadcastSpan.RecordError(err)
 		broadcastSpan.SetAttributes(attribute.String("status", "failed"))
@@ -1165,6 +1187,7 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 		return
 	}
 
+	consensus.markRoundStep(metrics.StepTriggerSent)
 	broadcastDuration := time.Since(broadcastStartTime).Seconds()
 	broadcastSpan.SetAttributes(
 		attribute.Float64("duration", broadcastDuration),
@@ -1183,6 +1206,7 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 
 	// TODO: Replace this with actual event-driven trigger from vote collection completion
 	// For now, use a delay but log that it should be event-driven
+	handedOff = true // the wait goroutine below ends the round from here on
 	common.LocalGRO.Go(GRO.SequencerRequestEventDrivenFlowThread, func(ctx context.Context) error {
 		processCtx, processSpan := tracer.Start(processVotesCtx, "Consensus.startEventDrivenFlow.processVotes.waitAndProcess")
 		defer processSpan.End()
@@ -1199,9 +1223,11 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 		case <-ctx.Done():
 			logger().Info(processCtx, "Shutdown during vote collection wait; votes not processed",
 				ion.String("function", "Consensus.startEventDrivenFlow.processVotes.waitAndProcess"))
+			consensus.finishRound(processCtx, metrics.OutcomeFailed, metrics.ReasonShutdown)
 			return nil
 		case <-time.After(waitTime):
 		}
+		consensus.timing.MarkWaitEnd()
 
 		// Print CRDT state
 		printCtx, printSpan := tracer.Start(processCtx, "Consensus.startEventDrivenFlow.processVotes.printCRDTState")
@@ -1237,6 +1263,7 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 			ion.String("function", "Consensus.startEventDrivenFlow.processVotes.processVoteCollection"))
 
 		if err := consensus.ProcessVoteCollection(); err != nil {
+			consensus.finishRound(collectCtx, metrics.OutcomeFailed, metrics.ReasonCollectFailed)
 			collectSpan.RecordError(err)
 			collectSpan.SetAttributes(attribute.String("status", "failed"))
 			collectDuration := time.Since(collectStartTime).Seconds()
@@ -1645,6 +1672,7 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 			logger().Error(processCtx, "Listener node not available for vote collection",
 				err,
 				ion.String("function", "Consensus.ProcessVoteCollection.process"))
+			consensus.finishRound(processCtx, metrics.OutcomeFailed, metrics.ReasonCollectFailed)
 			return nil
 		}
 
@@ -1665,6 +1693,7 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		// certificate from here on.
 		if messaging.LockingActive(consensus.ZKBlockData.GetZKBlock().BlockNumber) {
 			blsResults = consensus.lockingCommitRound(collectCtx, blsResults)
+			consensus.markRoundStep(metrics.StepCommitsCollected)
 		}
 		collectDuration := time.Since(collectStartTime).Seconds()
 		collectSpan.SetAttributes(
@@ -1681,6 +1710,7 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		verifyCtx, verifySpan := tracer.Start(processCtx, "Consensus.ProcessVoteCollection.verifyConsensus")
 		verifyStartTime := time.Now().UTC()
 		consensusReached := consensus.VerifyConsensusWithBLS(blsResults)
+		consensus.markRoundStep(metrics.StepCertVerified)
 		verifyDuration := time.Since(verifyStartTime).Seconds()
 		verifySpan.SetAttributes(
 			attribute.Bool("consensus_reached", consensusReached),
@@ -1960,6 +1990,7 @@ func (consensus *Consensus) CollectVoteResultsFromBuddies(listenerNode *PubSubMe
 	}
 
 	wg.Wait()
+	consensus.markRoundStep(metrics.StepLastResult)
 	duration := time.Since(startTime).Seconds()
 	span.SetAttributes(
 		attribute.Int("bls_results_count", len(blsResults)),
@@ -1975,13 +2006,22 @@ func (consensus *Consensus) CollectVoteResultsFromBuddies(listenerNode *PubSubMe
 
 // requestVoteResultFromBuddy requests vote result from a single buddy node
 // Returns BLS response if successful, nil otherwise
-func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) *BLS_Signer.BLSresponse {
+func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) (result *BLS_Signer.BLSresponse) {
 	logger_ctx := context.Background()
 	tracer := logger().Tracer("Consensus")
 	trace_ctx, span := tracer.Start(logger_ctx, "Consensus.requestVoteResultFromBuddy")
 	defer span.End()
 
 	startTime := time.Now().UTC()
+	// Round timing (W1): one observation per member. A failure to open or
+	// write the stream is an error; the read sets timeout or error itself.
+	outcome := metrics.ResultError
+	defer func() {
+		if result != nil {
+			outcome = metrics.ResultOK
+		}
+		consensus.timing.NoteResult(peerID.String(), outcome, time.Since(startTime))
+	}()
 	span.SetAttributes(attribute.String("peer_id", peerID.String()))
 	blockHash := consensus.ZKBlockData.GetZKBlock().BlockHash.String()
 	span.SetAttributes(attribute.String("block_hash", blockHash))
@@ -2076,7 +2116,8 @@ func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) *BLS_Sign
 		ion.String("function", "Consensus.requestVoteResultFromBuddy"))
 
 	// Read response with timeout
-	response := consensus.readVoteResultResponse(stream, peerID)
+	response, readResult := consensus.readVoteResultResponseOutcome(stream, peerID)
+	outcome = readResult
 	if response == "" {
 		span.SetAttributes(attribute.String("status", "no_response"))
 		duration := time.Since(startTime).Seconds()
@@ -2088,8 +2129,10 @@ func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) *BLS_Sign
 		return nil
 	}
 
-	// Parse response and extract BLS result
-	result := consensus.parseVoteResultResponse(response, peerID)
+	// Parse response and extract BLS result. An answer without a usable
+	// result (a refusal, or one that does not parse) counts as refused.
+	outcome = metrics.ResultRefused
+	result = consensus.parseVoteResultResponse(response, peerID)
 	if result != nil {
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(
@@ -2118,6 +2161,14 @@ func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) *BLS_Sign
 
 // readVoteResultResponse reads vote result response from stream with timeout
 func (consensus *Consensus) readVoteResultResponse(stream network.Stream, peerID peer.ID) string {
+	resp, _ := consensus.readVoteResultResponseOutcome(stream, peerID)
+	return resp
+}
+
+// readVoteResultResponseOutcome is readVoteResultResponse that also says how
+// the read ended: metrics.ResultOK when a response was read (parsed later),
+// metrics.ResultTimeout or metrics.ResultError when none was.
+func (consensus *Consensus) readVoteResultResponseOutcome(stream network.Stream, peerID peer.ID) (string, string) {
 	logger_ctx := context.Background()
 	tracer := logger().Tracer("Consensus")
 	trace_ctx, span := tracer.Start(logger_ctx, "Consensus.readVoteResultResponse")
@@ -2135,7 +2186,7 @@ func (consensus *Consensus) readVoteResultResponse(stream network.Stream, peerID
 			logger().Error(trace_ctx, "Failed to initialize local gro",
 				err,
 				ion.String("function", "Consensus.readVoteResultResponse"))
-			return ""
+			return "", metrics.ResultError
 		}
 	}
 	responseCh := make(chan string, 1)
@@ -2169,7 +2220,7 @@ func (consensus *Consensus) readVoteResultResponse(stream network.Stream, peerID
 			ion.Int("response_size_bytes", len(resp)),
 			ion.Float64("duration", duration),
 			ion.String("function", "Consensus.readVoteResultResponse"))
-		return resp
+		return resp, metrics.ResultOK
 	case err := <-errCh:
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "read_failed"))
@@ -2180,7 +2231,7 @@ func (consensus *Consensus) readVoteResultResponse(stream network.Stream, peerID
 			ion.String("peer_id", peerID.String()),
 			ion.Float64("duration", duration),
 			ion.String("function", "Consensus.readVoteResultResponse"))
-		return ""
+		return "", readOutcome(err)
 	case <-time.After(45 * time.Second):
 		err := fmt.Errorf("timeout waiting for response")
 		span.RecordError(err)
@@ -2192,7 +2243,7 @@ func (consensus *Consensus) readVoteResultResponse(stream network.Stream, peerID
 			ion.Float64("timeout_seconds", 45.0),
 			ion.Float64("duration", duration),
 			ion.String("function", "Consensus.readVoteResultResponse"))
-		return ""
+		return "", metrics.ResultTimeout
 	}
 }
 
@@ -2419,6 +2470,7 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 		// locked height lockingCommitRound sets "no prepare certificate" (plus
 		// the verify error) and returns no commits, landing here; that reason
 		// must reach the orchestrator, not this generic one. (#2)
+		consensus.setFailReasonIfUnset(metrics.ReasonNoResults)
 		consensus.setRejectSummaryIfUnset("no BLS votes collected from committee (buddies returned no signature)", "check buddy logs: request rejected / parse error / abstain / signing failure")
 		return false
 	}
@@ -2574,6 +2626,7 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 			Severity(Alerts.SeverityError).
 			Description(msg).
 			Send()
+		consensus.setFailReason(metrics.ReasonInvalidSignatures)
 		consensus.setRejectSummary(
 			"every collected vote failed verification (bad signature / wrong domain / unauthorized committee key)",
 			compactRejectionReasons(mergedRejectionReasons))
@@ -2604,6 +2657,7 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 			Severity(Alerts.SeverityError).
 			Description(fmt.Sprintf("Refusing consensus (fail closed): committee source invalid: %v", certErr)).
 			Send()
+		consensus.setFailReason(metrics.ReasonCommitteeSourceInvalid)
 		consensus.setRejectSummary(fmt.Sprintf("committee source invalid (fail-closed): %v", certErr), "")
 		return false
 	}
@@ -2648,6 +2702,7 @@ func (consensus *Consensus) VerifyConsensusWithBLS(blsResults []BLS_Signer.BLSre
 		attribute.Bool("consensus_reached", false),
 	)
 	msg := fmt.Sprintf("Consensus failed: %d/%d votes in favor (needed: %d) - skipping block processing\nPeer votes:\n%s", validYes, validTotal, needed, peerVotesStr)
+	consensus.setFailReason(metrics.ReasonNoQuorum)
 	consensus.setRejectSummary(
 		fmt.Sprintf("insufficient yes votes: %d of %d valid, need %d (committee size %d)", validYes, validTotal, needed, certRes.CommitteeSize),
 		compactRejectionReasons(mergedRejectionReasons))

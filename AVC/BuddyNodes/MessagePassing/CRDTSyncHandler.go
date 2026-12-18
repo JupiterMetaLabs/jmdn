@@ -15,6 +15,7 @@ import (
 	"gossipnode/config"
 	AVCStruct "gossipnode/config/PubSubMessages"
 	"gossipnode/config/settings"
+	"gossipnode/metrics"
 	"gossipnode/seednode"
 
 	avcdatalayer "github.com/JupiterMetaLabs/avc/buddynodes/datalayer"
@@ -341,6 +342,14 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 	timeout := time.After(syncDuration)
 	mergedCount := 0
 	var subscriptionDone bool
+	// W1: when every member had reported, observed once per window.
+	allReportedSeen := false
+	noteAllReported := func() {
+		if !allReportedSeen {
+			allReportedSeen = true
+			metrics.CRDTSyncAllReportedSeconds.Observe(time.Since(startTime).Seconds())
+		}
+	}
 
 	// Track periodic updates
 	lastUpdate := time.Now().UTC()
@@ -366,6 +375,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 
 				// Check if we've received from all buddy nodes
 				if receivedCount >= totalBuddyNodes {
+					noteAllReported()
 					// Received from all, but keep subscription open for remaining time to catch any late messages
 					remaining := syncDuration - elapsed
 					if remaining > 0 && time.Since(lastUpdate) > 2*time.Second {
@@ -376,6 +386,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			}
 
 		case <-syncComplete:
+			noteAllReported()
 			elapsed := time.Since(startTime)
 			logger().Info(context.Background(), fmt.Sprintf("✅ Received sync messages from all %d buddy nodes (elapsed: %v)", totalBuddyNodes, elapsed.Round(time.Second)))
 			// Keep subscription open until timeout to ensure we receive all messages
@@ -396,6 +407,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			receivedMutex.Unlock()
 			elapsed := time.Since(startTime)
 			if receivedCount < totalBuddyNodes {
+				metrics.CRDTSyncWindowsTotal.WithLabelValues(metrics.CRDTWindowMembersMissing).Inc()
 				// Degraded sync: some buddies never responded within the 30s
 				// window. This is the case an operator most needs to find —
 				// logged at Warn, with exactly which buddy IDs are missing,
@@ -410,6 +422,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 					Strs("missing_buddy_ids", missing).
 					Msg("CRDT sync: 30s window ended with buddies still missing")
 			} else {
+				metrics.CRDTSyncWindowsTotal.WithLabelValues(metrics.CRDTWindowComplete).Inc()
 				log.Info().
 					Str("self", listenerNode.PeerID.String()).
 					Dur("elapsed", elapsed.Round(time.Second)).

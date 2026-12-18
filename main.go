@@ -1076,7 +1076,17 @@ func main() {
 
 	// Log version on startup
 	if logger := mainLogger(); logger != nil {
-		logger.Info(context.Background(), "Starting JMDN node", ion.String("version", version.String()))
+		logger.Info(context.Background(), "Starting JMDN node",
+			ion.String("version", version.String()),
+			ion.String("avc_version", avcModuleVersion()),
+			ion.String("consensus_flags", consensusFlagsLine),
+			ion.Uint64("locking_from_height", cfg.Consensus.LockingFromHeight),
+			ion.Uint64("header_binding_from_height", cfg.Consensus.HeaderBindingFromHeight),
+			ion.Uint64("committee_anchor_activation_height", cfg.Consensus.CommitteeAnchorActivationHeight),
+			ion.Uint64("compact_certificate_from_height", cfg.Consensus.CompactCertificateFromHeight),
+			ion.Uint64("period_cap_raise_from_height", cfg.Consensus.PeriodCapRaiseFromHeight),
+			ion.Bool("sequencer_pinned", cfg.Consensus.SequencerPinnedPeerID != ""),
+			ion.Int("max_validators", cfg.Consensus.MaxValidators))
 	}
 
 	// Create a cancellable context for clean shutdown
