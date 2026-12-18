@@ -29,7 +29,8 @@ import (
 // The TC(p-1) requirement on TIMEOUT is not in the first draft of
 // docs/finality.md §4.2. Without it a sequencer can form TC(p) from members
 // of C[p] who never saw period p-1's lock, then propose another block at p+1
-// (TLA+ model JMDNLocking.tla, counterexample L0). With it, every timeout
+// (TLA+ model PaperLocking.tla, run A0_no_tc_chain_pool5; earlier cited as
+// JMDNLocking.tla, counterexample L0). With it, every timeout
 // certificate after a commit carries that commit's prepare certificate.
 
 // Refusal says why the ledger refused to sign.

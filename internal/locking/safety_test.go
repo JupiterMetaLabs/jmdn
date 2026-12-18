@@ -95,9 +95,12 @@ func TestRandomizedSchedule(t *testing.T) {
 	if testing.Short() {
 		runs = 200
 	}
-	var later, switched int
+	var later, switched, checked int
 	for seed := int64(1); seed <= int64(runs); seed++ {
 		s := runSchedule(t, seed, steps, 1, true)
+		if s.checkProofInvariant(t, seed) {
+			checked++
+		}
 		for b, p := range s.certified {
 			if p > 0 {
 				later++
@@ -110,10 +113,13 @@ func TestRandomizedSchedule(t *testing.T) {
 	// The search must reach the interesting states, or a pass means nothing:
 	// certificates after a failed period, and a certified block other than the
 	// first one that gathered a prepare certificate.
+	if checked == 0 {
+		t.Fatal("no run certified a block, so A(r) and B(r) were never checked")
+	}
 	if later == 0 || switched == 0 {
 		t.Fatalf("schedule search too weak: certified after period 0 in %d runs, switched value in %d runs", later, switched)
 	}
-	t.Logf("%d runs: certified after period 0 in %d, certified a block other than the first prepared one in %d", runs, later, switched)
+	t.Logf("%d runs: certified after period 0 in %d, certified a block other than the first prepared one in %d; A(r) and B(r) checked in %d", runs, later, switched, checked)
 }
 
 // TestRandomizedSchedule_FindsDraftRuleCounterexample calibrates the search
@@ -385,4 +391,68 @@ func (s *schedState) checkCertified(t *testing.T, seed int64, p uint64, block st
 	if len(s.certified) > 1 && s.failFast {
 		t.Fatalf("seed %d: two blocks certified at one height: %v", seed, s.certified)
 	}
+}
+
+// checkProofInvariant checks the inductive invariant of the safety proof
+// (paper T2; PaperLocking.tla ProofInvariant). Once X is certified at period
+// p, for every period r >= p:
+//
+//   - A(r): every prepare certificate at r names X;
+//   - B(r): every verified TC at r has a highest prepare certificate that
+//     names X and has period at least p.
+//
+// Reports whether a block was certified (so the invariant applied).
+func (s *schedState) checkProofInvariant(t *testing.T, seed int64) bool {
+	t.Helper()
+	applies, violation := s.proofInvariantViolation()
+	if violation != "" {
+		t.Fatalf("seed %d: %s", seed, violation)
+	}
+	return applies
+}
+
+// proofInvariantViolation evaluates A(r) and B(r); it reports whether the
+// invariant applied (one block certified) and the first violation, if any.
+func (s *schedState) proofInvariantViolation() (bool, string) {
+	if len(s.certified) != 1 {
+		return false, "" // none certified (nothing to check), or Agreement already failed
+	}
+	var x string
+	var p uint64
+	for b, at := range s.certified {
+		x, p = b, at
+	}
+	for r := p; r < s.periods; r++ {
+		for _, b := range s.blocks {
+			if b != x && s.pqc(r, b) != nil {
+				return true, fmt.Sprintf("A(%d) fails: %s certified at period %d, but a prepare certificate for %s exists at period %d", r, x, p, b, r)
+			}
+		}
+		for _, tc := range s.tcs[r] {
+			high := s.tcHighs[tc]
+			switch {
+			case high == nil:
+				return true, fmt.Sprintf("B(%d) fails: %s certified at period %d, but a verified TC at period %d carries no prepare certificate", r, x, p, r)
+			case high.BlockHash != x:
+				return true, fmt.Sprintf("B(%d) fails: TC at period %d carries %s, want %s", r, r, high.BlockHash, x)
+			case high.Period < p:
+				return true, fmt.Sprintf("B(%d) fails: TC at period %d carries a prepare certificate from period %d, below %d", r, r, high.Period, p)
+			}
+		}
+	}
+	return true, ""
+}
+
+// TestProofInvariant_CatchesDraftRule calibrates the A(r)/B(r) check: under
+// the draft rule (no TC(p-1) needed to time out) it must find a violation,
+// as the TLA+ model did, often before a second block is even certified.
+func TestProofInvariant_CatchesDraftRule(t *testing.T) {
+	for seed := int64(1); seed <= 4000; seed++ {
+		s := runScheduleWith(t, seed, 1500, 1, false, true)
+		if _, v := s.proofInvariantViolation(); v != "" {
+			t.Logf("found at seed %d: %s", seed, v)
+			return
+		}
+	}
+	t.Fatal("against the draft rule the A(r)/B(r) check must find a violation; the check is too weak")
 }
