@@ -1134,6 +1134,7 @@ func (c *Client) ListBuddy(ctx context.Context, request *peerpb.ListBuddyRequest
 }
 
 func (c *Client) UpdateBuddy(ctx context.Context, peerIDs []string) (*peerpb.UpdateBuddyResponse, error) {
+	ctx = sequencerSignedContext(ctx, updateBuddyAuthMethod)
 	return c.client.UpdateBuddy(ctx, &peerpb.UpdateBuddyRequest{
 		PeerIds: peerIDs,
 	})
@@ -1215,6 +1216,7 @@ func (c *Client) ListAllPeers(ctx context.Context) ([]selection.Node, error) {
 }
 
 func (c *Client) RemoveAllBuddies(ctx context.Context) error {
+	ctx = sequencerSignedContext(ctx, removeAllBuddiesAuthMethod)
 	resp, err := c.client.RemoveAllBuddies(ctx, &peerpb.RemoveAllBuddiesRequest{})
 	if err != nil {
 		return fmt.Errorf("failed to remove all buddies: %w", err)
@@ -1251,12 +1253,14 @@ type SyncPeerInfo struct {
 func (c *Client) ReportBlockState(ctx context.Context, selfPeerID string, blockHead uint64, merkleRoot []byte) (*SyncStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	reportedAt := time.Now().Unix()
+	ctx = selfSignedContext(ctx, selfPeerID, BlockStateAuthMethod(blockHead, merkleRoot, reportedAt))
 
 	resp, err := c.client.ReportBlockState(ctx, &peerpb.BlockStateReport{
 		PeerId:     selfPeerID,
 		BlockHead:  blockHead,
 		MerkleRoot: merkleRoot,
-		ReportedAt: time.Now().Unix(),
+		ReportedAt: reportedAt,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("seednode: ReportBlockState RPC failed: %w", err)
