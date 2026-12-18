@@ -957,6 +957,12 @@ type LogOTELSettings struct {
 	Password       string            `mapstructure:"password"        yaml:"password"`
 	BatchSize      int               `mapstructure:"batch_size"      yaml:"batch_size"`
 	ExportInterval time.Duration     `mapstructure:"export_interval" yaml:"export_interval"`
+	// Level is the lowest level exported over OTLP: debug, info, warn
+	// (or warning), error, fatal. Empty exports at logging.level. Console and
+	// file output keep logging.level either way, so e.g. level "warn" here with
+	// logging.level "info" keeps INFO lines in the journal and exports only
+	// WARN and above.
+	Level string `mapstructure:"level" yaml:"level"`
 }
 
 // LogTracingSettings configures distributed tracing.
