@@ -614,6 +614,53 @@ type ConsensusSettings struct {
 	// value, set to a height the chain has not reached yet. 0 = off.
 	PeriodCapRaiseFromHeight uint64 `mapstructure:"period_cap_raise_from_height" yaml:"period_cap_raise_from_height"`
 	VotePeriodSlack          uint64 `mapstructure:"vote_period_slack" yaml:"vote_period_slack"`
+
+	// Round timing (AVC paper W3, "consensus under 5 s" design doc-W2/doc-W3).
+	// Local settings: each node may change them on its own. Every default is
+	// today's behaviour except CRDTSyncMaxWait (20 s, was a fixed 30 s).
+	//
+	// VoteCollectionWait is the most the sequencer waits between the vote
+	// trigger and asking the committee for results (default 15 s). With
+	// VoteCollectionEarly it ends sooner once every expected vote is in; at the
+	// limit it goes ahead with the votes that came. Lower it only on a network
+	// whose members run CRDTSyncVoteReshare and CRDTSyncEarlyExit: a short wait
+	// without late-vote re-share loses votes that reach one member late.
+	VoteCollectionWait time.Duration `mapstructure:"vote_collection_wait" yaml:"vote_collection_wait"`
+	// VoteCollectionEarly: end the sequencer's wait as soon as a vote from
+	// every expected voter (the tally's voter set, without the sequencer) has
+	// arrived, instead of always waiting VoteCollectionWait, which stays the
+	// limit when some vote never comes.
+	VoteCollectionEarly bool `mapstructure:"vote_collection_early" yaml:"vote_collection_early"`
+	// ResultQuorumGrace > 0: the sequencer stops collecting committee results
+	// once the results so far already pass the round's own certificate check
+	// (the prepare certificate at locked heights), waits this grace for the
+	// rest, then cancels the reads still open. 0 = wait for every member's
+	// answer or its 45 s timeout (today).
+	ResultQuorumGrace time.Duration `mapstructure:"result_quorum_grace" yaml:"result_quorum_grace"`
+	// CRDTSyncVoteReshare: a committee member re-publishes, every 200 ms, the
+	// vote CRDT keys that changed since it last published, and merges the
+	// other members' re-shares, so a vote that reached only one member reaches
+	// all of them.
+	CRDTSyncVoteReshare bool `mapstructure:"crdt_sync_vote_reshare" yaml:"crdt_sync_vote_reshare"`
+	// CRDTSyncEarlyExit: a committee member closes its sync window early once
+	// every member has reported, every expected voter's vote is in (or
+	// CRDTSyncVoterWait has passed), and every member's vote summary equals
+	// its own, then waits CRDTSyncGrace. Never on "all reported" alone.
+	CRDTSyncEarlyExit bool `mapstructure:"crdt_sync_early_exit" yaml:"crdt_sync_early_exit"`
+	// CRDTSyncMaxWait is the most a sync window stays open (default 20 s;
+	// before W3 it was a fixed 30 s).
+	CRDTSyncMaxWait time.Duration `mapstructure:"crdt_sync_max_wait" yaml:"crdt_sync_max_wait"`
+	// CRDTSyncFinalExchange: with re-share on, a window that reaches
+	// CRDTSyncMaxWait publishes this member's full vote state once more and
+	// keeps merging for this long before it closes.
+	CRDTSyncFinalExchange time.Duration `mapstructure:"crdt_sync_final_exchange" yaml:"crdt_sync_final_exchange"`
+	// CRDTSyncVoterWait: after this long in the window, voters whose vote has
+	// not arrived count as absent for the early-exit rule, so one offline
+	// validator does not hold every window to the cap.
+	CRDTSyncVoterWait time.Duration `mapstructure:"crdt_sync_voter_wait" yaml:"crdt_sync_voter_wait"`
+	// CRDTSyncGrace: the wait between the early-exit rule holding and the
+	// window closing.
+	CRDTSyncGrace time.Duration `mapstructure:"crdt_sync_grace" yaml:"crdt_sync_grace"`
 	// NewRecipientGasFromHeight: from this block height on, this node's RPC
 	// rejects a plain transfer to a new recipient (no account, or one that has
 	// never held value or sent a transaction, e.g. DID-registered only) whose

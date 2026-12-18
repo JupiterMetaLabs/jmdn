@@ -15,6 +15,22 @@ type Message struct {
 	Operation *Operation                 `json:"operation,omitempty"`
 	SyncData  map[string]json.RawMessage `json:"sync_data,omitempty"`
 	Timestamp time.Time                  `json:"timestamp"`
+	// Summary is the sender's view of the target block's counted votes
+	// (consensus.crdt_sync_early_exit). Optional: older nodes neither send
+	// nor read it, and a member without one never matches, so its peers'
+	// windows run to the cap as before.
+	Summary *VoteSummary `json:"summary,omitempty"`
+}
+
+// VoteSummary identifies a committee member's counted vote set for one block:
+// the number of counted voters, the number of authorized voters, and a hash
+// over the sorted "peer:vote" lines of the counted set.
+type VoteSummary struct {
+	Height    uint64 `json:"height"`
+	BlockHash string `json:"block_hash"`
+	Votes     int    `json:"votes"`
+	Expected  int    `json:"expected"`
+	Hash      string `json:"hash"`
 }
 
 // Operation represents a CRDT operation

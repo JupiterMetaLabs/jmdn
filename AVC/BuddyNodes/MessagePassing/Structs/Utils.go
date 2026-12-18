@@ -2,11 +2,14 @@ package Structs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 
@@ -121,67 +124,10 @@ func processVotesFromCRDT_v2(logger_ctx context.Context, listenerNode *PubSubMes
 		return 0, nil, nil, nil, errors.New("vote CRDT layer not initialized")
 	}
 
-	// "Count every validator's vote in the buddy tally again" LLD, C6: the
-	// tally authorizes against the VOTER set (every eligible validator,
-	// uncapped, by default), not the committee seat set — see
-	// authorizedVotersFor's doc comment. authorizedCommitteeFor (still used
-	// for committee-RESULT-signing authorization elsewhere) is untouched.
-	authorized, err := authorizedVotersFor(height)
+	tally, authorized, droppedForgeries, err := verifiedBlockTally(logger_ctx, listenerNode, targetBlockHash, height, false)
 	if err != nil {
-		logger().Error(logger_ctx, "Failed to resolve authorized voters (v2 path)", err,
-			ion.String("function", "Structs.processVotesFromCRDT_v2"))
 		return 0, nil, nil, nil, err
 	}
-
-	tally, err := avcvotes.TallyBlock(listenerNode.VoteCRDTLayer, height, targetBlockHash, authorized)
-	if err != nil {
-		logger().Error(logger_ctx, "TallyBlock failed (v2 path)", err,
-			ion.String("target_block_hash", targetBlockHash),
-			ion.String("function", "Structs.processVotesFromCRDT_v2"))
-		return 0, nil, nil, nil, err
-	}
-
-	// Stage 5 (JMDN-CRDT-VOTE-MIGRATION-LLD.md §7): TallyBlock authenticates
-	// (the voter's claimed pubkey matches the committee record) but does not
-	// cryptographically verify the BLS signature itself — that division of
-	// labor is documented on TallyBlock. Drop every (peer, value) pair whose
-	// signature does not actually verify before anything downstream counts
-	// it or reports it as an equivocation, so a forged element can never be
-	// counted and can never manufacture a false equivocation charge against
-	// a real peer.
-	// VerifyForBlock requires a non-empty ConsensusHash: a vote that
-	// doesn't commit to the consensus fields is not a valid vote. The v2 CRDT
-	// path only carries the block-hash string, not the block itself, so the
-	// hash is sourced here from this node's own consensus-message cache —
-	// the same cache handleVoteResultRequest already trusts for the identical
-	// purpose (D-26c). A block this node has never seen cannot be verified
-	// against (there is nothing to recompute the hash from), so that case
-	// fails closed rather than falling back to an unbound verification.
-	cm := PubSubMessages.LookupConsensusMessageByBlockHash(targetBlockHash)
-	if cm == nil || cm.ZKBlock == nil {
-		logger().Error(logger_ctx, "No local block for target hash — cannot verify vote signatures (v2 path)", nil,
-			ion.String("target_block_hash", targetBlockHash),
-			ion.String("function", "Structs.processVotesFromCRDT_v2"))
-		return 0, nil, nil, nil, fmt.Errorf("no local block for %s: cannot verify vote signatures", targetBlockHash)
-	}
-	consensusHash := cm.ZKBlock.ConsensusHashHex()
-	verified, droppedForgeries := verifyTallySignatures(tally, BLS_Signer.DomainChainID(), height, targetBlockHash, consensusHash)
-	if droppedForgeries > 0 {
-		logger().Error(logger_ctx, "Dropped votes with invalid BLS signatures (v2 path)", nil,
-			ion.Int("dropped", droppedForgeries),
-			ion.String("target_block_hash", targetBlockHash),
-			ion.String("function", "Structs.processVotesFromCRDT_v2"))
-	}
-	// A-3: TallyBlock looks at one record per (peer, vote), the first in sorted
-	// order, so a merged junk record can hide a genuine one. Recover any pair
-	// that some other candidate record still proves.
-	if rescued := rescueShadowedVotes(listenerNode.VoteCRDTLayer, &verified, height, targetBlockHash, consensusHash, authorized, ""); rescued > 0 {
-		logger().Warn(logger_ctx, "Recovered votes hidden behind invalid signature records (v2 path)",
-			ion.Int("rescued", rescued),
-			ion.String("target_block_hash", targetBlockHash),
-			ion.String("function", "Structs.processVotesFromCRDT_v2"))
-	}
-	tally = verified
 
 	// "Count every validator's vote in the buddy tally again" LLD, §4c: one
 	// summary log line per tallied block, unconditional (unlike the Error/Warn
@@ -734,4 +680,126 @@ func processVotesFromCRDT_legacy(logger_ctx context.Context, listenerNode *PubSu
 	} else {
 		return -1, rejectionReasons, nil
 	}
+}
+
+// verifiedBlockTally is the counting steps processVotesFromCRDT_v2 and the
+// CRDT sync early-exit rule (VerifiedVoteSummary) share, so the vote count and
+// the sync window's notion of "every vote is in" can never drift apart:
+// authorize against the voter set, tally the block-keyed CRDT, drop every
+// vote whose BLS signature does not verify against the local block's
+// consensus hash, and rescue genuine votes shadowed by junk records. quiet
+// suppresses the log lines (the sync window calls this every 200 ms).
+func verifiedBlockTally(logger_ctx context.Context, listenerNode *PubSubMessages.BuddyNode, targetBlockHash string, height uint64, quiet bool) (avcvotes.BlockTally, map[string]string, int, error) {
+	if listenerNode == nil || listenerNode.VoteCRDTLayer == nil {
+		return avcvotes.BlockTally{}, nil, 0, errors.New("vote CRDT layer not initialized")
+	}
+	// "Count every validator's vote in the buddy tally again" LLD, C6: the
+	// tally authorizes against the VOTER set (every eligible validator,
+	// uncapped, by default), not the committee seat set — see
+	// authorizedVotersFor's doc comment. authorizedCommitteeFor (still used
+	// for committee-RESULT-signing authorization elsewhere) is untouched.
+	authorized, err := authorizedVotersFor(height)
+	if err != nil {
+		if !quiet {
+			logger().Error(logger_ctx, "Failed to resolve authorized voters (v2 path)", err,
+				ion.String("function", "Structs.processVotesFromCRDT_v2"))
+		}
+		return avcvotes.BlockTally{}, nil, 0, err
+	}
+
+	tally, err := avcvotes.TallyBlock(listenerNode.VoteCRDTLayer, height, targetBlockHash, authorized)
+	if err != nil {
+		if !quiet {
+			logger().Error(logger_ctx, "TallyBlock failed (v2 path)", err,
+				ion.String("target_block_hash", targetBlockHash),
+				ion.String("function", "Structs.processVotesFromCRDT_v2"))
+		}
+		return avcvotes.BlockTally{}, nil, 0, err
+	}
+
+	// Stage 5 (JMDN-CRDT-VOTE-MIGRATION-LLD.md §7): TallyBlock authenticates
+	// (the voter's claimed pubkey matches the committee record) but does not
+	// cryptographically verify the BLS signature itself — that division of
+	// labor is documented on TallyBlock. Drop every (peer, value) pair whose
+	// signature does not actually verify before anything downstream counts
+	// it or reports it as an equivocation, so a forged element can never be
+	// counted and can never manufacture a false equivocation charge against
+	// a real peer.
+	// VerifyForBlock requires a non-empty ConsensusHash: a vote that
+	// doesn't commit to the consensus fields is not a valid vote. The v2 CRDT
+	// path only carries the block-hash string, not the block itself, so the
+	// hash is sourced here from this node's own consensus-message cache —
+	// the same cache handleVoteResultRequest already trusts for the identical
+	// purpose (D-26c). A block this node has never seen cannot be verified
+	// against (there is nothing to recompute the hash from), so that case
+	// fails closed rather than falling back to an unbound verification.
+	cm := PubSubMessages.LookupConsensusMessageByBlockHash(targetBlockHash)
+	if cm == nil || cm.ZKBlock == nil {
+		if !quiet {
+			logger().Error(logger_ctx, "No local block for target hash — cannot verify vote signatures (v2 path)", nil,
+				ion.String("target_block_hash", targetBlockHash),
+				ion.String("function", "Structs.processVotesFromCRDT_v2"))
+		}
+		return avcvotes.BlockTally{}, nil, 0, fmt.Errorf("no local block for %s: cannot verify vote signatures", targetBlockHash)
+	}
+	consensusHash := cm.ZKBlock.ConsensusHashHex()
+	verified, droppedForgeries := verifyTallySignatures(tally, BLS_Signer.DomainChainID(), height, targetBlockHash, consensusHash)
+	if droppedForgeries > 0 && !quiet {
+		logger().Error(logger_ctx, "Dropped votes with invalid BLS signatures (v2 path)", nil,
+			ion.Int("dropped", droppedForgeries),
+			ion.String("target_block_hash", targetBlockHash),
+			ion.String("function", "Structs.processVotesFromCRDT_v2"))
+	}
+	// A-3: TallyBlock looks at one record per (peer, vote), the first in sorted
+	// order, so a merged junk record can hide a genuine one. Recover any pair
+	// that some other candidate record still proves.
+	if rescued := rescueShadowedVotes(listenerNode.VoteCRDTLayer, &verified, height, targetBlockHash, consensusHash, authorized, ""); rescued > 0 && !quiet {
+		logger().Warn(logger_ctx, "Recovered votes hidden behind invalid signature records (v2 path)",
+			ion.Int("rescued", rescued),
+			ion.String("target_block_hash", targetBlockHash),
+			ion.String("function", "Structs.processVotesFromCRDT_v2"))
+	}
+	return verified, authorized, droppedForgeries, nil
+}
+
+// VoteSetSummary is a committee member's view of one block's verified votes,
+// exchanged during CRDT sync (consensus.crdt_sync_early_exit): members close
+// their sync window early only when every member's summary equals their own,
+// so all of them count the same vote set.
+type VoteSetSummary struct {
+	// Votes is the number of voters with one counted vote (the same set
+	// processVotesFromCRDT_v2 counts: verified, authorized, not equivocating).
+	Votes int
+	// Expected is the number of authorized voters for the height.
+	Expected int
+	// Hash is hex(SHA-256) over the sorted "peer:vote" lines of that set.
+	Hash string
+}
+
+// VerifiedVoteSummary returns this member's VoteSetSummary for a block, from
+// exactly the steps the vote count uses (verifiedBlockTally, then the
+// equivocation policy and SingleVotePeers). An error (no local block yet, no
+// voter set) means the summary is not known yet; the caller retries.
+func VerifiedVoteSummary(listenerNode *PubSubMessages.BuddyNode, targetBlockHash string, height uint64) (VoteSetSummary, error) {
+	tally, authorized, _, err := verifiedBlockTally(context.Background(), listenerNode, targetBlockHash, height, true)
+	if err != nil {
+		return VoteSetSummary{}, err
+	}
+	avcvotes.ApplyEquivocationPolicy(tally, targetBlockHash, height, nil)
+	return summarizeVotes(tally.SingleVotePeers(), len(authorized)), nil
+}
+
+// summarizeVotes hashes a counted vote set in a fixed order.
+func summarizeVotes(single map[string]int8, expected int) VoteSetSummary {
+	lines := make([]string, 0, len(single))
+	for peerID, v := range single {
+		lines = append(lines, fmt.Sprintf("%s:%d", peerID, v))
+	}
+	sort.Strings(lines)
+	h := sha256.New()
+	for _, l := range lines {
+		h.Write([]byte(l))
+		h.Write([]byte{'\n'})
+	}
+	return VoteSetSummary{Votes: len(single), Expected: expected, Hash: hex.EncodeToString(h.Sum(nil))}
 }

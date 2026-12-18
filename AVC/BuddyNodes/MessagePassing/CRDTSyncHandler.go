@@ -15,6 +15,7 @@ import (
 	"gossipnode/config"
 	AVCStruct "gossipnode/config/PubSubMessages"
 	"gossipnode/config/settings"
+	"gossipnode/internal/roundtiming"
 	"gossipnode/metrics"
 	"gossipnode/seednode"
 
@@ -30,7 +31,14 @@ import (
 // TriggerCRDTSyncForBuddyNode triggers CRDT synchronization for a buddy node
 // This ensures the buddy node has the latest CRDT data before processing votes
 // Uses mode "both" - publishes local state and subscribes to receive others' state
-func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCStruct.BuddyNode) error {
+func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCStruct.BuddyNode, targetBlockHash string, targetHeight uint64) error {
+	// W3: the window's settings and target block (crdt_sync_fast.go). With
+	// both consensus.crdt_sync_vote_reshare and crdt_sync_early_exit off the
+	// window runs exactly as before.
+	cfg := loadSyncSettings()
+	target := syncTarget{BlockHash: targetBlockHash, Height: targetHeight}
+	// W3 measurement: votes for this block arriving while the window is open.
+	defer roundtiming.OpenMemberWindow(targetBlockHash)()
 	if listenerNode == nil || listenerNode.Host == nil {
 		return fmt.Errorf("listener node or host not initialized")
 	}
@@ -161,6 +169,10 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 	receivedMutex := sync.Mutex{}
 	syncMessages := make(chan CRDTSync.Message, 100)
 	syncComplete := make(chan bool, 1)
+	// W3: each member's latest vote summary, and re-shares dropped because
+	// syncMessages was full. Guarded by receivedMutex.
+	summaries := make(map[string]*CRDTSync.VoteSummary)
+	deltasDropped := 0
 
 	// Subscribe to sync topic to receive CRDT data from other nodes
 	// This is the "subscribe" part of "mode both"
@@ -192,6 +204,12 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 		}
 		if val, ok := rawMsg["sync_data"]; ok {
 			json.Unmarshal(val, &crdtSyncMsg.SyncData)
+		}
+		if val, ok := rawMsg["summary"]; ok && cfg.fast() {
+			var sum CRDTSync.VoteSummary
+			if json.Unmarshal(val, &sum) == nil {
+				crdtSyncMsg.Summary = &sum
+			}
 		}
 
 		// Handle timestamp - could be Unix int64 or RFC3339 string
@@ -232,9 +250,33 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			return
 		}
 
+		// W3: the latest summary of each member counts for the early-exit
+		// rule, whichever message carried it.
+		if crdtSyncMsg.Type == config.Type_CRDT_SYNC && crdtSyncMsg.Summary != nil && cfg.fast() {
+			receivedMutex.Lock()
+			summaries[crdtSyncMsg.NodeID] = crdtSyncMsg.Summary
+			receivedMutex.Unlock()
+		}
+
 		// Only process actual sync messages (with sync_data)
 		if crdtSyncMsg.Type == config.Type_CRDT_SYNC && crdtSyncMsg.SyncData != nil {
 			receivedMutex.Lock()
+			// W3: with re-share on, a member's later messages (re-shares, the
+			// final exchange) are merged too. Non-blocking: a full queue drops
+			// the re-share (counted) instead of stalling the subscription; the
+			// summaries then differ, so no window closes early on a lost one.
+			if receivedFrom[crdtSyncMsg.NodeID] && cfg.reshare {
+				receivedMutex.Unlock()
+				select {
+				case syncMessages <- crdtSyncMsg:
+				default:
+					receivedMutex.Lock()
+					deltasDropped++
+					receivedMutex.Unlock()
+					metrics.CRDTSyncResharesTotal.WithLabelValues(metrics.CRDTReshareDropped).Inc()
+				}
+				return
+			}
 			// Check if we've already received from this node
 			if !receivedFrom[crdtSyncMsg.NodeID] {
 				receivedFrom[crdtSyncMsg.NodeID] = true
@@ -275,6 +317,10 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 	// combine: the two keyspaces cannot collide (votes.OwnsKey's own
 	// guarantee — see its doc comment).
 	syncData := buildLocalSyncData(listenerNode)
+	var localSum *CRDTSync.VoteSummary
+	if cfg.earlyExit {
+		localSum = localVoteSummary(listenerNode, target)
+	}
 	logger().Info(context.Background(), "📤 Publishing local CRDT state (", ion.String("args", fmt.Sprintf("📤 Publishing local CRDT state (%d objects) to pubsub channel: %s", len(syncData), topicName)))
 
 	if len(syncData) > 0 {
@@ -286,6 +332,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			Key:       "all-crdts",
 			SyncData:  syncData,
 			Timestamp: time.Now().UTC(),
+			Summary:   localSum,
 		}
 
 		syncDataBytes, err := json.Marshal(syncMsg)
@@ -320,6 +367,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			Key:       "all-crdts",
 			SyncData:  make(map[string]json.RawMessage),
 			Timestamp: time.Now().UTC(),
+			Summary:   localSum,
 		}
 		syncDataBytes, _ := json.Marshal(syncMsg)
 		Publisher.Publish(logger_ctx, pubSubNode.PubSub, topicName,
@@ -331,17 +379,69 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			nil)
 	}
 
+	mergedCount := 0
+	if cfg.fast() {
+		windowStart := time.Now()
+		deltasReceived := 0
+		members := make([]string, 0, len(allBuddyNodes))
+		for _, b := range allBuddyNodes {
+			members = append(members, b.String())
+		}
+		win := &fastWindow{
+			ctx:          logger_ctx,
+			cfg:          cfg,
+			listenerNode: listenerNode,
+			pubSubNode:   pubSubNode,
+			topicName:    topicName,
+			target:       target,
+			rule:         earlyExitRule{members: members, start: windowStart, voterWait: cfg.voterWait, target: target},
+			peers:        syncPeerState{mu: &receivedMutex, reported: receivedFrom, summaries: summaries},
+			syncMessages: syncMessages,
+			tracker:      newDeltaTracker(syncData),
+			local:        localSum,
+			merge: func(m CRDTSync.Message) bool {
+				if err := mergeCRDTData(listenerNode, m); err != nil {
+					logger().Warn(logger_ctx, "CRDT sync: failed to merge sync data received from a buddy; that buddy's state was NOT merged this round",
+						ion.Err(err),
+						ion.String("self", listenerNode.PeerID.String()),
+						ion.String("from_node_id", m.NodeID))
+					return false
+				}
+				mergedCount++
+				if m.Key != "all-crdts" {
+					deltasReceived++
+					metrics.CRDTSyncResharesTotal.WithLabelValues(metrics.CRDTReshareReceived).Inc()
+				}
+				return true
+			},
+			onAllReported: func() {
+				metrics.CRDTSyncAllReportedSeconds.Observe(time.Since(windowStart).Seconds())
+			},
+		}
+		res := win.run()
+		receivedMutex.Lock()
+		synced, dropped := len(receivedFrom), deltasDropped
+		receivedMutex.Unlock()
+		if synced >= totalBuddyNodes {
+			metrics.CRDTSyncWindowsTotal.WithLabelValues(metrics.CRDTWindowComplete).Inc()
+		} else {
+			metrics.CRDTSyncWindowsTotal.WithLabelValues(metrics.CRDTWindowMembersMissing).Inc()
+		}
+		logFastWindow(listenerNode, target, res, synced, totalBuddyNodes, win.local, win.deltasSent, deltasReceived, dropped)
+	}
+
 	// Wait for sync messages from all buddy nodes and merge them
 	// Keep the pubsub channel open for full 30 seconds to ensure all nodes sync
 	// Increased from 10s to 30s to handle network delays
-	syncDuration := 30 * time.Second
-	logger().Info(context.Background(), "⏳ Waiting for CRDT sync messages from", ion.String("args", fmt.Sprintf("⏳ Waiting for CRDT sync messages from %d buddy nodes", totalBuddyNodes)))
-	logger().Info(context.Background(), "Pubsub channel will stay open for", ion.String("args", fmt.Sprintf("Pubsub channel will stay open for %v to ensure complete synchronization", syncDuration)))
+	syncDuration := cfg.maxWait
+	if !cfg.fast() {
+		logger().Info(context.Background(), "⏳ Waiting for CRDT sync messages from", ion.String("args", fmt.Sprintf("⏳ Waiting for CRDT sync messages from %d buddy nodes", totalBuddyNodes)))
+		logger().Info(context.Background(), "Pubsub channel will stay open for", ion.String("args", fmt.Sprintf("Pubsub channel will stay open for %v to ensure complete synchronization", syncDuration)))
+	}
 
 	startTime := time.Now().UTC()
 	timeout := time.After(syncDuration)
-	mergedCount := 0
-	var subscriptionDone bool
+	subscriptionDone := cfg.fast() // the fast window above already ran
 	// W1: when every member had reported, observed once per window.
 	allReportedSeen := false
 	noteAllReported := func() {

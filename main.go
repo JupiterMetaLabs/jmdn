@@ -1086,7 +1086,20 @@ func main() {
 			ion.Uint64("compact_certificate_from_height", cfg.Consensus.CompactCertificateFromHeight),
 			ion.Uint64("period_cap_raise_from_height", cfg.Consensus.PeriodCapRaiseFromHeight),
 			ion.Bool("sequencer_pinned", cfg.Consensus.SequencerPinnedPeerID != ""),
-			ion.Int("max_validators", cfg.Consensus.MaxValidators))
+			ion.Int("max_validators", cfg.Consensus.MaxValidators),
+			ion.String("vote_collection_wait", cfg.Consensus.VoteCollectionWait.String()),
+			ion.Bool("vote_collection_early", cfg.Consensus.VoteCollectionEarly),
+			ion.String("result_quorum_grace", cfg.Consensus.ResultQuorumGrace.String()),
+			ion.Bool("crdt_sync_vote_reshare", cfg.Consensus.CRDTSyncVoteReshare),
+			ion.Bool("crdt_sync_early_exit", cfg.Consensus.CRDTSyncEarlyExit),
+			ion.String("crdt_sync_max_wait", cfg.Consensus.CRDTSyncMaxWait.String()),
+			ion.String("crdt_sync_voter_wait", cfg.Consensus.CRDTSyncVoterWait.String()))
+		// A short sequencer wait loses late votes unless the members re-share
+		// them (design doc-W2 rule). This node can only check its own settings.
+		if w := cfg.Consensus.VoteCollectionWait; w > 0 && w < 15*time.Second && !(cfg.Consensus.CRDTSyncVoteReshare && cfg.Consensus.CRDTSyncEarlyExit) {
+			logger.Warn(context.Background(), "consensus.vote_collection_wait is below 15s while crdt_sync_vote_reshare / crdt_sync_early_exit are off on this node: lower it only on a network whose committee members run both",
+				ion.String("vote_collection_wait", w.String()))
+		}
 	}
 
 	// Create a cancellable context for clean shutdown

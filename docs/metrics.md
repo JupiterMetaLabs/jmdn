@@ -114,7 +114,7 @@ sum by (kind) (rate(jmdn_sequencer_txs_refused_total[5m])) * 60
 
 ## Consensus round timing
 
-How long each step of a consensus round takes, so the fixed waits (the sequencer's 15 s wait, the members' 30 s CRDT sync window, the 45 s result read) can be measured before they are changed. Measurement only: nothing here changes how consensus behaves.
+How long each step of a consensus round takes, so the fixed waits (the sequencer's 15 s wait, the members' CRDT sync window (20 s; 30 s before W3), the 45 s result read) can be measured before they are changed. Measurement only: nothing here changes how consensus behaves.
 
 | Metric | Type | Labels | Meaning | Updated |
 |---|---|---|---|---|
@@ -122,14 +122,35 @@ How long each step of a consensus round takes, so the fixed waits (the sequencer
 | `jmdn_consensus_round_seconds` | histogram | `outcome`, `reason` | Sequencer: the whole round, from its start to its end: certified, applied and broadcast (`outcome="certified"`, `reason="none"`), or given up (`outcome="failed"`). See [`reason` values](#reason-values). | Once per round, at its end. |
 | `jmdn_consensus_vote_arrival_seconds` | histogram | none | Sequencer: time from the vote trigger going out until a validator's vote is stored in the sequencer's own vote set (`IngestValidatorVote`, either receive path). The first vote of each validator only. | Once per validator and round, while the round runs. Other nodes never observe it. |
 | `jmdn_consensus_votes_at_wait_end` | histogram | none | Sequencer: distinct validators whose vote was stored when the fixed wait before result collection ended. | Once per round. |
-| `jmdn_consensus_result_seconds` | histogram | `outcome` | Sequencer: time from asking a committee member for its result to the read returning. `ok`: a result was parsed. `refused`: the member answered without a usable result. `error`: the stream could not be opened, written or read. `timeout`: no answer within the 45 s read timeout. | Once per committee member and round. |
+| `jmdn_consensus_result_seconds` | histogram | `outcome` | Sequencer: time from asking a committee member for its result to the read returning. `ok`: a result was parsed. `refused`: the member answered without a usable result. `error`: the stream could not be opened, written or read. `timeout`: no answer within the 45 s read timeout. `cancelled`: the read was cancelled because the answers already collected passed the certificate check (`consensus.result_quorum_grace`). | Once per committee member and round. |
 | `jmdn_locking_phase_seconds` | histogram | `phase`, `role` | Locking rule (`consensus.locking_from_height`). `role="sequencer"`: one phase's fan-out to the committee (`commit`, `timeout`, `body`). `role="member"`: handling one `prepare`, `commit` or `timeout` request, accepted or refused. `phase="other"` only for an unknown wire phase. | Once per fan-out, and once per request on a member. |
 | `jmdn_locking_refusals_total` | counter | `phase`, `reason` | Committee member: locking requests refused. `reason` is the ledger's refusal (`conflict`, `timed_out`, `locked`, `unjustified`, `height_committed`, `ledger_unavailable`, `locked_above_period`) or a check before the ledger (`period_cap`, `not_locking_height`, `verifier_unavailable`, `bad_certificate`, `no_local_block`, `proposal_mismatch`, `sign_failed`), a check of the request itself (`no_sequencer_pin`: no known sequencer to accept it from; `not_sequencer`: it did not come from the sequencer; `wrong_rule`: its phase does not match the rule active at its height; `bad_request`: unknown phase), else `other`. | Once per refused request, including requests refused before any phase handling and `body` requests. A refused PREPARE is answered as an unsigned dissent and still counted. |
 | `jmdn_consensus_period_changes_total` | counter | `via` | Sequencer: a height moved to a later period. `via="tc"`: with a timeout certificate (locking rule). `via="hint"`: on refusal hints after a failed round (below the locking height). | Once per period change. |
-| `jmdn_crdt_sync_all_reported_seconds` | histogram | none | Committee member: time from opening the CRDT sync window until every committee member had reported. The window still stays open its full 30 s; the gap between this and 30 s is what closing it early would save. | Once per window in which every member reported. |
+| `jmdn_crdt_sync_all_reported_seconds` | histogram | none | Committee member: time from opening the CRDT sync window until every committee member had reported. Without the early exit the window still stays open its full cap (`consensus.crdt_sync_max_wait`, 20 s); the gap between this and the cap is what closing it early saves. | Once per window in which every member reported. |
+| `jmdn_crdt_sync_window_seconds` | histogram | `end` | Committee member: how long the CRDT sync window stayed open, `end="early"` (the early-exit rule held, `consensus.crdt_sync_early_exit`) or `end="cap"` (`consensus.crdt_sync_max_wait`). Observed only when `crdt_sync_vote_reshare` or `crdt_sync_early_exit` is on; otherwise the window is always the cap. | Once per window. |
+| `jmdn_crdt_sync_reshares_total` | counter | `direction` | Committee member: vote re-share messages (`consensus.crdt_sync_vote_reshare`, and summary updates with `crdt_sync_early_exit`): `sent`, `received` (merged), `dropped` (the receive queue was full; the summaries then differ, so no window closes early on a lost re-share). | Per message. |
+| `jmdn_crdt_sync_late_vote_seconds` | histogram | none | Committee member: time from opening the CRDT sync window for a block to a validator's vote for it arriving at this member directly, for votes that arrive after the window opened (re-shared copies from other members are not counted). Its p95 plus a margin is the value for `consensus.crdt_sync_voter_wait`. | Once per late vote. |
 | `jmdn_crdt_sync_windows_total` | counter | `result` | Committee member: CRDT sync windows closed, `complete` (every member had reported) or `members_missing`. | Once per window, when it closes. |
 
 All durations use the buckets of `jmdn_block_apply_duration_seconds` (0.001 s to 120 s). `jmdn_consensus_votes_at_wait_end` uses `0, 1, 2, 3, 4, 5, 7, 10, 13, 20, 31, 50, 100, 200, 500`. Every series exists from start, and no label takes a height, peer or block value.
+
+### Round-timing settings (W3)
+
+All local, all defaulting to today's behaviour except `crdt_sync_max_wait` (20 s, was 30 s) (`config/settings`, `jmdn_default.yaml`):
+
+| Setting | Default | Effect |
+|---|---|---|
+| `consensus.vote_collection_wait` | `15s` | The most the sequencer waits between the vote trigger and asking for results. With `vote_collection_early` it moves on as soon as every expected vote has arrived; otherwise it goes ahead at this limit with the votes that came. |
+| `consensus.vote_collection_early` | `true` | End the sequencer's wait as soon as a vote from every expected voter (the tally's voter set, without the sequencer) has arrived; `vote_collection_wait` stays the limit when a vote never comes. Logs `Vote wait ended early`. |
+| `consensus.result_quorum_grace` | `0s` | `> 0`: the sequencer stops collecting results once the answers so far pass the round's own certificate check (the prepare certificate at locked heights), waits this grace, then cancels the open reads. Members whose read was cancelled are not classified by reputation (they were cut short, not absent). `0`: wait for every answer or its 45 s timeout. |
+| `consensus.crdt_sync_vote_reshare` | `false` | Members re-publish changed vote CRDT keys every 200 ms and merge each other's re-shares. |
+| `consensus.crdt_sync_early_exit` | `false` | Members close the sync window once every member reported, every voter's vote is in (or `crdt_sync_voter_wait` passed) and every member's vote summary matches, then `crdt_sync_grace`. A member without a summary (older node) never matches, so the window runs to the cap. |
+| `consensus.crdt_sync_max_wait` | `20s` | Most a window stays open. Was a fixed 30 s before W3; this is the one default that changes behaviour. |
+| `consensus.crdt_sync_final_exchange` | `1s` | With re-share on, at the cap: publish the full vote state once more and keep merging this long. |
+| `consensus.crdt_sync_voter_wait` | `20s` | After this, missing voters count as absent for the early-exit rule. Set it from `jmdn_crdt_sync_late_vote_seconds` (p95 plus a margin). |
+| `consensus.crdt_sync_grace` | `300ms` | Wait between the early-exit rule holding and the window closing. |
+
+A committee member logs one `CRDT sync window closed` line per window when either switch is on: `stopped_early`, `elapsed`, `members_synced`, `votes_in`, `voter_wait_expired`, `summaries_match`, `deltas_sent`, `deltas_received`, `deltas_dropped`, `summary_hash`. A validator that refuses to vote because the block does not extend its tip logs `vote refused` with `reason` (`behind_tip`, `already_committed`, `parent_mismatch`), `height` and `local_tip`.
 
 The apply itself is split into phases by `jmdn_block_apply_duration_seconds`; the round only marks `apply_start` and `apply_end`.
 
@@ -159,7 +180,7 @@ At start, the `Starting JMDN node` log line carries the build (`version`: tag, b
 
 ### Series count
 
-894 series per node: the four labelled histograms have 10, 11, 4 and 10 label sets, 21 series each (18 buckets, `+Inf`, `_sum`, `_count`): 735; the three unlabelled histograms 21 + 21 + 18 = 60; the counters 95 + 2 + 2 = 99.
+981 series per node: the five labelled histograms have 10, 11, 5, 10 and 2 label sets, 21 series each (18 buckets, `+Inf`, `_sum`, `_count`): 798; the four unlabelled histograms 21 + 21 + 21 + 18 = 81; the counters 95 + 2 + 2 + 3 = 102.
 
 ```
 # Median time from trigger to each step, last hour

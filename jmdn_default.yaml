@@ -240,6 +240,27 @@ consensus:
   # to the period cap. Local rule; 0 seconds turns it off.
   vote_period_min_round_seconds: 1
   vote_period_slack: 16
+  # Round timing (local; every default is today's behaviour except the CRDT
+  # sync cap, now 20 s instead of 30 s). See
+  # docs/metrics.md "Consensus round timing" to measure before changing.
+  # Sequencer wait between the vote trigger and asking for results. Lower it
+  # only where members run crdt_sync_vote_reshare and crdt_sync_early_exit.
+  vote_collection_wait: 15s
+  # End that wait as soon as every expected voter's vote has arrived;
+  # vote_collection_wait stays the limit when a vote never comes.
+  vote_collection_early: true
+  # > 0: stop collecting committee results once they already pass the round's
+  # certificate check, wait this grace, cancel the rest. 0 = wait for all.
+  result_quorum_grace: 0s
+  # Committee members: re-share late votes every 200 ms, and close the CRDT
+  # sync window early once all members reported, the voters are in (or
+  # crdt_sync_voter_wait passed) and every member's vote summary matches.
+  crdt_sync_vote_reshare: false
+  crdt_sync_early_exit: false
+  crdt_sync_max_wait: 20s
+  crdt_sync_final_exchange: 1s
+  crdt_sync_voter_wait: 20s
+  crdt_sync_grace: 300ms
   # From this height on a block's period may go up to 2^20 instead of 1024, so
   # a high period recorded at a height is never a dead end for the next
   # proposer. Fleet-agreed: same value on every node, a height not yet

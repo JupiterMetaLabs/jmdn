@@ -64,10 +64,13 @@ const (
 	ResultRefused = "refused" // the member answered, but no usable result (refusal, unparsable)
 	ResultError   = "error"   // the stream could not be opened, written or read
 	ResultTimeout = "timeout" // no answer within the read timeout (45 s)
+	// ResultCancelled: the read was cancelled because the results already
+	// collected passed the certificate check (consensus.result_quorum_grace).
+	ResultCancelled = "cancelled"
 )
 
 // ConsensusResultOutcomes is every result outcome.
-var ConsensusResultOutcomes = []string{ResultOK, ResultRefused, ResultError, ResultTimeout}
+var ConsensusResultOutcomes = []string{ResultOK, ResultRefused, ResultError, ResultTimeout, ResultCancelled}
 
 // Locking phases and roles, the labels of jmdn_locking_phase_seconds.
 const (
@@ -140,6 +143,19 @@ const (
 const (
 	CRDTWindowComplete       = "complete"        // every committee member had reported when the window closed
 	CRDTWindowMembersMissing = "members_missing" // the window closed with members still missing
+)
+
+// How a CRDT sync window ended, the label of jmdn_crdt_sync_window_seconds.
+const (
+	CRDTWindowEndEarly = "early" // the early-exit rule held (consensus.crdt_sync_early_exit)
+	CRDTWindowEndCap   = "cap"   // consensus.crdt_sync_max_wait was reached
+)
+
+// CRDT re-share message directions, the label of jmdn_crdt_sync_reshares_total.
+const (
+	CRDTReshareSent     = "sent"     // this member published a re-share
+	CRDTReshareReceived = "received" // a re-share from another member was merged
+	CRDTReshareDropped  = "dropped"  // a received re-share was dropped (receive queue full)
 )
 
 // consensusDurationBuckets are the apply buckets (0.001 s to 120 s): a round's
@@ -227,7 +243,40 @@ var CRDTSyncWindowsTotal = factory.NewCounterVec(prometheus.CounterOpts{
 	Help: "Committee member: CRDT sync windows closed, by whether every committee member had reported",
 }, []string{"result"})
 
+// CRDTSyncWindowSeconds is how long a committee member's CRDT sync window
+// stayed open (from the first share to the close, excluding the final drain),
+// by how it ended.
+var CRDTSyncWindowSeconds = factory.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "jmdn_crdt_sync_window_seconds",
+	Help:    "Committee member: time the CRDT sync window stayed open, by how it ended (end=\"early\" or \"cap\")",
+	Buckets: consensusDurationBuckets,
+}, []string{"end"})
+
+// CRDTSyncLateVoteSeconds is, on a committee member, the time from opening the
+// CRDT sync window for a block to a validator's vote for that block arriving
+// at this member directly (not as another member's re-share). Only votes that
+// arrive after the window opened are observed: these are the late votes the
+// voter wait (consensus.crdt_sync_voter_wait) is sized for.
+var CRDTSyncLateVoteSeconds = factory.NewHistogram(prometheus.HistogramOpts{
+	Name:    "jmdn_crdt_sync_late_vote_seconds",
+	Help:    "Committee member: time from opening the CRDT sync window to a validator's vote arriving directly, for votes that arrive after the window opened",
+	Buckets: consensusDurationBuckets,
+})
+
+// CRDTSyncResharesTotal counts vote re-share messages
+// (consensus.crdt_sync_vote_reshare) by direction.
+var CRDTSyncResharesTotal = factory.NewCounterVec(prometheus.CounterOpts{
+	Name: "jmdn_crdt_sync_reshares_total",
+	Help: "Committee member: CRDT vote re-share messages sent, received (merged) and dropped",
+}, []string{"direction"})
+
 func init() {
+	for _, e := range []string{CRDTWindowEndEarly, CRDTWindowEndCap} {
+		CRDTSyncWindowSeconds.WithLabelValues(e)
+	}
+	for _, d := range []string{CRDTReshareSent, CRDTReshareReceived, CRDTReshareDropped} {
+		CRDTSyncResharesTotal.WithLabelValues(d)
+	}
 	for _, s := range ConsensusSteps {
 		ConsensusStepSeconds.WithLabelValues(s)
 	}

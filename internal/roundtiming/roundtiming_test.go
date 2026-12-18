@@ -185,3 +185,52 @@ func TestPct(t *testing.T) {
 		}
 	}
 }
+
+// W3: on a committee member, votes stored while its sync window for the block
+// is open are observed with their delay after the window opened; none after
+// the window closed, and none for another block.
+func TestMemberWindow_LateVotes(t *testing.T) {
+	c := useFakeClock(t)
+	before := sampleCount(t, metrics.CRDTSyncLateVoteSeconds)
+
+	closeWin := OpenMemberWindow("0xAB")
+	c.advance(1500 * time.Millisecond)
+	NoteVote("ab", "v1")   // same block, other spelling
+	NoteVote("0xcd", "v2") // another block: not observed
+	closeWin()
+	NoteVote("0xab", "v3") // window closed: not observed
+
+	if got := sampleCount(t, metrics.CRDTSyncLateVoteSeconds) - before; got != 1 {
+		t.Fatalf("late votes observed: %d, want 1", got)
+	}
+	memberMu.Lock()
+	n := len(memberWindows)
+	memberMu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d member windows left open", n)
+	}
+}
+
+// HasVotesFrom: complete only once every expected voter (except the skipped
+// one) has a vote since the trigger.
+func TestRound_HasVotesFrom(t *testing.T) {
+	c := useFakeClock(t)
+	r := Begin(1, 0, "0xee")
+	voters := map[string]string{"seq": "", "v1": "", "v2": ""}
+	if r.HasVotesFrom(voters, "seq") {
+		t.Fatal("complete before the trigger")
+	}
+	r.MarkTrigger()
+	c.advance(time.Millisecond)
+	NoteVote("0xee", "v1")
+	if r.HasVotesFrom(voters, "seq") {
+		t.Fatal("complete with v2 missing")
+	}
+	NoteVote("0xee", "v2")
+	if !r.HasVotesFrom(voters, "seq") {
+		t.Fatal("every voter except the sequencer voted: want complete")
+	}
+	if r.HasVotesFrom(nil, "seq") {
+		t.Fatal("an empty voter set must never count as complete")
+	}
+}

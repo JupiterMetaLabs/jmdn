@@ -1212,7 +1212,7 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 		defer processSpan.End()
 
 		// Wait for votes to be collected (this should be replaced with event-driven trigger)
-		waitTime := 15 * time.Second
+		waitTime := voteCollectionWait()
 		processSpan.SetAttributes(attribute.Float64("wait_time_seconds", waitTime.Seconds()))
 		logger().Info(processCtx, "Waiting for vote collection",
 			ion.Float64("wait_time_seconds", waitTime.Seconds()),
@@ -1225,7 +1225,14 @@ func (consensus *Consensus) startEventDrivenFlowAfterSubscriptionPermission(trac
 				ion.String("function", "Consensus.startEventDrivenFlow.processVotes.waitAndProcess"))
 			consensus.finishRound(processCtx, metrics.OutcomeFailed, metrics.ReasonShutdown)
 			return nil
-		case <-time.After(waitTime):
+		case <-consensus.votesInOrTimeout(ctx, waitTime):
+		}
+		// The early wait also ends at shutdown; votes must not be processed then.
+		if ctx.Err() != nil {
+			logger().Info(processCtx, "Shutdown during vote collection wait; votes not processed",
+				ion.String("function", "Consensus.startEventDrivenFlow.processVotes.waitAndProcess"))
+			consensus.finishRound(processCtx, metrics.OutcomeFailed, metrics.ReasonShutdown)
+			return nil
 		}
 		consensus.timing.MarkWaitEnd()
 
@@ -1777,6 +1784,15 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 					committee = append(committee, p.String())
 				}
 			}
+			// Members cut short by the stop at quorum (result_quorum_grace)
+			// were not absent: their read was cancelled. Do not classify them.
+			if kept, cut := consensus.cutShortExcluded(committee); cut > 0 {
+				committee = kept
+				logger().Info(processCtx, "Reputation: not classifying committee members cut short by the stop at quorum",
+					ion.Int64("block_number", int64(consensus.ZKBlockData.GetZKBlock().BlockNumber)),
+					ion.Int("cut_short", cut),
+					ion.String("function", "Consensus.ProcessVoteCollection.reputation"))
+			}
 			events := reputation.ObserveRound(
 				consensus.ZKBlockData.GetZKBlock().BlockNumber,
 				consensus.ZKBlockData.GetZKBlock().BlockHash.Hex(),
@@ -1966,6 +1982,19 @@ func (consensus *Consensus) CollectVoteResultsFromBuddies(listenerNode *PubSubMe
 	var blsResultsMu sync.Mutex
 	blsResults := make([]BLS_Signer.BLSresponse, 0, config.MaxMainPeers)
 
+	// W3: stop at quorum (consensus.result_quorum_grace > 0) instead of
+	// waiting for every member's answer or its 45 s timeout.
+	if grace := resultQuorumGrace(); grace > 0 {
+		blsResults = consensus.collectUntilCertified(trace_ctx, buddySet, grace)
+		consensus.markRoundStep(metrics.StepLastResult)
+		logger().Info(trace_ctx, "Collected vote results from buddy nodes (stopped at quorum)",
+			ion.Int("bls_results", len(blsResults)),
+			ion.Int("committee_peers", len(buddySet)),
+			ion.Float64("duration", time.Since(startTime).Seconds()),
+			ion.String("function", "Consensus.CollectVoteResultsFromBuddies"))
+		return blsResults
+	}
+
 	for _, buddyID := range buddySet {
 		common.LocalGRO.Go(GRO.SequencerVoteCollectionThread, func(ctx context.Context) error {
 			blsResult := consensus.requestVoteResultFromBuddy(buddyID)
@@ -2006,7 +2035,14 @@ func (consensus *Consensus) CollectVoteResultsFromBuddies(listenerNode *PubSubMe
 
 // requestVoteResultFromBuddy requests vote result from a single buddy node
 // Returns BLS response if successful, nil otherwise
-func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) (result *BLS_Signer.BLSresponse) {
+func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) *BLS_Signer.BLSresponse {
+	return consensus.requestVoteResultFromBuddyCtx(context.Background(), peerID)
+}
+
+// requestVoteResultFromBuddyCtx is requestVoteResultFromBuddy whose read ends
+// early, with outcome cancelled, when ctx is cancelled (result collection
+// stopped at quorum, consensus.result_quorum_grace).
+func (consensus *Consensus) requestVoteResultFromBuddyCtx(ctx context.Context, peerID peer.ID) (result *BLS_Signer.BLSresponse) {
 	logger_ctx := context.Background()
 	tracer := logger().Tracer("Consensus")
 	trace_ctx, span := tracer.Start(logger_ctx, "Consensus.requestVoteResultFromBuddy")
@@ -2116,7 +2152,7 @@ func (consensus *Consensus) requestVoteResultFromBuddy(peerID peer.ID) (result *
 		ion.String("function", "Consensus.requestVoteResultFromBuddy"))
 
 	// Read response with timeout
-	response, readResult := consensus.readVoteResultResponseOutcome(stream, peerID)
+	response, readResult := consensus.readVoteResultResponseOutcomeCtx(ctx, stream, peerID)
 	outcome = readResult
 	if response == "" {
 		span.SetAttributes(attribute.String("status", "no_response"))
@@ -2169,6 +2205,12 @@ func (consensus *Consensus) readVoteResultResponse(stream network.Stream, peerID
 // the read ended: metrics.ResultOK when a response was read (parsed later),
 // metrics.ResultTimeout or metrics.ResultError when none was.
 func (consensus *Consensus) readVoteResultResponseOutcome(stream network.Stream, peerID peer.ID) (string, string) {
+	return consensus.readVoteResultResponseOutcomeCtx(context.Background(), stream, peerID)
+}
+
+// readVoteResultResponseOutcomeCtx is readVoteResultResponseOutcome that also
+// returns, with metrics.ResultCancelled, when ctx is cancelled.
+func (consensus *Consensus) readVoteResultResponseOutcomeCtx(ctx context.Context, stream network.Stream, peerID peer.ID) (string, string) {
 	logger_ctx := context.Background()
 	tracer := logger().Tracer("Consensus")
 	trace_ctx, span := tracer.Start(logger_ctx, "Consensus.readVoteResultResponse")
@@ -2232,6 +2274,9 @@ func (consensus *Consensus) readVoteResultResponseOutcome(stream network.Stream,
 			ion.Float64("duration", duration),
 			ion.String("function", "Consensus.readVoteResultResponse"))
 		return "", readOutcome(err)
+	case <-ctx.Done():
+		span.SetAttributes(attribute.String("status", "cancelled"))
+		return "", metrics.ResultCancelled
 	case <-time.After(45 * time.Second):
 		err := fmt.Errorf("timeout waiting for response")
 		span.RecordError(err)
