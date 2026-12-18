@@ -48,6 +48,7 @@ package messaging
 // falling through to some other formula, which would ship a wrong seed into
 // the next epoch's committee draw.
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -57,6 +58,7 @@ import (
 
 	"github.com/JupiterMetaLabs/avc/committee"
 	"github.com/JupiterMetaLabs/avc/randao"
+	"github.com/JupiterMetaLabs/ion"
 
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
 )
@@ -286,7 +288,17 @@ func LastResortSeedForEpoch(epoch uint64) (randao.Seed, error) {
 	if err != nil {
 		return randao.Seed{}, err
 	}
-	if collected := collectedAggSigs(start, deadline); len(collected) > 0 {
+	collected := collectedAggSigs(start, deadline)
+	// W2 (F2): the last-resort path is where the sequencer can choose which
+	// signers count; every use is logged with the epoch and the signer count
+	// (and counted as jmdn_entropy_last_resort_total when the epoch is
+	// finalised). Replays after a restart stay quiet.
+	if !entropyQuietFinalise.Load() {
+		entropyLogger().Warn(context.Background(), "entropy: epoch seed from the last-resort path (the sequencer can choose which signers count)",
+			ion.Uint64("epoch", epoch), ion.Int("signers", len(collected)),
+			ion.Uint64("window_start_slot", start), ion.Uint64("window_deadline_slot", deadline))
+	}
+	if len(collected) > 0 {
 		return randao.FallbackFromCommittedSigners(BLS_Signer.DomainChainID(), epoch, start, deadline, uint64(len(collected)), collected)
 	}
 

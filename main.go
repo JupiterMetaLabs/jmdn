@@ -974,6 +974,14 @@ func main() {
 	if line := messaging.SeedV2StartupLine(); line != "" {
 		fmt.Println(line) //nolint:forbidigo // CLI output: boot line printed before the logger is up, like the refusals above.
 	}
+	// W2 flag day: seed v2 = locking height, period-cap raise by then (w2_flagday.go).
+	if err := messaging.ValidateW2FlagDay(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
+		os.Exit(1)
+	}
+	for _, w := range messaging.W2FlagDayWarnings() {
+		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w) //nolint:forbidigo // CLI output: boot warning printed before the logger is up, like the posture refusal above.
+	}
 
 	// D-858 finding 4 (#154 empty-pin liveness trap): fail hard at boot — on every
 	// node, not only in production posture — when committee-v2 is enabled but the

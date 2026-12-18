@@ -12,6 +12,7 @@ import (
 
 	"gossipnode/config"
 	"gossipnode/messaging"
+	"gossipnode/metrics"
 )
 
 var (
@@ -33,6 +34,7 @@ func committeeSize() int {
 func setRoundCommitteeSize(block *config.ZKBlock) {
 	roundCommitteeSize.Store(0)
 	roundGrowth.Store(false)
+	defer func() { metrics.CommitteeSeats.Set(float64(committeeSize())) }()
 	if block == nil || !messaging.CommitteeV2Enabled || !growthActive(block.BlockNumber) {
 		return
 	}

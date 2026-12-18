@@ -131,6 +131,29 @@ Both `kind` series exist from start (2 series), so `rate()` reads `0` before the
 sum by (kind) (rate(jmdn_sequencer_txs_refused_total[5m])) * 60
 ```
 
+## W2 committee seats and stall alerts
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_committee_seats` | gauge | none | Committee size of the sequencer's current round: `max_validators` normally, k(p) after failed periods once `consensus.committee_growth_from_height` is reached. 0 on nodes that are not the sequencer. | At the start of each round on the sequencer. |
+
+One series per node.
+
+```yaml
+- alert: JmdnHeightStalled           # urgent: no block for 5 minutes
+  expr: changes(jmdn_block_height[5m]) == 0
+  for: 5m
+- alert: JmdnCommitteeGrowing        # rounds are failing: the committee grew past max_validators (7)
+  expr: jmdn_committee_seats > 7
+  for: 1m
+- alert: JmdnEntropyLastResort       # an epoch seed came from the last-resort path
+  expr: increase(jmdn_entropy_last_resort_total[1h]) > 0
+```
+
+`jmdn_entropy_last_resort_total` counts epochs finalised from the last-resort seed (`LastResortSeedForEpoch`), the path where the sequencer can choose which signers count. Each use also logs `entropy: epoch seed from the last-resort path` with `epoch` and `signers`.
+
+At start a node refuses to run when `consensus.seed_v2_from_height` is set and `consensus.locking_from_height` differs from it, or `consensus.vote_rules_v2_from_height` or `consensus.period_cap_raise_from_height` is unset or above it. It also refuses `consensus.vote_rules_v2_from_height` with `consensus.flags.validator_voter_set` off. It warns when locking is on without seed v2, or when `consensus.committee_growth_from_height` is set to a different height.
+
 ## Consensus round timing
 
 How long each step of a consensus round takes, so the fixed waits (the sequencer's 15 s wait, the members' CRDT sync window (20 s; 30 s before W3), the 45 s result read) can be measured before they are changed. Measurement only: nothing here changes how consensus behaves.
