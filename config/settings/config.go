@@ -595,6 +595,17 @@ type ConsensusSettings struct {
 	// timestamp may be when it is proposed or voted on, from
 	// HeaderBindingFromHeight on. 0 = not checked.
 	BlockTimestampMaxFutureSeconds uint64 `mapstructure:"block_timestamp_max_future_seconds" yaml:"block_timestamp_max_future_seconds"`
+
+	// Round setup (AVC paper W3, "consensus under 5 s" design doc-W1). Local.
+	// ReuseRoundSetup: the sequencer does not re-ping candidates it is already
+	// connected to, replaces the two fixed 500 ms sleeps of the setup with
+	// short polls, fetches buddy heads (log text only) in the background, and
+	// returns from the vote trigger once 2/3 of the sends succeeded (the rest
+	// keep going). Off = today's behaviour.
+	ReuseRoundSetup bool `mapstructure:"reuse_round_setup" yaml:"reuse_round_setup"`
+	// VoteTriggerDialTimeout bounds opening the stream to each vote-trigger
+	// target (today 5 s).
+	VoteTriggerDialTimeout time.Duration `mapstructure:"vote_trigger_dial_timeout" yaml:"vote_trigger_dial_timeout"`
 	// VotePeriodMinRoundSeconds and VotePeriodSlack bound how far a proposal's
 	// Period may run ahead of time at a height. This node votes ACCEPT for, or
 	// signs the vote result of, period p at height h only if

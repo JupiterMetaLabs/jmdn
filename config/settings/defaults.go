@@ -263,6 +263,8 @@ func DefaultConfig() NodeConfig {
 			LockingFromHeight:               0,
 			HeaderBindingFromHeight:         0,
 			BlockTimestampMaxFutureSeconds:  15,
+			ReuseRoundSetup:                 false,
+			VoteTriggerDialTimeout:          5 * time.Second,
 			VotePeriodMinRoundSeconds:       1,
 			PeriodCapRaiseFromHeight:        0,
 			NewRecipientGasFromHeight:       0,

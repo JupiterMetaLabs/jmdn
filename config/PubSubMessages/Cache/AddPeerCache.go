@@ -10,6 +10,7 @@ import (
 	GRO "gossipnode/config/GRO"
 	"gossipnode/config/PubSubMessages"
 	"gossipnode/config/common"
+	"gossipnode/config/settings"
 	"gossipnode/node"
 
 	"github.com/JupiterMetaLabs/goroutine-orchestrator/manager/interfaces"
@@ -114,6 +115,15 @@ func AddPeersTemporary(peers []PubSubMessages.Buddy_PeerMultiaddr) Stats {
 				return fmt.Errorf("nodeManager not available")
 			}
 
+			// W3 (reuse_round_setup): a peer this node is already connected to
+			// is reachable; do not spend three pings on it every round.
+			if reuseRoundSetup() {
+				if h := nm.GetHost(); h != nil && h.Network().Connectedness(peerID) == network.Connected {
+					stats.AddReachablePeer(peerID, buddy.Multiaddr)
+					AddPeer(peerID, buddy.Multiaddr)
+					return nil
+				}
+			}
 			reachable, timeTaken, err := nm.PingMultiaddrWithRetries(addrStr, 3)
 			if err != nil {
 				if l := cacheLogger(); l != nil {
@@ -221,7 +231,13 @@ func ConnectToTemporaryPeers(peers map[peer.ID]multiaddr.Multiaddr) error {
 	}
 
 	// Wait a moment for connections to establish
-	time.Sleep(500 * time.Millisecond)
+	// W3 (reuse_round_setup): poll until every added peer is connected, at
+	// most the same 500 ms, instead of always sleeping 500 ms.
+	if reuseRoundSetup() {
+		waitConnected(host.Network(), connectedPeers, 500*time.Millisecond, 20*time.Millisecond)
+	} else {
+		time.Sleep(500 * time.Millisecond)
+	}
 
 	// Verify each peer is actually connected
 	actuallyConnected := 0
@@ -255,4 +271,34 @@ func ConnectToTemporaryPeers(peers map[peer.ID]multiaddr.Multiaddr) error {
 	}
 
 	return nil
+}
+
+// reuseRoundSetup is consensus.reuse_round_setup (off when settings are not
+// loaded).
+func reuseRoundSetup() bool {
+	return settings.IsLoaded() && settings.Get().Consensus.ReuseRoundSetup
+}
+
+// connectedness is the part of network.Network waitConnected reads.
+type connectedness interface {
+	Connectedness(peer.ID) network.Connectedness
+}
+
+// waitConnected returns once every peer in peers is connected, or after max,
+// checking every step.
+func waitConnected(n connectedness, peers map[peer.ID]bool, max, step time.Duration) {
+	deadline := time.Now().Add(max)
+	for {
+		all := true
+		for id := range peers {
+			if n.Connectedness(id) != network.Connected {
+				all = false
+				break
+			}
+		}
+		if all || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(step)
+	}
 }
