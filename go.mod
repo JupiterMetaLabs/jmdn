@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/JupiterMetaLabs/JMDN-FastSync v0.1.0-v3base.6
 	github.com/JupiterMetaLabs/ThebeDB v0.2.1
-	github.com/JupiterMetaLabs/avc v0.1.1-0.20261218053257-fe90338fc538
+	github.com/JupiterMetaLabs/avc v0.1.1-0.20261221103829-d9ce554df49a
 	github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.6
 	github.com/JupiterMetaLabs/ion v0.5.1
 	github.com/bits-and-blooms/bloom/v3 v3.7.1

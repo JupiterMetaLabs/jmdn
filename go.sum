@@ -12,6 +12,8 @@ github.com/JupiterMetaLabs/ThebeDB v0.2.1 h1:bOGYPmHl1YvzCw3VHDenPM9thDMXKRy/JBN
 github.com/JupiterMetaLabs/ThebeDB v0.2.1/go.mod h1:IAVUI9ZD6SsDUoGNZue6lcH1fvxYvyoWundoDVf3kcM=
 github.com/JupiterMetaLabs/avc v0.1.1-0.20261218053257-fe90338fc538 h1:wRbFvsbH5axvNaqZEJ1STGUoW1b69K5cx5JW3x0DrmM=
 github.com/JupiterMetaLabs/avc v0.1.1-0.20261218053257-fe90338fc538/go.mod h1:6Ug31+DlR7+n21160td9eoA0O2aOXepesm4MKe5TrLI=
+github.com/JupiterMetaLabs/avc v0.1.1-0.20261221103829-d9ce554df49a h1:s5PzcA7i7NwKXMPFVWlerkhf4IKT3E9WFp2FKn93lbA=
+github.com/JupiterMetaLabs/avc v0.1.1-0.20261221103829-d9ce554df49a/go.mod h1:6Ug31+DlR7+n21160td9eoA0O2aOXepesm4MKe5TrLI=
 github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.6 h1:2UVt6ImH2K4K+apR+GA76pwCAJR84Rypgt46ZJD+HfA=
 github.com/JupiterMetaLabs/goroutine-orchestrator v0.1.6/go.mod h1:SNkJRVlUwZM7Lt5ZhojWaimBljLg/pV6IKgn8oyViOA=
 github.com/JupiterMetaLabs/ion v0.5.1 h1:tj4hCqS6/9VtxXgZLHGpde5Grfa6s7jtTpZ4XIi1obs=
