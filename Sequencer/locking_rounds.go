@@ -491,6 +491,11 @@ func (consensus *Consensus) lockingAdvance(ctx context.Context, block *config.ZK
 			ion.Uint64("block_number", height),
 			ion.String("reason", reason),
 			ion.String("function", "Consensus.lockingAdvance"))
+		// Keep asking for the timeouts, so the period moves as soon as enough
+		// members are back, before the next proposal at this height. A new
+		// block at the same period would be refused by every member that
+		// already signed this period's block (one block per round).
+		consensus.retryTimeoutLater(block, peers, reason)
 		return
 	}
 	if !messaging.DefaultProposerPeriods.AdvanceWithTimeoutCertificate(height, tc.Period+1) {
@@ -525,6 +530,124 @@ func (consensus *Consensus) lockingAdvance(ctx context.Context, block *config.ZK
 		ion.Int("timeouts", len(tc.Timeouts)),
 		ion.String("reason", reason),
 		ion.String("function", "Consensus.lockingAdvance"))
+}
+
+// Timeout-round retries after a failed timeout round (see retryTimeoutLater).
+var (
+	timeoutRetryEvery    = 10 * time.Second
+	timeoutRetryAttempts = 60
+	timeoutRetryMu       sync.Mutex
+	timeoutRetries       = map[uint64]*timeoutRetry{}
+)
+
+// timeoutRetry is one height's pending timeout round: the failed round's
+// block, at the period that did not get its timeout certificate.
+type timeoutRetry struct {
+	mu        sync.Mutex
+	consensus *Consensus
+	block     config.ZKBlock
+	peers     []peer.ID
+	reason    string
+}
+
+// run asks the round's committee for its timeouts once. True when the height
+// has moved past the period (now, or already by another path).
+func (r *timeoutRetry) run(ctx context.Context) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	height, period := r.block.BlockNumber, r.block.Period
+	if messaging.DefaultProposerPeriods.PeriodFor(height) > period {
+		return true
+	}
+	tc, err := r.consensus.lockingTimeoutRound(ctx, &r.block, timeoutRetryPeers(&r.block, r.peers, r.consensus.Host.ID()))
+	if err != nil {
+		logger().Warn(ctx, "Locking: timeout round retry: still no timeout certificate",
+			ion.Uint64("block_number", height),
+			ion.Uint64("period", period),
+			ion.String("error", err.Error()),
+			ion.String("function", "timeoutRetry.run"))
+		return false
+	}
+	if messaging.DefaultProposerPeriods.AdvanceWithTimeoutCertificate(height, tc.Period+1) {
+		logger().Info(ctx, "Locking: timeout certificate formed on retry; next proposal at the next period",
+			ion.Uint64("block_number", height),
+			ion.Uint64("next_period", tc.Period+1),
+			ion.Int("timeouts", len(tc.Timeouts)),
+			ion.String("reason", r.reason),
+			ion.String("function", "timeoutRetry.run"))
+		return true
+	}
+	return messaging.DefaultProposerPeriods.PeriodFor(height) > period
+}
+
+// timeoutRetryPeers is the whole seated committee of block's round, without
+// this node, so members that were unreachable in the failed round are asked
+// again. Falls back to the failed round's peers.
+func timeoutRetryPeers(block *config.ZKBlock, fallback []peer.ID, self peer.ID) []peer.ID {
+	seated, err := messaging.SelectCommittee(messaging.RoundContextForBlock(block))
+	if err != nil || len(seated) == 0 {
+		return fallback
+	}
+	out := make([]peer.ID, 0, len(seated))
+	for _, m := range seated {
+		id, err := peer.Decode(m.PeerID)
+		if err != nil || id == self {
+			continue
+		}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	return out
+}
+
+// retryTimeoutLater keeps the failed timeout round of block's height pending
+// and retries it in the background every timeoutRetryEvery, until its
+// certificate forms, the next proposal at the height takes it over
+// (RetryPendingTimeout), or timeoutRetryAttempts run out.
+func (consensus *Consensus) retryTimeoutLater(block *config.ZKBlock, peers []peer.ID, reason string) {
+	if block == nil {
+		return
+	}
+	r := &timeoutRetry{consensus: consensus, block: *block, peers: peers, reason: reason}
+	height := block.BlockNumber
+	timeoutRetryMu.Lock()
+	timeoutRetries[height] = r
+	timeoutRetryMu.Unlock()
+	go func() {
+		for i := 0; i < timeoutRetryAttempts; i++ {
+			time.Sleep(timeoutRetryEvery)
+			timeoutRetryMu.Lock()
+			current := timeoutRetries[height] == r
+			timeoutRetryMu.Unlock()
+			if !current {
+				return
+			}
+			if r.run(context.Background()) {
+				timeoutRetryMu.Lock()
+				if timeoutRetries[height] == r {
+					delete(timeoutRetries, height)
+				}
+				timeoutRetryMu.Unlock()
+				return
+			}
+		}
+	}()
+}
+
+// RetryPendingTimeout runs height's pending timeout round once, before a new
+// proposal at the height is stamped, and drops it: the proposal then goes out
+// at the next period when the certificate forms. A no-op when nothing is
+// pending.
+func RetryPendingTimeout(height uint64) {
+	timeoutRetryMu.Lock()
+	r := timeoutRetries[height]
+	delete(timeoutRetries, height)
+	timeoutRetryMu.Unlock()
+	if r != nil {
+		r.run(context.Background())
+	}
 }
 
 // ResumeLockingPeriod moves a locked height's period past every timeout
@@ -918,6 +1041,7 @@ func loadLockedBlock(height uint64, blockHash string) (*config.ZKBlock, error) {
 // parent of the height. It errors when the height is locked on a block whose
 // body this sequencer does not hold.
 func LockedProposal(height uint64, prevHash []byte) (*config.ZKBlock, error) {
+	RetryPendingTimeout(height)
 	ResumeLockingPeriod(height)
 	p := messaging.DefaultProposerPeriods.PeriodFor(height)
 	if p == 0 {
