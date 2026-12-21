@@ -242,3 +242,34 @@ func TestProposerPeriods_FailedClearIsRetried(t *testing.T) {
 		t.Fatalf("failed clear was not retried: %q", v)
 	}
 }
+
+// At a locked height the period must only move with a timeout certificate:
+// a proposal or timeout at p > 0 needs TC(h, p-1). A restart must not raise
+// the counter to last-proposed+1 there, or the sequencer would sit at a period
+// no certificate justifies and the height could never advance. Locked heights
+// resume from their stored certificates instead (Sequencer.ResumeLockingPeriod).
+func TestProposerPeriods_LockedHeightIgnoresStoredClaim(t *testing.T) {
+	prev := SetLockingFromHeightForTest(5)
+	defer SetLockingFromHeightForTest(prev)
+	s := newMemStore()
+	p := restart(s)
+	if !p.AdvanceWithTimeoutCertificate(10, 1) {
+		t.Fatal("TC advance refused")
+	}
+	if got, err := p.ClaimPeriod(10); err != nil || got != 1 {
+		t.Fatalf("claim = %d, %v; want 1", got, err)
+	}
+	// Crash before TC(10, 1) forms.
+	p = restart(s)
+	if got := p.PeriodFor(10); got != 0 {
+		t.Fatalf("locked height after restart: period %d, want 0 (certificates decide)", got)
+	}
+	// Below the locking height the stored claim still applies.
+	if got, err := p.ClaimPeriod(3); err != nil || got != 0 {
+		t.Fatalf("claim = %d, %v", got, err)
+	}
+	p = restart(s)
+	if got := p.PeriodFor(3); got != 1 {
+		t.Fatalf("unlocked height after restart: period %d, want 1", got)
+	}
+}

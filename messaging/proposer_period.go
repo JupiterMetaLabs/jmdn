@@ -90,6 +90,15 @@ func (p *ProposerPeriods) loadLocked(height uint64) error {
 	if p.store == nil || p.loaded[height] {
 		return nil
 	}
+	// A locked height moves only with a timeout certificate (a period p > 0
+	// needs TC(h, p-1)). Raising it to last-proposed+1 here would leave the
+	// sequencer at a period no certificate justifies, where neither a proposal
+	// nor a timeout round can succeed. Locked heights resume from their stored
+	// certificates instead (Sequencer.ResumeLockingPeriod).
+	if LockingActive(height) {
+		p.loaded[height] = true
+		return nil
+	}
 	raw, err := p.store.Get(p.key(height))
 	if err != nil {
 		return fmt.Errorf("proposer period: read height %d: %w", height, err)
