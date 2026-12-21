@@ -16,6 +16,7 @@ package adapters
 import (
 	"github.com/JupiterMetaLabs/avc/interfaces"
 
+	"gossipnode/Security"
 	"gossipnode/config"
 )
 
@@ -149,10 +150,30 @@ func (a *ZKBlockAdapter) Transactions() []interfaces.Transaction {
 	return out
 }
 
+// HeaderBinding reports the header fields jmdn binds into BlockHash from
+// consensus.header_binding_from_height (Security.HeaderBlockHash), so avc's
+// structural check recomputes the same hash jmdn does. bound is
+// Security.HeaderBound(height): jmdn, not avc, owns the activation height.
+// A nil address is returned as nil (avc encodes it as 20 zero bytes, as
+// jmdn does).
+func (a *ZKBlockAdapter) HeaderBinding() (coinbase, zkvm []byte, timestamp int64, bound bool) {
+	if a == nil || a.blk == nil {
+		return nil, nil, 0, false
+	}
+	if a.blk.CoinbaseAddr != nil {
+		coinbase = a.blk.CoinbaseAddr.Bytes()
+	}
+	if a.blk.ZKVMAddr != nil {
+		zkvm = a.blk.ZKVMAddr.Bytes()
+	}
+	return coinbase, zkvm, a.blk.Timestamp, Security.HeaderBound(a.blk.BlockNumber)
+}
+
 // Compile-time assertions that the adapters satisfy avc's interfaces. If avc
 // ever widens interfaces.ZKBlock or interfaces.Transaction, this fails to
 // build here — a loud, immediate signal rather than a runtime surprise.
 var (
-	_ interfaces.ZKBlock     = (*ZKBlockAdapter)(nil)
-	_ interfaces.Transaction = txAdapter{}
+	_ interfaces.ZKBlock          = (*ZKBlockAdapter)(nil)
+	_ interfaces.HeaderBoundBlock = (*ZKBlockAdapter)(nil)
+	_ interfaces.Transaction      = txAdapter{}
 )
