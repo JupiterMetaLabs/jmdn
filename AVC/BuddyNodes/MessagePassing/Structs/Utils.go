@@ -19,6 +19,7 @@ import (
 	voteaggregation "gossipnode/AVC/VoteModule"
 	"gossipnode/config/PubSubMessages"
 	"gossipnode/config/settings"
+	"gossipnode/internal/sequencerid"
 	"gossipnode/metrics"
 	"gossipnode/seednode"
 
@@ -800,7 +801,8 @@ type VoteSetSummary struct {
 	// Votes is the number of voters with one counted vote (the same set
 	// processVotesFromCRDT_v2 counts: verified, authorized, not equivocating).
 	Votes int
-	// Expected is the number of authorized voters for the height.
+	// Expected is the number of authorized voters for the height, minus the
+	// sequencer (see expectedVoters).
 	Expected int
 	// Hash is hex(SHA-256) over the sorted "peer:vote" lines of that set.
 	Hash string
@@ -825,7 +827,20 @@ func VerifiedVoteSummary(listenerNode *PubSubMessages.BuddyNode, targetBlockHash
 			}
 		}
 	}
-	return summarizeVotes(single, len(authorized)), nil
+	return summarizeVotes(single, expectedVoters(authorized, sequencerid.Get())), nil
+}
+
+// expectedVoters is the number of authorized voters that can vote on a block:
+// the authorized pool minus the sequencer, which proposes the block and never
+// votes on it. Counting it kept "all votes in" (Votes >= Expected) false in
+// every CRDT sync window, so early exit waited for crdt_sync_voter_wait. Only
+// the early-exit check reads Expected; the count, quorum and summary hash do not.
+func expectedVoters(authorized map[string]string, sequencer string) int {
+	n := len(authorized)
+	if _, ok := authorized[sequencer]; ok && sequencer != "" {
+		n--
+	}
+	return n
 }
 
 // summarizeVotes hashes a counted vote set in a fixed order.
