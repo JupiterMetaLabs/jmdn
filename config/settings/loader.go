@@ -348,6 +348,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.committee_anchor_activation_height", d.Consensus.CommitteeAnchorActivationHeight)
 	v.SetDefault("consensus.compact_certificate_from_height", d.Consensus.CompactCertificateFromHeight)
 	v.SetDefault("consensus.committee_growth_from_height", d.Consensus.CommitteeGrowthFromHeight)
+	v.SetDefault("consensus.sequencer_unseated_from_height", d.Consensus.SequencerUnseatedFromHeight)
 	v.SetDefault("consensus.locking_from_height", d.Consensus.LockingFromHeight)
 	v.SetDefault("consensus.header_binding_from_height", d.Consensus.HeaderBindingFromHeight)
 	v.SetDefault("consensus.header_addresses", d.Consensus.HeaderAddresses)

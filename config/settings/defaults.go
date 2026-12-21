@@ -268,6 +268,7 @@ func DefaultConfig() NodeConfig {
 			CommitteeAnchorActivationHeight: 0,
 			CompactCertificateFromHeight:    0,
 			CommitteeGrowthFromHeight:       0,
+			SequencerUnseatedFromHeight:     0,
 			LockingFromHeight:               0,
 			HeaderBindingFromHeight:         0,
 			BlockTimestampMaxFutureSeconds:  15,

@@ -598,6 +598,12 @@ type ConsensusSettings struct {
 	// A FLEET-AGREED parameter: every node must carry the same value, a
 	// height not reached yet. 0 = off.
 	CommitteeGrowthFromHeight uint64 `mapstructure:"committee_growth_from_height" yaml:"committee_growth_from_height"`
+	// SequencerUnseatedFromHeight: from this height on, the pinned sequencer
+	// is left out of the pool committee seats are drawn from. The sequencer
+	// proposes and never votes, so a seat it holds can never sign and lowers
+	// the number of members that may be down. A FLEET-AGREED parameter:
+	// every node must carry the same value, a height not reached yet. 0 = off.
+	SequencerUnseatedFromHeight uint64 `mapstructure:"sequencer_unseated_from_height" yaml:"sequencer_unseated_from_height"`
 
 	// LockingFromHeight: from this block height on, a block is certified under
 	// the committee locking rule (internal/locking, docs/finality.md §4):

@@ -52,6 +52,7 @@ import (
 	BLS_Verifier "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Verifier"
 	"gossipnode/config"
 	"gossipnode/config/settings"
+	"gossipnode/internal/sequencerid"
 	"gossipnode/metrics"
 
 	"github.com/rs/zerolog/log"
@@ -279,6 +280,48 @@ func CommitteeGrowthActive(height uint64) bool {
 	return from > 0 && height >= from
 }
 
+// sequencerUnseatedFromHeight is consensus.sequencer_unseated_from_height; a
+// seam for tests.
+var sequencerUnseatedFromHeight = func() uint64 {
+	if !settings.IsLoaded() {
+		return 0
+	}
+	return settings.Get().Consensus.SequencerUnseatedFromHeight
+}
+
+// sequencerForSeats is the pinned sequencer's peer ID; a seam for tests.
+var sequencerForSeats = func() string { return sequencerid.Get() }
+
+// SequencerUnseatedActive reports whether the sequencer is left out of the
+// committee seats at height.
+func SequencerUnseatedActive(height uint64) bool {
+	from := sequencerUnseatedFromHeight()
+	return from > 0 && height >= from
+}
+
+// withoutSequencerSeat drops the sequencer from the pool seats are drawn from,
+// from consensus.sequencer_unseated_from_height on. The sequencer proposes
+// and never votes, so a seat it holds can never sign: with it seated, a
+// committee of 7 (quorum 5) tolerates one member down instead of two.
+// Every node reads the same pinned sequencer and the same height, so every
+// node seats the same committee. An unknown sequencer, or a pool that would
+// be left empty, keeps the pool unchanged.
+func withoutSequencerSeat(snap committee.Snapshot, height uint64, sequencer string) committee.Snapshot {
+	if !SequencerUnseatedActive(height) || sequencer == "" || sequencer == sequencerid.Unknown {
+		return snap
+	}
+	kept := make([]committee.Member, 0, len(snap.Members))
+	for _, m := range snap.Members {
+		if m.PeerID != sequencer {
+			kept = append(kept, m)
+		}
+	}
+	if len(kept) == len(snap.Members) || len(kept) == 0 {
+		return snap
+	}
+	return committee.Snapshot{Epoch: snap.Epoch, Members: kept}
+}
+
 // committeeSizeForRound is the committee size of a round over an eligible
 // pool of pool members: the growing schedule k(p) from the activation
 // height, the max_validators cap below it (0 = whole pool).
@@ -351,6 +394,7 @@ func selectCommittee(rc RoundContext, sizeFor func(pool int) int) ([]committee.M
 	if err != nil {
 		return nil, err
 	}
+	snap = withoutSequencerSeat(snap, rc.Height, sequencerForSeats())
 
 	// Resolved once and reused by the determinism log below, so the log can
 	// never report entropy from a different source than the seed was built
