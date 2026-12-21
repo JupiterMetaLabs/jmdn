@@ -141,6 +141,54 @@ func checkVoteChainPosition(zkBlock *config.ZKBlock) error {
 	return nil
 }
 
+// parentApplyWait bounds how long a validator waits for its own in-flight
+// apply of the parent before judging a proposal exactly one block ahead of its
+// tip; parentApplyPoll is how often it re-reads the tip. Seams for tests.
+var (
+	parentApplyWait = 10 * time.Second
+	parentApplyPoll = 100 * time.Millisecond
+	localTipFn      = DB_OPs.GetLatestDataCompleteBlock
+)
+
+// waitForParentApply returns once this node's data-complete tip reaches
+// height-1, or after parentApplyWait. It waits only when the tip is exactly
+// height-2: the parent is then most likely being applied right now (the
+// proposal follows the parent's commit by a few seconds, and applying a big
+// block can take longer). A larger gap is a missed block, left to the
+// chain-position guard and catch-up as before, and a tip read error returns at
+// once so the guard fails closed. It never changes a vote, only delays it.
+func waitForParentApply(ctx context.Context, height uint64) {
+	if height < 2 || parentApplyWait <= 0 {
+		return
+	}
+	start := time.Now()
+	deadline := start.Add(parentApplyWait)
+	waited := false
+	for {
+		tip, err := localTipFn()
+		if err != nil || tip+2 != height {
+			if waited {
+				logger().Info(ctx, "Waited for the parent's apply before voting",
+					ion.Uint64("height", height),
+					ion.Uint64("local_tip", tip),
+					ion.Int64("waited_ms", time.Since(start).Milliseconds()),
+					ion.String("function", "Vote.waitForParentApply"))
+			}
+			return
+		}
+		if !time.Now().Before(deadline) {
+			logger().Info(ctx, "Parent still not applied after the wait; judging the block as is",
+				ion.Uint64("height", height),
+				ion.Uint64("local_tip", tip),
+				ion.Int64("waited_ms", time.Since(start).Milliseconds()),
+				ion.String("function", "Vote.waitForParentApply"))
+			return
+		}
+		waited = true
+		time.Sleep(parentApplyPoll)
+	}
+}
+
 // GapCatchUpHook is wired by main.go to messaging.RequestCatchUp (Vote cannot
 // import messaging: messaging imports Vote). Nil = no catch-up nudge.
 var GapCatchUpHook func(fromBlock uint64)
@@ -198,6 +246,12 @@ func (vt *VoteTrigger) SubmitVote() error {
 		attribute.Int("block_number", int(zkBlock.BlockNumber)),
 		attribute.Int("transaction_count", len(zkBlock.Transactions)),
 	)
+
+	// A proposal one block ahead of this node's tip usually means this node is
+	// still applying the parent (a big block can take several seconds). Wait
+	// for that apply, bounded, before judging the block: the checks below read
+	// the parent's state and the chain-position guard refuses a gap.
+	waitForParentApply(spanCtx, zkBlock.BlockNumber)
 
 	// Check the Three security checks from the Security Module
 	status, err := Security.CheckZKBlockValidation(zkBlock)
