@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gossipnode/internal/nodeboot"
+
 	"gossipnode/internal/locking"
 	"gossipnode/internal/roundlock"
 	"gossipnode/internal/saferun"
@@ -831,7 +833,7 @@ func main() {
 	// consensus.flags.* / reputation.* from YAML. Must run before any consensus
 	// component (and before ValidateProductionConsensusPosture) reads the
 	// package-level flag variables. A SET legacy env var still wins.
-	applyConsensusFlags(cfg)
+	nodeboot.ApplyConsensusFlags(cfg)
 
 	// Apply CLI flag overrides (only flags explicitly passed on command line)
 	flag.Visit(func(f *flag.Flag) {
@@ -994,7 +996,7 @@ func main() {
 	}
 	Security.SetExpectedChainIDBig(big.NewInt(int64(cfg.Network.ChainID)))
 	Security.SetAllowUnprotectedTxs(cfg.Security.AllowUnprotectedTxs)
-	headerBinding, hbErr := headerBindingFromSettings(cfg.Consensus)
+	headerBinding, hbErr := nodeboot.HeaderBindingFromSettings(cfg.Consensus)
 	if hbErr != nil {
 		fmt.Fprintf(os.Stderr, "FATAL: %v\n", hbErr) //nolint:forbidigo // CLI output: fatal boot error printed before exit; the logger is not up yet.
 		os.Exit(1)
@@ -1403,7 +1405,7 @@ func main() {
 		// other replication slot nothing reads, and an unlimited slot WAL cap.
 		// Postgres keeps every WAL segment behind a slot until the cap, so a
 		// stalled or forgotten slot grows until the disk fills. Warn only.
-		reportReplicationSlots(writeDB, cfg.Thebe.CDC.Enabled, cfg.Thebe.CDC.SlotName, cfg.Thebe.CDC.MaxLagBytes)
+		nodeboot.ReportReplicationSlots(writeDB, cfg.Thebe.CDC.Enabled, cfg.Thebe.CDC.SlotName, cfg.Thebe.CDC.MaxLagBytes)
 
 		// Keep cassata for backward-compat callers (SmartContract, gETH routes).
 		cas = cassata.New(db, zap.NewNop())
@@ -1550,7 +1552,7 @@ func main() {
 
 		// Node-status metrics: seed the stored tip and the block-apply halt
 		// once, so a scrape before the first block reads the real state.
-		_ = seedNodeStatusMetrics(context.Background())
+		_ = nodeboot.SeedNodeStatusMetrics(context.Background())
 
 		// One-shot ThebeSync backfill: retro-stamp ZKBlock.AccountNonces onto blocks
 		// written before that advisory field was persisted, so catch-up can create
@@ -1976,7 +1978,7 @@ func main() {
 	// whether it talks to a seednode. If the sync-monitor block below does
 	// start successfully, it composes with this hook rather than overwriting
 	// it (DB_OPs.SetLatestBlockAdvanceHook holds exactly one function).
-	voteCompactionHook := startVoteCRDTCompactionHook(ctx)
+	voteCompactionHook := nodeboot.StartVoteCRDTCompactionHook(ctx)
 	DB_OPs.SetLatestBlockAdvanceHook(voteCompactionHook)
 	// A tip read that found a stored, applied block above the recorded tip
 	// (its latest_block and applied-anchor writes both failed) reports here.
@@ -1999,7 +2001,7 @@ func main() {
 	// sync monitor, for the same reason compaction is registered
 	// unconditionally above — this has nothing to do with whether this node
 	// pulls from a seed for sync. Only meaningful when a seed is configured;
-	// startReputationSeedPusher itself no-ops (with a log line) on a nil
+	// nodeboot.StartReputationSeedPusher itself no-ops (with a log line) on a nil
 	// client, and PushReputationWeights no-ops per-tick on every node that
 	// isn't the sequencer. See seednode/sequencer_reputation_push.go's PHASE
 	// A4.2 CAVEAT for what this does and does not guarantee today.
@@ -2007,7 +2009,7 @@ func main() {
 		if reputationSeedClient, err := seednode.NewClient(cfg.Network.SeedNode); err != nil {
 			log.Error().Err(err).Msg("[ReputationPush] failed to create seednode client — reputation push disabled")
 		} else {
-			startReputationSeedPusher(ctx, reputationSeedClient)
+			nodeboot.StartReputationSeedPusher(ctx, reputationSeedClient)
 		}
 	} else {
 		log.Warn().Msg("[ReputationPush] cfg.network.seed_node not set — reputation push disabled")
@@ -2081,7 +2083,7 @@ func main() {
 						if err := messaging.EnsureSlotStoreRecovered(slotStoreRecoveryGetTip); err != nil {
 							log.Error().Err(err).Msg("[ReconcileFunc-peer] slot recovery after catchup failed — this node remains blocked from voting/proposing")
 						}
-						if !catchUpAdvanced(reached, tipBefore, tipErr) {
+						if !nodeboot.CatchUpAdvanced(reached, tipBefore, tipErr) {
 							mainLogger().Warn(rctx, "[ReconcileFunc-peer] peer served no new blocks, trying next",
 								ion.Uint64("reached", reached), ion.Uint64("tip", tipBefore), ion.String("peer", p.PeerID))
 							continue
@@ -2175,7 +2177,7 @@ func main() {
 							if err := messaging.EnsureSlotStoreRecovered(slotStoreRecoveryGetTip); err != nil {
 								log.Error().Err(err).Msg("[ReconcileFunc] slot recovery after catchup failed — this node remains blocked from voting/proposing")
 							}
-							if !catchUpAdvanced(reached, tipBefore, tipErr) {
+							if !nodeboot.CatchUpAdvanced(reached, tipBefore, tipErr) {
 								mainLogger().Warn(rctx, "[ReconcileFunc] peer served no new blocks, trying next",
 									ion.Uint64("reached", reached), ion.Uint64("tip", tipBefore), ion.String("peer", p.PeerID))
 								continue
@@ -2226,7 +2228,7 @@ func main() {
 					// ~750ms after the store, inside runCheck's 30s propagation
 					// guard, so TriggerCheck skipped itself on every block and the
 					// seednode only ever saw the periodic (1–30 min) report.
-					seedPushHook := startSeedBlockHeadPusher(ctx, func(c context.Context) {
+					seedPushHook := nodeboot.StartSeedBlockHeadPusher(ctx, func(c context.Context) {
 						localMon.TriggerCheckAfterApply(c)
 					})
 					// Compose with the unconditionally-registered Stage 6
@@ -2625,7 +2627,7 @@ func main() {
 	// Transaction-status resolution (default-off). Wired here, after the routing
 	// client exists and before StartFacadeServer, so the RPC facade sees a
 	// resolver that can already reach the mempool.
-	initTxStatus(cfg)
+	nodeboot.InitTxStatus(cfg)
 
 	// Initialize node manager
 	nodeManager, err = node.NewNodeManagerWithLogger(n)

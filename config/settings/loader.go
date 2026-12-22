@@ -367,7 +367,7 @@ func setDefaults(v *viper.Viper) {
 	// Consensus flags (YAML home for the former env-only switches). Registering
 	// them also makes the viper-derived JMDN_CONSENSUS_FLAGS_<KEY> env names
 	// work; the LEGACY names (JMDN_COMMITTEE_V2 etc.) are honoured by
-	// applyConsensusFlags with their original parsers and take precedence.
+	// nodeboot.ApplyConsensusFlags with their original parsers and take precedence.
 	f := d.Consensus.Flags
 	v.SetDefault("consensus.flags.committee_snapshot_anchor", f.CommitteeSnapshotAnchor)
 	v.SetDefault("consensus.flags.committee_v2", f.CommitteeV2)

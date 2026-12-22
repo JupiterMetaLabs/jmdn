@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"testing"
@@ -13,7 +13,7 @@ const (
 )
 
 func TestHeaderBindingFromSettings(t *testing.T) {
-	c, err := headerBindingFromSettings(settings.ConsensusSettings{
+	c, err := HeaderBindingFromSettings(settings.ConsensusSettings{
 		HeaderBindingFromHeight: 500,
 		HeaderAddresses: []settings.HeaderAddressRange{
 			{FromHeight: 500, Coinbase: " " + cfgCB + " ", ZKVM: cfgZK},
@@ -40,11 +40,11 @@ func TestHeaderBindingFromSettings_Refuses(t *testing.T) {
 		"not increasing": {HeaderBindingFromHeight: 1, HeaderAddresses: []settings.HeaderAddressRange{
 			{FromHeight: 1, Coinbase: cfgCB, ZKVM: cfgZK}, {FromHeight: 1, Coinbase: cfgCB, ZKVM: cfgZK}}},
 	} {
-		if _, err := headerBindingFromSettings(cs); err == nil {
+		if _, err := HeaderBindingFromSettings(cs); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
 	}
-	if _, err := headerBindingFromSettings(settings.ConsensusSettings{}); err != nil {
+	if _, err := HeaderBindingFromSettings(settings.ConsensusSettings{}); err != nil {
 		t.Fatalf("binding off with no addresses: %v", err)
 	}
 }
@@ -61,7 +61,7 @@ func TestHeaderBindingFromSettings_LegacyFollowWindow(t *testing.T) {
 	} {
 		c := base
 		c.LegacyFollow = lf
-		if _, err := headerBindingFromSettings(c); err == nil {
+		if _, err := HeaderBindingFromSettings(c); err == nil {
 			t.Fatalf("%s legacy window accepted", name)
 		}
 	}
@@ -71,7 +71,7 @@ func TestHeaderBindingFromSettings_LegacyFollowWindow(t *testing.T) {
 	} {
 		c := base
 		c.LegacyFollow = lf
-		if _, err := headerBindingFromSettings(c); err != nil {
+		if _, err := HeaderBindingFromSettings(c); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}

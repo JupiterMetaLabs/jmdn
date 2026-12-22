@@ -333,7 +333,7 @@ func (m *Monitor) TriggerCheck(ctx context.Context) Status {
 }
 
 // TriggerCheckAfterApply is TriggerCheck WITHOUT the propagation guard. It is
-// the entry point for the event-driven seednode head push (seed_blockhead_push.go),
+// the entry point for the event-driven seednode head push (internal/nodeboot/seed_blockhead_push.go),
 // which fires ~750ms after this node stored a block — i.e. always inside the
 // 30s guard window. Routed through TriggerCheck, that push skipped itself on
 // every single block, so the seednode learned a node's head only from the

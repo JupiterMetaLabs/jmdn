@@ -393,7 +393,7 @@ type EntropyBootstrapSettings struct {
 // consensus.flags.<key> in jmdn.yaml > default. The defaults equal the
 // historical env defaults EXCEPT committee_v2 and agg_cert, which default ON
 // to match the testnet fleet (every node sets JMDN_COMMITTEE_V2=1 and
-// JMDN_AVC_AGG_CERT=1; the runbook requires them ON together fleet-wide). Applied by applyConsensusFlags (root package) right after
+// JMDN_AVC_AGG_CERT=1; the runbook requires them ON together fleet-wide). Applied by nodeboot.ApplyConsensusFlags right after
 // settings.Load, before any consensus component starts.
 //
 // Legacy env parsers (kept verbatim when the env var is set):

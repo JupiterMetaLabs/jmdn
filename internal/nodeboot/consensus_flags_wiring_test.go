@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"testing"
@@ -27,7 +27,7 @@ func TestApplyConsensusFlags_EnvWinsOverYAMLOnlyWhenSet(t *testing.T) {
 	saveK := voteCRDTCompactK
 	t.Cleanup(func() { voteCRDTCompactK = saveK })
 
-	applyConsensusFlags(&cfg)
+	ApplyConsensusFlags(&cfg)
 
 	if messaging.CommitteeV2Enabled {
 		t.Fatal("env unset: YAML committee_v2=false must apply over the ON default")
@@ -56,7 +56,7 @@ func TestApplyConsensusFlags_CompactKEnvKeepsRawParser(t *testing.T) {
 	saveK := voteCRDTCompactK
 	t.Cleanup(func() { voteCRDTCompactK = saveK })
 	voteCRDTCompactK = 5 // what init produced
-	applyConsensusFlags(&cfg)
+	ApplyConsensusFlags(&cfg)
 	if voteCRDTCompactK != 5 {
 		t.Fatalf("env SET must win over YAML for compact_k, got %d", voteCRDTCompactK)
 	}

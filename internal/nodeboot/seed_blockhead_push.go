@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"context"
@@ -23,11 +23,11 @@ import (
 // head. TriggerCheck re-reads the current head, so one trailing call suffices.
 const seedBlockHeadPushDebounce = 750 * time.Millisecond
 
-// startSeedBlockHeadPusher launches the background pusher with the production
+// StartSeedBlockHeadPusher launches the background pusher with the production
 // debounce window and returns the fire-and-forget hook to hand to
 // DB_OPs.SetLatestBlockAdvanceHook. trigger must be syncMonitor.TriggerCheckAfterApply
 // (TriggerCheck would be skipped by the propagation guard — see that method's doc).
-func startSeedBlockHeadPusher(ctx context.Context, trigger func(context.Context)) func(uint64) {
+func StartSeedBlockHeadPusher(ctx context.Context, trigger func(context.Context)) func(uint64) {
 	return newSeedBlockHeadPusher(ctx, trigger, seedBlockHeadPushDebounce)
 }
 

@@ -789,7 +789,7 @@ func mergeCRDTData(listenerNode *AVCStruct.BuddyNode, syncMsg CRDTSync.Message) 
 // and the per-peer ingest cap — which this merge path bypassed by writing
 // through avcdatalayer.Add directly instead of through AddVote. That bypass
 // predates Stage 6 (avc/crdt/votes.DefaultWatermark.ConvergeAndCompact,
-// wired live via vote_crdt_compaction.go), when the watermark genuinely
+// wired live via internal/nodeboot/vote_crdt_compaction.go), when the watermark genuinely
 // never advanced past 0 and the check really was a no-op; Stage 6 has since
 // landed, so a lagging or hostile peer's sync data can now resurrect votes
 // for a height ConvergeAndCompact already evaluated and deleted, and can

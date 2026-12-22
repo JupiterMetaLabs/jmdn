@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"context"
@@ -11,14 +11,14 @@ import (
 	"github.com/JupiterMetaLabs/ion"
 )
 
-// Boot reads for seedNodeStatusMetrics; seams for tests.
+// Boot reads for SeedNodeStatusMetrics; seams for tests.
 var (
 	statusBootTipMarker   = DB_OPs.LatestBlockMarker
 	statusBootAppliedTip  = func() (uint64, bool, error) { return DB_OPs.GetAppliedAnchor(nil) }
 	statusBootHaltLoadErr = func() error { _, _, err := BlockProcessing.ApplyHaltStatus(); return err }
 )
 
-// seedNodeStatusMetrics gives the node-status metrics their stored values once
+// SeedNodeStatusMetrics gives the node-status metrics their stored values once
 // at boot, so a scrape before the first block reads the node's real state:
 //
 //   - jmdn_block_height from the stored tip: the latest_block marker and the
@@ -32,7 +32,7 @@ var (
 // Call once, after the ThebeDB handle is set. A failed read is logged (WARN)
 // and leaves that metric to be set by the first block (halt_known stays 0, so
 // a scraper sees the halt state as unknown); it changes nothing else.
-func seedNodeStatusMetrics(ctx context.Context) error {
+func SeedNodeStatusMetrics(ctx context.Context) error {
 	var errs []error
 	tip, err := statusBootTipMarker()
 	if err != nil {

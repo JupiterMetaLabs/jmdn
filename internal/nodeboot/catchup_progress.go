@@ -1,6 +1,6 @@
-package main
+package nodeboot
 
-// catchUpAdvanced reports whether a thebesync.CatchUp that returned without an
+// CatchUpAdvanced reports whether a thebesync.CatchUp that returned without an
 // error actually moved this node's chain forward.
 //
 // WHY THIS EXISTS. ThebeSync's Receiver.SyncFrom returns (localTip, nil) — a
@@ -24,7 +24,7 @@ package main
 // true and the caller keeps the previous behaviour rather than refusing a
 // catch-up that may well have worked — a transient local read failure must not
 // stall sync by itself.
-func catchUpAdvanced(reached, tipBefore uint64, tipErr error) bool {
+func CatchUpAdvanced(reached, tipBefore uint64, tipErr error) bool {
 	if tipErr != nil {
 		return true // cannot compare — do not block on a local read failure
 	}

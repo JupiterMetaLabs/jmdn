@@ -1711,7 +1711,7 @@ func (consensus *Consensus) ProcessVoteCollection() error {
 		// log the score deltas. This is a future-SELECTION signal: it never
 		// feeds the 2f+1 tally and never blocks a vote. It is NOT inert,
 		// though: the sequencer pushes these scores to the seed as selection
-		// weights (reputation_seed_push.go), and NodeSelection drops peers whose
+		// weights (internal/nodeboot/reputation_seed_push.go), and NodeSelection drops peers whose
 		// weight leaves the band - so who gets classified here decides who can
 		// be a candidate later. A classified peer with no collected response is
 		// Absent; dissent against the outcome carries zero delta by design (see
