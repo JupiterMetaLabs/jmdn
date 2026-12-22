@@ -814,7 +814,6 @@ type PortSettings struct {
 	Facade     int `mapstructure:"facade"    yaml:"facade"`
 	ThebeDebug int `mapstructure:"thebe_debug" yaml:"thebe_debug"`
 	WS         int `mapstructure:"ws"        yaml:"ws"`
-	Geth       int `mapstructure:"geth"      yaml:"geth"`
 	Smart      int `mapstructure:"smart"     yaml:"smart"`
 	Metrics    int `mapstructure:"metrics"   yaml:"metrics"`
 	Profiler   int `mapstructure:"profiler"  yaml:"profiler"`
@@ -831,7 +830,6 @@ type BindSettings struct {
 	Facade     string `mapstructure:"facade"    yaml:"facade"`
 	ThebeDebug string `mapstructure:"thebe_debug" yaml:"thebe_debug"`
 	WS         string `mapstructure:"ws"        yaml:"ws"`
-	Geth       string `mapstructure:"geth"      yaml:"geth"`
 	Smart      string `mapstructure:"smart"     yaml:"smart"`
 	Metrics    string `mapstructure:"metrics"   yaml:"metrics"`
 	Profiler   string `mapstructure:"profiler"  yaml:"profiler"`

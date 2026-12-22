@@ -11,7 +11,6 @@ const (
 	ServiceBlockIngestGRPC = "block_ingest_grpc"
 	ServiceDID             = "did_service"
 	ServiceMempool         = "mempool_service"
-	ServiceEthGRPC         = "eth_grpc"
 	ServiceBFTBuddy        = "bft_buddy"
 	ServiceBFTSequencer    = "bft_sequencer"
 	// ServiceAdminHTTP is not a listener: it is the policy for admin-only
@@ -184,11 +183,6 @@ func DefaultSecurityConfig() SecurityConfig {
 			},
 			// 7. Mempool/Routing Service
 			ServiceMempool: {
-				TLS:      false,
-				AuthType: AuthTypeNone,
-			},
-			// 8. gETH gRPC Service
-			ServiceEthGRPC: {
 				TLS:      false,
 				AuthType: AuthTypeNone,
 			},

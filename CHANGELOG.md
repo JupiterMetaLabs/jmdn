@@ -7,6 +7,17 @@ adhering to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- **The gETH gRPC server (`ports.geth`, default `15054`) is removed.** Nothing used it: the JSON-RPC and WebSocket facade (`ports.facade`, `ports.ws`) is served independently, and on nodes whose `security.services.eth_grpc` enabled TLS (the shipped `jmdn_default.yaml` and `jmdn_testnet.yaml`) it never started, logging `Failed to start gETH gRPC server` on every boot because no `eth_grpc` certificate is ever generated. That error line is gone. Removed with it: the `ports.geth` and `binds.geth` settings, the `eth_grpc` security service (from the compiled defaults and the shipped yamls), and the `gETH` root package and `gETH/proto`. Docs: `PORTS.md`.
+- **The SmartContract service's `DeployContract` RPC is retired** and answers `Unimplemented`. It forwarded to the gETH gRPC server; the facade never called it. Deploy a contract with a signed contract-creation transaction through `eth_sendRawTransaction`. The facade's `eth_call`, `eth_estimateGas`, `eth_getCode` and `eth_getStorageAt` still use the SmartContract service (`ports.smart`) and are unchanged. Test: `SmartContract/internal/router/deploy_retired_test.go`.
+
+### Upgrade notes
+
+- An existing `jmdn.yaml` that still sets `ports.geth`, `binds.geth` or `security.services.eth_grpc` keeps working: the keys are ignored. Remove them when convenient. Test: `config/settings/removed_keys_test.go`.
+- The `-geth` flag is still accepted, so a command line that passes it still starts, but it is ignored and logs a warning. Drop it from the command line.
+- Port `15054` is no longer opened. No shipped firewall rule, compose file or script referenced it.
+
 ## [3.0.0-rc.1] - 2026-12-18
 
 First release candidate of v3.0.0: from this tag the 3.0 line is frozen on `release/3.0.x`, and later fixes reach it by cherry-pick from `main` (RELEASING.md). Since beta.8: `jmdt_getDID` for DID resolvers; `logging.otel.level`, an OTLP export level separate from the journal's; ThebeDB v0.2.1 (the CDC event log no longer passes over a transaction whose store failed); checkpoint saves serialised; a metrics port that cannot be bound is logged; the needrestart override now names the orchestrator's real unit. No consensus change and no new activation height: block hash, consensus hash and state fingerprint definitions are unchanged, so nodes can be upgraded one at a time while the chain runs. No schema change and no change to the systemd unit.

@@ -3,7 +3,7 @@ package settings
 import "testing"
 
 // baseConfig builds a NodeConfig with the default security policies and the
-// production default binds (API/Facade/DID public 0.0.0.0; CLI/geth loopback).
+// production default binds (API/Facade/DID public 0.0.0.0; CLI loopback).
 func baseConfig() NodeConfig {
 	return NodeConfig{
 		Binds: BindSettings{
@@ -12,7 +12,6 @@ func baseConfig() NodeConfig {
 			BlockGen:  "127.0.0.1",
 			DID:       "0.0.0.0",
 			CLI:       "127.0.0.1",
-			Geth:      "127.0.0.1",
 			BlockGRPC: "127.0.0.1",
 		},
 		Security: DefaultSecurityConfig(),
@@ -129,7 +128,7 @@ func TestPosture_DisabledSecurityFlagsEveryPublicService(t *testing.T) {
 			t.Errorf("%s on a public bind must be flagged for disabled security, got %q", svc, got[svc])
 		}
 	}
-	for _, svc := range []string{ServiceCLI, ServiceEthGRPC, ServiceBlockIngestHTTP} {
+	for _, svc := range []string{ServiceCLI, ServiceBlockIngestHTTP} {
 		if _, ok := got[svc]; ok {
 			t.Errorf("%s on loopback must not be flagged", svc)
 		}
@@ -158,7 +157,7 @@ func TestValidateSecurityPosture_DisabledSecurityNonProduction(t *testing.T) {
 func TestValidateSecurityPosture_DisabledSecurityRefusedInProduction(t *testing.T) {
 	loopback := BindSettings{
 		API: "127.0.0.1", Facade: "127.0.0.1", BlockGen: "127.0.0.1", DID: "127.0.0.1",
-		CLI: "127.0.0.1", Geth: "127.0.0.1", BlockGRPC: "127.0.0.1",
+		CLI: "127.0.0.1", BlockGRPC: "127.0.0.1",
 	}
 	for name, prod := range map[string]func(*NodeConfig){
 		"strict_posture": func(c *NodeConfig) { c.Security.StrictPosture = true },

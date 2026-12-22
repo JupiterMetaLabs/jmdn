@@ -51,7 +51,6 @@ const (
 
 	ExplorerBlockOpsLocal = "local:explorer:block:ops"
 
-	GETHLocal   = "local:geth"
 	FacadeLocal = "local:facade"
 
 	LoggingLocal = "local:logging"
@@ -62,7 +61,6 @@ const (
 	WSServerThread    = "thread:ws"
 	CLIThread         = "thread:cli"
 	ExplorerThread    = "thread:explorer"
-	GETHgRPCThread    = "thread:geth:grpc"
 	BlockgRPCThread   = "thread:block:grpc"
 	BlockgenThread    = "thread:block:gen"
 	DIDThread         = "thread:did"

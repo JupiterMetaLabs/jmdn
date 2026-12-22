@@ -17,7 +17,7 @@ import (
 //
 // The check is BIND-DRIVEN, not a hardcoded list: a gatekeeper-mediated service
 // is a risk only when it is auth_type=none AND bound to a non-loopback address.
-// Loopback-only services (CLI, geth, smart, thebe-debug) with no auth are fine —
+// Loopback-only services (CLI, smart, thebe-debug) with no auth are fine —
 // they are not remotely reachable. P2P/BFT/mempool paths are out of scope here:
 // they authenticate out-of-band (libp2p transport, committee BLS), not via the
 // gatekeeper, so they have no gatekeeper bind entry.
@@ -32,7 +32,6 @@ func gatekeeperServiceBind(b BindSettings) map[string]string {
 		ServiceBlockIngestHTTP: b.BlockGen, // block/sequencer ingest (admin)
 		ServiceDID:             b.DID,      // identity service
 		ServiceCLI:             b.CLI,      // admin CLI (loopback)
-		ServiceEthGRPC:         b.Geth,     // eth gRPC (loopback)
 		// Block ingest gRPC (Block/grpc_server.go): a plain gRPC listener that
 		// accepts proposed blocks from the orchestrator and starts consensus on
 		// them. It is NOT a libp2p surface, so nothing but its policy

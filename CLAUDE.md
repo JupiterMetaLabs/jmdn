@@ -30,7 +30,7 @@ Notes:
   defaults) and can be overridden via environment variables (many flags are prefixed
   `JMDN_`).
 - Common runtime flags are defined in `main.go` (for example `-seednode`, `-alias`,
-  `-metrics`, `-cli`, `-did`, `-geth`).
+  `-metrics`, `-cli`, `-did`, `-facade`).
 
 ## High-level architecture
 
@@ -49,7 +49,7 @@ Notes:
   crash-safe transaction application markers, an equivocation record store, a sync
   anchor, and state synchronization between peers.
 - **Interfaces (`Block/`, `gETH/`, `CLI/`, `DID/`, `CA/`, `Mempool/`)**: block/tx
-  submission API, an Ethereum-compatible gRPC surface, a node CLI/gRPC server,
+  submission API, the Ethereum-compatible JSON-RPC/WebSocket facade, a node CLI/gRPC server,
   decentralized identity, certificate/signing helpers, and the mempool client.
 - **Cross-cutting (`config/`, `logging/`, `metrics/`, `helper/`, `internal/`,
   `l1finality/`, `shutdown/`, `profiler/`)**: settings and constants (including protocol
