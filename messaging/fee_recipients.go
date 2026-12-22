@@ -99,10 +99,6 @@ func rewardAddressesForBlock() (map[string]string, error) {
 // still earns the baseline). Any OTHER read error is returned unchanged (FAIL
 // CLOSED — a transient DB failure must never silently become a zero balance).
 // This mirrors GetBalanceAtBlock's own not-found handling.
-// parentBalanceFn is the balance reader ExpectedFeeRecipients uses; a seam
-// for tests (production: parentStateBalanceOf).
-var parentBalanceFn = parentStateBalanceOf
-
 func parentStateBalanceOf(addr common.Address) (*big.Int, error) {
 	acct, err := DB_OPs.GetAccount(nil, addr)
 	if err != nil {
@@ -227,14 +223,53 @@ func ExpectedFeeRecipients(height uint64, signers []config.CertSigner) ([]config
 	return DeriveFeeRecipients(signers, rewardMap, parentBalanceFn)
 }
 
+// Seams over the split's inputs, for tests. Production: the stored
+// certificate of the previous block, the current committed balances, and the
+// data-complete committed tip (the read the ingress and vote gates use).
+var (
+	prevCertSignersFn = PrevBlockCertSigners
+	parentBalanceFn   = parentStateBalanceOf
+	splitTipFn        = DB_OPs.GetLatestDataCompleteBlock
+)
+
+// SetFeeRecipientInputsForTest replaces the previous-block certifier reader,
+// the parent-state balance reader and the committed-tip reader the split is
+// built from, for other packages' tests, and returns a function that restores
+// them. Not for production use.
+func SetFeeRecipientInputsForTest(
+	signers func(prevNumber uint64) ([]config.CertSigner, error),
+	balanceOf func(common.Address) (*big.Int, error),
+	tip func() (uint64, error),
+) (restore func()) {
+	prevSigners, prevBalance, prevTip := prevCertSignersFn, parentBalanceFn, splitTipFn
+	prevCertSignersFn, parentBalanceFn, splitTipFn = signers, balanceOf, tip
+	return func() { prevCertSignersFn, parentBalanceFn, splitTipFn = prevSigners, prevBalance, prevTip }
+}
+
 // ProposalFeeRecipients is the FeeRecipients the sequencer stamps on block
 // height (R4): none below consensus.reward_split_from_height, and from it the
 // split checkFeeRecipients recomputes, from the same inputs through the same
 // functions, so what is built is what every node accepts. FAIL CLOSED: any
 // error aborts the proposal rather than proposing a wrong or half split.
+//
+// From the height the proposal is refused unless this node's committed tip is
+// exactly height-1. The split reads the stored certificate of height-1 and the
+// balances after it; with that block missing, PrevBlockCertSigners reports no
+// certifiers and the split would come out empty (or weighted by older
+// balances), a block every node that has height-1 rejects. Receive and sync
+// check against the same parent state: the receive path admits a block only
+// on top of height-1 (checkLinkage) and sync applies in order. Below the height
+// nothing is read, as before.
 func ProposalFeeRecipients(height uint64) ([]config.FeeRecipient, error) {
 	if !RewardSplitActive(height) {
 		return nil, nil
+	}
+	tip, err := splitTipFn()
+	if err != nil {
+		return nil, fmt.Errorf("block %d carries the reward split: cannot read the committed tip (fail closed): %w", height, err)
+	}
+	if tip != height-1 {
+		return nil, fmt.Errorf("block %d carries the reward split, which is derived from block %d, but this node's committed tip is %d: refusing to propose until block %d is committed", height, height-1, tip, height-1)
 	}
 	signers, err := prevCertSignersFn(height - 1)
 	if err != nil {
@@ -277,20 +312,9 @@ func rewardAddressesForHeight(height uint64) (map[string]string, error) {
 // A genesis parent (prevNumber == 0), a not-yet-persisted parent, or a cert-less
 // (legacy-prefix) parent yields an EMPTY signer set — no split for that block,
 // not an error. A real DB read error or a malformed certificate fails closed.
-// prevCertSignersFn is the certifier reader the build and both validation
-// paths use; a seam for tests (production: PrevBlockCertSigners).
-var prevCertSignersFn = PrevBlockCertSigners
-
-// SetFeeRecipientInputsForTest replaces the previous-block certifier reader and
-// the parent-state balance reader the split is derived from, for other
-// packages' tests, and returns a function that restores both. Not for
-// production use.
-func SetFeeRecipientInputsForTest(signers func(prevNumber uint64) ([]config.CertSigner, error), balanceOf func(common.Address) (*big.Int, error)) (restore func()) {
-	prevSigners, prevBalance := prevCertSignersFn, parentBalanceFn
-	prevCertSignersFn, parentBalanceFn = signers, balanceOf
-	return func() { prevCertSignersFn, parentBalanceFn = prevSigners, prevBalance }
-}
-
+// From consensus.reward_split_from_height the build refuses to run unless the
+// parent is committed (ProposalFeeRecipients), so a not-yet-persisted parent
+// cannot turn into an empty split there.
 func PrevBlockCertSigners(prevNumber uint64) ([]config.CertSigner, error) {
 	if prevNumber == 0 {
 		return nil, nil

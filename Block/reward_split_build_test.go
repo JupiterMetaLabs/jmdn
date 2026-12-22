@@ -2,6 +2,7 @@ package Block
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
 	"gossipnode/config"
@@ -18,13 +19,14 @@ import (
 func TestAttachAVCConsensusFields_RewardSplitByHeight(t *testing.T) {
 	resetSlotAndPeriodStores(t)
 	t.Cleanup(messaging.SetRewardSplitFromHeightForTest(3))
-	reads := 0
+	reads, tip := 0, uint64(2)
 	t.Cleanup(messaging.SetFeeRecipientInputsForTest(
 		func(uint64) ([]config.CertSigner, error) {
 			reads++
 			return []config.CertSigner{{PeerID: "peerA"}}, nil
 		},
 		func(common.Address) (*big.Int, error) { return new(big.Int), nil },
+		func() (uint64, error) { return tip, nil },
 	))
 	bound := common.HexToAddress("0x1111111111111111111111111111111111111111")
 	messaging.SetRewardAddressSource(func() (map[string]string, error) {
@@ -60,14 +62,31 @@ func TestAttachAVCConsensusFields_RewardSplitByHeight(t *testing.T) {
 func TestAttachAVCConsensusFields_RewardSplitFailsClosed(t *testing.T) {
 	resetSlotAndPeriodStores(t)
 	t.Cleanup(messaging.SetRewardSplitFromHeightForTest(2))
+	tip := uint64(1)
 	t.Cleanup(messaging.SetFeeRecipientInputsForTest(
 		func(uint64) ([]config.CertSigner, error) { return []config.CertSigner{{PeerID: "peerA"}}, nil },
 		func(common.Address) (*big.Int, error) { return new(big.Int), nil },
+		func() (uint64, error) { return tip, nil },
 	))
 	messaging.SetRewardAddressSource(nil) // no source wired
+	t.Cleanup(func() { messaging.SetRewardAddressSource(nil) })
 	messaging.DefaultSlotStore.AdvanceOnCommit(0)
 	messaging.DefaultSlotStore.AdvanceOnCommit(1)
-	if err := attachAVCConsensusFields(&config.ZKBlock{BlockNumber: 2}); err == nil {
-		t.Fatal("an underivable split must abort the proposal")
+	if err := attachAVCConsensusFields(&config.ZKBlock{BlockNumber: 2}); err == nil || !strings.Contains(err.Error(), "reward-address source not configured") {
+		t.Fatalf("an underivable split must abort the proposal, got %v", err)
+	}
+
+	// Parent not committed on this node (tip 0 while proposing block 2): the
+	// proposal is refused rather than built with an empty split.
+	messaging.SetRewardAddressSource(func() (map[string]string, error) {
+		return map[string]string{"peerA": "0x1111111111111111111111111111111111111111"}, nil
+	})
+	tip = 0
+	b := &config.ZKBlock{BlockNumber: 2}
+	if err := attachAVCConsensusFields(b); err == nil || !strings.Contains(err.Error(), "refusing to propose until block 1 is committed") {
+		t.Fatalf("a missing parent must refuse the proposal, got %v", err)
+	}
+	if len(b.FeeRecipients) != 0 {
+		t.Fatalf("a refused proposal must not carry a split, got %+v", b.FeeRecipients)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -19,14 +20,29 @@ import (
 // splitEnv drives the reward-split inputs for one test: the activation height,
 // the certifiers of the previous block, the live reward-address source (the
 // unit-test settings have no committee anchoring, so that is the map read) and
-// the parent-state balances. It counts certifier reads so a test can show that
-// no recompute happened.
+// the parent-state balances, and the committed tip the build checks. It counts
+// certifier and tip reads so a test can show that nothing was read. tip < 0
+// means "the parent of the height being built" (the normal case).
 type splitEnv struct {
 	signers     []config.CertSigner
 	signersErr  error
 	balances    map[common.Address]*big.Int
 	balanceErr  error
 	signerReads int
+	tip         int64
+	tipErr      error
+	tipReads    int
+	lastPrev    uint64
+	// buildingTip is the tip reported while tip < 0: set by build() to the
+	// parent of the height it builds.
+	buildingTip uint64
+}
+
+// build is ProposalFeeRecipients(height) on a node whose committed tip is the
+// parent of height (unless env.tip pins another value).
+func (env *splitEnv) build(height uint64) ([]config.FeeRecipient, error) {
+	env.buildingTip = height - 1
+	return ProposalFeeRecipients(height)
 }
 
 func withRewardSplit(t *testing.T, from uint64, rewardByPeer map[string]string) *splitEnv {
@@ -34,11 +50,13 @@ func withRewardSplit(t *testing.T, from uint64, rewardByPeer map[string]string) 
 	env := &splitEnv{
 		signers:  []config.CertSigner{{PeerID: "peerA"}, {PeerID: "peerB"}},
 		balances: map[common.Address]*big.Int{common.HexToAddress(addrA): wei(5)},
+		tip:      -1,
 	}
 	t.Cleanup(SetRewardSplitFromHeightForTest(from))
 	t.Cleanup(SetFeeRecipientInputsForTest(
-		func(uint64) ([]config.CertSigner, error) {
+		func(prev uint64) ([]config.CertSigner, error) {
 			env.signerReads++
+			env.lastPrev = prev
 			return env.signers, env.signersErr
 		},
 		func(a common.Address) (*big.Int, error) {
@@ -49,6 +67,13 @@ func withRewardSplit(t *testing.T, from uint64, rewardByPeer map[string]string) 
 				return b, nil
 			}
 			return new(big.Int), nil
+		},
+		func() (uint64, error) {
+			env.tipReads++
+			if env.tip >= 0 {
+				return uint64(env.tip), env.tipErr
+			}
+			return env.buildingTip, env.tipErr
 		},
 	))
 	rewardAddrSourceMu.RLock()
@@ -109,9 +134,9 @@ func genKey(t *testing.T) *ecdsa.PrivateKey {
 	return k
 }
 
-func expectedAB(t *testing.T, height uint64) []config.FeeRecipient {
+func expectedAB(t *testing.T, env *splitEnv, height uint64) []config.FeeRecipient {
 	t.Helper()
-	fr, err := ProposalFeeRecipients(height)
+	fr, err := env.build(height)
 	if err != nil {
 		t.Fatalf("ProposalFeeRecipients(%d): %v", height, err)
 	}
@@ -151,36 +176,73 @@ func TestRewardSplitActive_ReadsTheSetting(t *testing.T) {
 // height the split derived from the previous block's certifiers.
 func TestProposalFeeRecipients_Boundary(t *testing.T) {
 	env := withRewardSplit(t, 100, boundAB)
-	fr, err := ProposalFeeRecipients(99)
-	if err != nil || fr != nil || env.signerReads != 0 {
-		t.Fatalf("below the height: want no split and no reads, got %+v err=%v reads=%d", fr, err, env.signerReads)
+	env.tip = 5 // far behind: below the height the tip is neither read nor required
+	fr, err := env.build(99)
+	if err != nil || fr != nil || env.signerReads != 0 || env.tipReads != 0 {
+		t.Fatalf("below the height: want no split and no reads, got %+v err=%v certifier reads=%d tip reads=%d", fr, err, env.signerReads, env.tipReads)
 	}
-	fr = expectedAB(t, 100)
+	env.tip = -1
+	fr = expectedAB(t, env, 100)
 	// Sorted by address; weight = 1 + whole JMDN of the parent-state balance.
 	if fr[0].Addr != common.HexToAddress(addrA) || fr[0].Weight != 6 || fr[1].Addr != common.HexToAddress(addrB) || fr[1].Weight != 1 {
 		t.Fatalf("unexpected split %+v", fr)
 	}
 
 	t.Cleanup(SetRewardSplitFromHeightForTest(0))
-	if fr, err := ProposalFeeRecipients(100); err != nil || fr != nil {
+	if fr, err := env.build(100); err != nil || fr != nil {
 		t.Fatalf("height 0 = off: want no split, got %+v err=%v", fr, err)
 	}
 }
 
 func TestProposalFeeRecipients_FailsClosed(t *testing.T) {
 	env := withRewardSplit(t, 100, nil) // no reward-address source wired
-	if _, err := ProposalFeeRecipients(100); err == nil {
-		t.Fatal("an unset reward-address source must abort the build")
+	if _, err := env.build(100); err == nil || !strings.Contains(err.Error(), "reward-address source not configured") {
+		t.Fatalf("an unset reward-address source must abort the build, got %v", err)
 	}
 	SetRewardAddressSource(func() (map[string]string, error) { return boundAB, nil })
 	env.signersErr = errors.New("db down")
-	if _, err := ProposalFeeRecipients(100); err == nil {
-		t.Fatal("a certifier read error must abort the build")
+	if _, err := env.build(100); err == nil || !strings.Contains(err.Error(), "reading prev-block certifiers") {
+		t.Fatalf("a certifier read error must abort the build, got %v", err)
 	}
 	env.signersErr = nil
 	env.balanceErr = errors.New("db down")
-	if _, err := ProposalFeeRecipients(100); err == nil {
-		t.Fatal("a balance read error must abort the build")
+	if _, err := env.build(100); err == nil || !strings.Contains(err.Error(), "balance read") {
+		t.Fatalf("a balance read error must abort the build, got %v", err)
+	}
+}
+
+// From the height the build runs only on top of the block it pays: a node
+// whose committed tip is not height-1 (parent missing, or a stale height)
+// refuses the proposal instead of deriving an empty or stale split; a tip
+// read error refuses too. Below the height the tip plays no part.
+func TestProposalFeeRecipients_RequiresParentCommitted(t *testing.T) {
+	env := withRewardSplit(t, 100, boundAB)
+	for _, tip := range []int64{98, 50, 0, 100, 101} {
+		env.tip = tip
+		reads := env.signerReads
+		fr, err := ProposalFeeRecipients(100)
+		if err == nil || fr != nil || !strings.Contains(err.Error(), "refusing to propose until block 99 is committed") {
+			t.Fatalf("tip %d: want a refusal naming block 99, got %+v err=%v", tip, fr, err)
+		}
+		if env.signerReads != reads {
+			t.Fatalf("tip %d: no certifier may be read once the tip is wrong", tip)
+		}
+	}
+	env.tip, env.tipErr = 99, errors.New("marker unreadable")
+	if _, err := ProposalFeeRecipients(100); err == nil || !strings.Contains(err.Error(), "cannot read the committed tip") {
+		t.Fatalf("a tip read error must refuse the proposal, got %v", err)
+	}
+	env.tipErr = nil
+	fr, err := ProposalFeeRecipients(100)
+	if err != nil || len(fr) != 2 || env.lastPrev != 99 {
+		t.Fatalf("tip 99: want the split of block 99's certifiers, got %+v err=%v prev=%d", fr, err, env.lastPrev)
+	}
+
+	// Below the height: same as before the split existed, whatever the tip.
+	env.tip, env.tipErr = 3, errors.New("marker unreadable")
+	tipReads := env.tipReads
+	if fr, err := ProposalFeeRecipients(99); err != nil || fr != nil || env.tipReads != tipReads {
+		t.Fatalf("below the height the tip must not be read or required, got %+v err=%v", fr, err)
 	}
 }
 
@@ -221,17 +283,17 @@ func TestValidateRemoteBlock_RewardSplitAtHeight(t *testing.T) {
 	env := withRewardSplit(t, 100, boundAB)
 
 	for _, h := range []uint64{100, 101} {
-		if rej := receive(t, splitBlock(t, key, h, expectedAB(t, h))); rej != nil {
+		if rej := receive(t, splitBlock(t, key, h, expectedAB(t, env, h))); rej != nil {
 			t.Fatalf("height %d: the built split must be accepted, got %s: %v", h, rej.reason, rej.err)
 		}
 	}
 
-	tampered := expectedAB(t, 100)
+	tampered := expectedAB(t, env, 100)
 	tampered[0].Weight++
 	if rej := receive(t, splitBlock(t, key, 100, tampered)); rej == nil || rej.reason != "feerecipients_mismatch" {
 		t.Fatalf("tampered weight: want feerecipients_mismatch, got %v", rej)
 	}
-	redirected := expectedAB(t, 100)
+	redirected := expectedAB(t, env, 100)
 	redirected[1].Addr = common.HexToAddress(addrC)
 	if rej := receive(t, splitBlock(t, key, 100, redirected)); rej == nil || rej.reason != "feerecipients_mismatch" {
 		t.Fatalf("redirected recipient: want feerecipients_mismatch, got %v", rej)
@@ -271,7 +333,7 @@ func TestRewardSplit_BuildMatchesRecomputeAcrossWholeJMDNBoundary(t *testing.T) 
 	justBelow := new(big.Int).Sub(wei(3), big.NewInt(1))
 	env.balances[common.HexToAddress(addrA)] = justBelow
 
-	built, err := ProposalFeeRecipients(100)
+	built, err := env.build(100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +366,7 @@ func TestSyncedBlock_RewardSplitByHeight(t *testing.T) {
 		t.Fatalf("sync: no recompute below the height, got %d certifier reads", env.signerReads)
 	}
 
-	if err := syncApplyChecks(t, splitBlock(t, key, 100, expectedAB(t, 100))); err != nil {
+	if err := syncApplyChecks(t, splitBlock(t, key, 100, expectedAB(t, env, 100))); err != nil {
 		t.Fatalf("sync: matching split at the height must pass, got %v", err)
 	}
 	if err := syncApplyChecks(t, splitBlock(t, key, 100, nil)); err == nil || !strings.Contains(err.Error(), "do not match the recomputed split") {
@@ -313,6 +375,76 @@ func TestSyncedBlock_RewardSplitByHeight(t *testing.T) {
 	SetRewardAddressSource(nil)
 	if err := syncApplyChecks(t, splitBlock(t, key, 100, nil)); err == nil || !strings.Contains(err.Error(), "cannot derive expected fee recipients") {
 		t.Fatalf("sync: unset source must fail closed, got %v", err)
+	}
+}
+
+// With committee anchoring configured, as ValidateRewardSplitConfig requires,
+// every split block reads its reward addresses from the anchored snapshot of
+// period(N-1) (AnchoredRewardAddressesForHeight), never from the live source,
+// which stays unset here. Build, the receive path's two FeeRecipients steps
+// (validateBlockContents before the certificate, checkFeeRecipients after it)
+// and sync agree at H; once that period's anchor record is gone, every one of
+// them fails closed (feerecipients_underivable on receive). The certificate
+// step of validateRemoteBlock is left out: at an anchored height it is checked
+// against the seated committee, covered by committee_anchor_test.go.
+func TestRewardSplit_AnchoredRewardMapAtHeight(t *testing.T) {
+	key := genKey(t)
+	anchor := withAnchoring(t, 860) // first anchor 860, L = 20: heights >= 880 anchored
+	snap := signedSnapshot(t, anchor.auth, 500, 5, 0)
+	if err := RecordCommitteeAnchor(anchorBlockFor(t, 860, 900, snap)); err != nil {
+		t.Fatal(err)
+	}
+	env := withRewardSplit(t, 885, nil) // live reward-address source UNSET
+	env.signers = []config.CertSigner{{PeerID: "peer-000"}, {PeerID: "peer-002"}, {PeerID: "peer-not-in-snapshot"}}
+	addr1, addr3 := common.HexToAddress(fmt.Sprintf("0x%040x", 1)), common.HexToAddress(fmt.Sprintf("0x%040x", 3))
+	env.balances = map[common.Address]*big.Int{addr3: wei(7)}
+
+	if _, handled, err := AnchoredRewardAddressesForHeight(884); !handled || err != nil {
+		t.Fatalf("fixture: period of block 884 must be anchored (handled=%v err=%v)", handled, err)
+	}
+	built, err := env.build(885)
+	if err != nil {
+		t.Fatalf("build at H from the anchored map: %v", err)
+	}
+	want := []config.FeeRecipient{{Addr: addr1, Weight: 1}, {Addr: addr3, Weight: 8}}
+	if !FeeRecipientsEqual(built, want) {
+		t.Fatalf("build: want the anchored snapshot's addresses %+v, got %+v", want, built)
+	}
+
+	b := splitBlock(t, key, 885, built)
+	if rej := validateBlockContents(context.Background(), b); rej != nil {
+		t.Fatalf("receive (contents): %s: %v", rej.reason, rej.err)
+	}
+	if rej := checkFeeRecipients(b); rej != nil {
+		t.Fatalf("receive (R5): the built split must match the recompute, got %s: %v", rej.reason, rej.err)
+	}
+	if err := syncApplyChecks(t, b); err != nil {
+		t.Fatalf("sync: the built split must match the recompute, got %v", err)
+	}
+	tampered := splitBlock(t, key, 885, []config.FeeRecipient{{Addr: addr1, Weight: 1}})
+	if rej := checkFeeRecipients(tampered); rej == nil || rej.reason != "feerecipients_mismatch" {
+		t.Fatalf("receive: a split dropping a recipient must be refused, got %v", rej)
+	}
+	if err := syncApplyChecks(t, tampered); err == nil || !strings.Contains(err.Error(), "do not match the recomputed split") {
+		t.Fatalf("sync: a split dropping a recipient must be refused, got %v", err)
+	}
+
+	// The anchor record of period(H-1) is gone (no memory, no KV, no stored
+	// anchor block): no node may fall back to anything else.
+	anchorMu.Lock()
+	anchorRecords = map[uint64]*anchorRecord{}
+	anchorMu.Unlock()
+	anchor.mu.Lock()
+	anchor.kv = map[uint64][]byte{}
+	anchor.mu.Unlock()
+	if _, err := env.build(885); err == nil || !errors.Is(err, ErrCommitteeAnchorMissing) {
+		t.Fatalf("build: a missing anchor record must abort the proposal, got %v", err)
+	}
+	if rej := checkFeeRecipients(b); rej == nil || rej.reason != "feerecipients_underivable" {
+		t.Fatalf("receive: a missing anchor record must give feerecipients_underivable, got %v", rej)
+	}
+	if err := syncApplyChecks(t, b); err == nil || !strings.Contains(err.Error(), "cannot derive expected fee recipients") {
+		t.Fatalf("sync: a missing anchor record must fail closed, got %v", err)
 	}
 }
 
