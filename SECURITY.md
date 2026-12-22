@@ -70,11 +70,20 @@ We request a **90-day disclosure window** from initial report to allow adequate 
 
 We are launching a formal bug bounty program. Until it is live, we commit to:
 
-- **Credit** — All valid reports will be acknowledged in our security hall of fame (with reporter consent)
+- **Credit** — All valid reports will be acknowledged in our [Security Hall of Fame](#security-hall-of-fame) (with reporter consent)
 - **Good Faith** — We will not pursue legal action against researchers who follow responsible disclosure
 - **Coordination** — We will work with reporters on disclosure timing
 
 Details and reward tiers will be published at [jmdt.io](https://jmdt.io) once the program launches.
+
+## Security Hall of Fame
+
+We thank the researchers below for reporting vulnerabilities responsibly. A reporter is listed only with their consent, and only after the fix has been released and deployed. Reports of the same issue are credited to each reporter, in the order they were received.
+
+| Researcher | Reported | Findings | Fixed in |
+|------------|----------|----------|----------|
+
+To be listed, report through [security@jupitermeta.io](mailto:security@jupitermeta.io) and follow the coordinated disclosure process above.
 
 ## Supported Versions
 
