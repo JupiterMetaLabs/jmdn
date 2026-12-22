@@ -52,8 +52,10 @@ EXPECT_HEIGHT="${EXPECT_HEIGHT:-22454}"
 # from the config template (never set here, so the template stays the single
 # source); the run stops before writing the node config when the template
 # differs. Bump with JMDN_REF in the PR that prepares each tag. A key missing
-# from the template counts as 0, its default.
-EXPECT_CONSENSUS="${EXPECT_CONSENSUS:-contract_value_rules_height=29050 tx_gas_rules_height=0 header_binding_from_height=24800 compact_certificate_from_height=22500 period_cap_raise_from_height=22464 evm_unstamped_account_revert_height=22464}"
+# from the template counts as 0, its default. reward_split_from_height stays 0
+# here until the network's activation height is chosen; set it then, in the
+# same change as the template.
+EXPECT_CONSENSUS="${EXPECT_CONSENSUS:-contract_value_rules_height=29050 tx_gas_rules_height=0 header_binding_from_height=24800 compact_certificate_from_height=22500 period_cap_raise_from_height=22464 evm_unstamped_account_revert_height=22464 reward_split_from_height=0}"
 EXPECT_PGDUMP_SHA="${EXPECT_PGDUMP_SHA:-14de757ab98a853dd710c4a4f13fbf138d29fffc9424d5fff9ac72d170798f36}"
 EXPECT_TAR_SHA="${EXPECT_TAR_SHA:-fb4d331d07ad38ce1e04ff86f43730c372c5e8f4a92636f4fcb7ce4f8b992fcd}"
 CANARY_PEER_ID="12D3KooWFci5zowS2aWhTPxY89HxqzAZ6gGtr4BEo9dzrCJfPuD2"
@@ -263,6 +265,10 @@ for pair in os.environ["EXPECT"].split():
     got = c.get(key, 0)
     if str(got) != want:
         bad.append(f"consensus.{key}: template has {got!r}, this release needs {want}")
+# Keys jmdn refuses to start with (config/settings/loader.go removedKeys).
+for key, use in (("reward_split_enabled", "reward_split_from_height"),):
+    if key in c:
+        bad.append(f"consensus.{key}: removed, jmdn refuses to start with it; remove it and use consensus.{use}")
 print("\n".join(bad))
 PY
 ) || die "could not read consensus heights from $CANARY_YAML"

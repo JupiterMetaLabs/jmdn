@@ -259,6 +259,16 @@ consensus:
   # gas. A block with a transaction that breaks a rule is invalid.
   # Fleet-agreed, like contract_value_rules_height. 0 = off.
   tx_gas_rules_height: 0
+  # From this height on, each block pays its gas-fee share to the reward
+  # addresses of the validators that certified the previous block (weighted by
+  # balance, read from the chain-anchored committee snapshot), and every node
+  # checks that split; below it a block carries no split. Fleet-agreed: every
+  # node that applies blocks (sequencer, validators, RPC and exchange nodes)
+  # carries the same value, a height not yet reached, and it never changes
+  # once reached. Needs header binding, committee anchoring and compact
+  # certificates active before it (checked at start). 0 = off. Replaces the
+  # removed reward_split_enabled, which now stops jmdn at start.
+  reward_split_from_height: 0
   # Migration only: follow the mainnet sequencer that still runs the main
   # branch. Legacy blocks (<= until_height; all while 0) are accepted only from
   # main_sequencer (full multiaddr with /p2p/<id>); missed blocks are fetched
