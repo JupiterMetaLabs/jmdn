@@ -940,12 +940,13 @@ func main() {
 	// import config/settings) so it is stamped onto — and signed into — the peer
 	// record when this node registers with the seed. Empty = no reward claim.
 	seednode.SetRewardAddress(cfg.Consensus.RewardAddress)
-	// Reward-split safety has no boot-time flag coupling. On the gossip receive
-	// path (messaging.validateRemoteBlock) checkFeeRecipients recomputes
-	// FeeRecipients from the stored parent block's certificate and rejects a
-	// mismatch; FeeRecipients is NOT part of the ConsensusHash preimage, so that
-	// recompute is its only defence there. (D-40: the former JMDN_M2B_HASH gate
-	// checked nothing and was removed.)
+	// The reward split itself starts at consensus.reward_split_from_height
+	// (0 = off). From that
+	// height every node recomputes FeeRecipients on the live receive path and on
+	// catch-up sync (checkFeeRecipients) and rejects a mismatch, and the
+	// required header binding puts FeeRecipients in the ConsensusHash preimage
+	// the committee signs. (D-40: the former JMDN_M2B_HASH gate checked nothing
+	// and was removed.)
 
 	// SEC-03 (consensus extension): in a production posture, REFUSE to boot if
 	// any fail-open consensus hardening flag has been disabled. "Production" here
@@ -2310,8 +2311,9 @@ func main() {
 	// Wire the authenticated committee sources at STARTUP whenever we have a
 	// seednode AND either a pinned authority OR catchup. The pin branch guarantees
 	// the reward-address + eligibility sources are set before the first
-	// attachAVCConsensusFields on the sequencer too (otherwise reward_split_enabled
-	// fails every block closed until the lazy NewConsensus wiring runs). Idempotent
+	// attachAVCConsensusFields on the sequencer too (otherwise, at a height where
+	// the split reads it, every block fails closed until the lazy NewConsensus
+	// wiring runs). Idempotent
 	// with Sequencer/consensus_statemachine.go's NewConsensus wiring — same pinned,
 	// authenticated snapshot. The `|| EnableCatchup` arm preserves the prior
 	// empty-pin TOFU read path for catchup nodes (CommitteeSourcesAuto pin-or-TOFU).
@@ -2363,9 +2365,11 @@ func main() {
 			// Eligibility + reward-address sources from the SAME committeeSource
 			// (SAME cached, verified snapshot), so buddy staking-reward fee
 			// distribution (R4/R5) derives from the identical authenticated snapshot
-			// as vote eligibility. The reward source is a no-op unless
-			// consensus.reward_split_enabled is on; when it is, R5's recompute needs
-			// this map, and leaving it unset would (correctly) fail closed.
+			// as vote eligibility. The reward source is read only for a split
+			// block (from consensus.reward_split_from_height) whose previous
+			// block's selection period is not chain-anchored; the boot check
+			// requires that period to be anchored, so a split block reads the
+			// anchored map instead. Left unset, such a read fails closed.
 			elFn, rewardFn := elCli.CommitteeSourcesAuto(
 				cfg.Consensus.SeedAuthorityBLSPub,
 				cfg.Consensus.CommitteeEpochSeconds,
@@ -2404,8 +2408,8 @@ func main() {
 		// This was previously left to Sequencer.NewConsensus on the theory that
 		// the sequencer "wires its own pinned source in the block-production
 		// path". That path wires it too late: Block.processZKBlock calls
-		// attachAVCConsensusFields — which needs the reward source whenever
-		// consensus.reward_split_enabled is on — BEFORE it constructs the
+		// attachAVCConsensusFields — which can need the reward source for a
+		// split block (consensus.reward_split_from_height) — BEFORE it constructs the
 		// Consensus. The first block therefore failed with "reward-address source
 		// not configured (fail closed)" and returned 503 before NewConsensus ran,
 		// so the source was never wired for the life of the process and every
@@ -2416,8 +2420,8 @@ func main() {
 			log.Info().Msg("[Committee] eligibility + reward-address sources wired on sequencer at startup (pinned committee snapshot)")
 		} else {
 			log.Warn().
-				Bool("reward_split_enabled", cfg.Consensus.RewardSplitEnabled).
-				Msg("[Committee] sequencer has no pinned consensus.seed_authority_bls_pub (or no network.seednode) — reward-address source stays UNSET; with reward_split_enabled on, every block fails closed at attachAVCConsensusFields")
+				Uint64("reward_split_from_height", cfg.Consensus.RewardSplitFromHeight).
+				Msg("[Committee] sequencer has no pinned consensus.seed_authority_bls_pub (or no network.seednode) — live reward-address source stays UNSET; a split block whose reward addresses cannot be read from a chain-anchored snapshot fails closed at attachAVCConsensusFields")
 		}
 	}
 

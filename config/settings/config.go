@@ -725,13 +725,22 @@ type ConsensusSettings struct {
 	// Validated with common.IsHexAddress at boot (see ValidateRewardAddress).
 	RewardAddress string `mapstructure:"reward_address" yaml:"reward_address"`
 
-	// RewardSplitEnabled is the master switch for buddy staking rewards: when on,
-	// the sequencer populates ZKBlock.FeeRecipients from the block's cert signers
-	// (weighted by each bound reward address's parent-state balance) and EVERY
-	// node recomputes+validates that split on receive. Consensus-critical and
-	// must be identical network-wide — coordinate the flip. Default OFF = today's
-	// behaviour (empty FeeRecipients → single coinbase credit).
-	RewardSplitEnabled bool `mapstructure:"reward_split_enabled" yaml:"reward_split_enabled"`
+	// RewardSplitFromHeight: from this block height on, a block's FeeRecipients
+	// (buddy staking rewards, docs/STAKING-REWARDS-DESIGN.md) pays the YES
+	// signers of the previous block's stored certificate, weighted by the
+	// balance of each one's bound reward address; the sequencer builds the
+	// split and every node that applies the block (live receive and catch-up
+	// sync) recomputes it and rejects a mismatch. Below the height a block must
+	// carry an empty split (single coinbase credit), so history is never
+	// re-checked against today's reward addresses.
+	//
+	// A FLEET-AGREED consensus parameter: every node that applies blocks must
+	// carry the same value, set in one coordinated upgrade, to a height the
+	// chain has not reached yet, and it must never change once reached. 0 (the
+	// default) = off.
+	// Replaces the removed boolean consensus.reward_split_enabled, which a
+	// node now refuses to start with (loader.go).
+	RewardSplitFromHeight uint64 `mapstructure:"reward_split_from_height" yaml:"reward_split_from_height"`
 
 	// Flags are the consensus/committee rollout switches that used to be
 	// env-only (JMDN_* read at package init). Each key here has a legacy env

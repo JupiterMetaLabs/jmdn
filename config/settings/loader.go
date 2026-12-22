@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -107,15 +108,17 @@ func Load() (*NodeConfig, error) {
 		"checkpoint.enabled":          "JMDN_CHECKPOINT_ENABLED",
 		"checkpoint.boot_fail_closed": "JMDN_CHECKPOINT_BOOT_FAIL_CLOSED",
 		"checkpoint.cadence_blocks":   "JMDN_CHECKPOINT_CADENCE_BLOCKS",
-		// Buddy staking rewards (default-off). Same nested-key reason.
-		"consensus.reward_address":       "JMDN_CONSENSUS_REWARD_ADDRESS",
-		"consensus.reward_split_enabled": "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
+		// Buddy staking rewards (off until reward_split_from_height). Same
+		// nested-key reason.
+		"consensus.reward_address":           "JMDN_CONSENSUS_REWARD_ADDRESS",
+		"consensus.reward_split_from_height": "JMDN_CONSENSUS_REWARD_SPLIT_FROM_HEIGHT",
 		// Authenticated committee snapshot source. Required by the SEQUENCER to
-		// wire the reward-address source (Sequencer/consensus_statemachine.go gates
-		// both eligibility and reward wiring on seed_authority_bls_pub != "" &&
-		// seednode != ""). Without these, reward_split_enabled fails every block
-		// closed ("reward-address source not configured"). Same nested-key reason
-		// as above — AutomaticEnv does not reach nested keys through Unmarshal.
+		// wire the committee sources (Sequencer/consensus_statemachine.go gates
+		// eligibility and reward-address wiring on seed_authority_bls_pub != "" &&
+		// seednode != ""); the pinned key also verifies the chain-anchored
+		// snapshots the reward split reads from reward_split_from_height. Same
+		// nested-key reason as above — AutomaticEnv does not reach nested keys
+		// through Unmarshal.
 		"consensus.seed_authority_bls_pub": "JMDN_CONSENSUS_SEED_AUTHORITY_BLS_PUB",
 		"network.seednode":                 "JMDN_NETWORK_SEEDNODE",
 		// The epoch-clock divisor MUST equal the seed's (unix/seconds). A mismatch
@@ -128,6 +131,13 @@ func Load() (*NodeConfig, error) {
 		if err := v.BindEnv(key, env); err != nil {
 			return nil, fmt.Errorf("binding %s: %w", env, err)
 		}
+	}
+
+	// A removed key must stop the node rather than be ignored: viper drops
+	// unknown keys silently, so without this a stale setting would quietly
+	// mean "off" on this node while the rest of the fleet runs it.
+	if err := refuseRemovedKeys(v); err != nil {
+		return nil, err
 	}
 
 	// 6. Unmarshal into struct
@@ -185,6 +195,48 @@ func LockingFromHeight() uint64 {
 		return 0
 	}
 	return Get().Consensus.LockingFromHeight
+}
+
+// RewardSplitFromHeight returns consensus.reward_split_from_height, or 0
+// before config is loaded. The single read behind messaging.RewardSplitActive
+// and its boot check, like LockingFromHeight.
+func RewardSplitFromHeight() uint64 {
+	if !IsLoaded() {
+		return 0
+	}
+	return Get().Consensus.RewardSplitFromHeight
+}
+
+// removedKey is a configuration key this release no longer accepts, with the
+// environment variable that used to set it and what replaces it.
+type removedKey struct {
+	key, env, use string
+}
+
+// removedKeys lists keys whose presence must stop the node. Each is a
+// consensus setting whose meaning changed: honouring it, or ignoring it, could
+// put this node on a different rule from the rest of the fleet.
+var removedKeys = []removedKey{
+	{
+		key: "consensus.reward_split_enabled",
+		env: "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
+		use: "consensus.reward_split_from_height (0 = off; otherwise the activation height agreed for the network, identical on every node)",
+	},
+}
+
+// refuseRemovedKeys returns an error naming the replacement when a removed key
+// is set in the config file or its environment variable is present (even
+// empty). IsSet is not used for the file: it also reports defaults.
+func refuseRemovedKeys(v *viper.Viper) error {
+	for _, r := range removedKeys {
+		if v.InConfig(r.key) {
+			return fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, v.ConfigFileUsed(), r.use)
+		}
+		if _, ok := os.LookupEnv(r.env); ok {
+			return fmt.Errorf("environment variable %s (%s) is no longer supported: remove it and set %s", r.env, r.key, r.use)
+		}
+	}
+	return nil
 }
 
 // setDefaults maps DefaultConfig values into viper keys so that
@@ -361,7 +413,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.max_validators", d.Consensus.MaxValidators)
 	v.SetDefault("consensus.p2p", d.Consensus.P2P)
 	v.SetDefault("consensus.reward_address", d.Consensus.RewardAddress)
-	v.SetDefault("consensus.reward_split_enabled", d.Consensus.RewardSplitEnabled)
+	v.SetDefault("consensus.reward_split_from_height", d.Consensus.RewardSplitFromHeight)
 	// Consensus flags (YAML home for the former env-only switches). Registering
 	// them also makes the viper-derived JMDN_CONSENSUS_FLAGS_<KEY> env names
 	// work; the LEGACY names (JMDN_COMMITTEE_V2 etc.) are honoured by

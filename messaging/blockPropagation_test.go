@@ -409,13 +409,11 @@ func TestValidateRemoteBlock(t *testing.T) {
 	})
 }
 
-// FeeRecipients is not committed to by the canonical block hash and is not
-// credited by the catch-up (FastsyncV2) apply path, so a block carrying it would
-// diverge silently between live and catch-up nodes. validateRemoteBlock must
-// refuse such a block fail-closed until it is hash-bound and catch-up-threaded.
-// The block is otherwise well-formed (canonical hash + quorum
-// cert), so the ONLY reason to reject is the FeeRecipients guard — proving it
-// fires ahead of the passing signature/certificate checks.
+// With consensus.reward_split_from_height at its default 0 (off) no block may
+// carry FeeRecipients, so validateRemoteBlock must refuse one that does. The
+// block is otherwise well-formed (canonical hash + quorum cert), so the ONLY
+// reason to reject is the FeeRecipients rule — proving it fires ahead of the
+// passing signature/certificate checks. Per-height cases: reward_split_test.go.
 func TestValidateRemoteBlock_FeeRecipientsRejected(t *testing.T) {
 	resetEquivocation()
 	ctx := context.Background()

@@ -54,14 +54,23 @@ func ValidateSyncedBlockContents(ctx context.Context, b *config.ZKBlock) error {
 	return nil
 }
 
+// FeeRecipients rule on sync, by the block's own height, as on the live path:
+// below consensus.reward_split_from_height ValidateSyncedBlockContents rejects a
+// non-empty split (validateBlockContents → checkNoFeeRecipients) and nothing is
+// recomputed, so replaying history never compares old blocks with reward
+// addresses bound later; from it FinalizeSyncedBlockChecks recomputes the split.
+// Sync applies blocks strictly in order, so the recompute reads the same
+// parent-state balances and stored parent certificate as a live node did.
+
 // FinalizeSyncedBlockChecks runs the checks that follow certificate
-// verification on the live path: FeeRecipients recomputation (when the reward
-// split is enabled) and the durable one-block-per-height equivocation record.
+// verification on the live path: FeeRecipients recomputation (from
+// consensus.reward_split_from_height) and the durable one-block-per-height
+// equivocation record.
 func FinalizeSyncedBlockChecks(b *config.ZKBlock) error {
 	if b == nil {
 		return errors.New("nil block")
 	}
-	if rewardSplitEnabled() {
+	if RewardSplitActive(b.BlockNumber) {
 		if rej := checkFeeRecipients(b); rej != nil {
 			return rej.err
 		}
