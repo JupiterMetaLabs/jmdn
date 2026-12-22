@@ -33,35 +33,30 @@ grpcurl -plaintext $PROTO \
 # - contract.abi
 
 ================================================================================
-2. DEPLOY CONTRACT (WITH ABI) ✅
+2. DEPLOY CONTRACT
+================================================================================
+
+The DeployContract RPC is retired: it answers Unimplemented. Deploy the
+compiled bytecode as a signed contract-creation transaction through the
+JSON-RPC facade (eth_sendRawTransaction), for example with Foundry's cast
+(see docs/quickstart-foundry.md for forge create from source):
+
+cast send --create "$BYTECODE" \
+  --rpc-url http://localhost:8545 \
+  --private-key <DEPLOYER_PRIVATE_KEY>
+
+# Constructor arguments follow the bytecode, e.g.
+#   cast send --create "$BYTECODE" "constructor(string)" "Hello" ...
+# The receipt's contractAddress is the deployed address. The transaction
+# carries no ABI, so the contract's stored ABI may be empty.
+
+================================================================================
+3. GET CONTRACT CODE
 ================================================================================
 
 grpcurl -plaintext $PROTO \
   -d '{
-    "caller": "0x1234567890123456789012345678901234567890",
-    "bytecode": "0x60c0604052600d60809081526c48656c6c6f2c20576f726c642160981b60a05260009061002c90826100eb565b5034801561003957600080fd5b506101ad565b634e487b7160e01b600052604160045260246000fd5b600181811c9082168061006957607f821691505b60208210810361008957634e487b7160e01b600052602260045260246000fd5b50919050565b601f8211156100e657828211156100e657806000526020600020601f840160051c60208510156100bd575060005b90810190601f840160051c0360005b818110156100e2576000838201556001016100cc565b5050505b505050565b81516001600160401b038111156101045761010461003f565b610118816101128454610055565b8461008f565b6020601f82116001811461014c57600083156101345750848201515b600019600385901b1c1916600184901b1784556101a6565b600084815260208120601f198516915b8281101561017c578785015182556020948501946001909201910161015c565b508482101561019a5786840151600019600387901b60f8161c191681555b505060018360011b0184555b5050505050565b6103b8806101bc6000396000f3fe608060405234801561001057600080fd5b50600436106100365760003560e01c8063368b87721461003b578063e21f37ce14610050575b600080fd5b61004e610049366004610122565b61006e565b005b61005861007e565b60405161006591906101db565b60405180910390f35b600061007a82826102bf565b5050565b6000805461008b90610229565b80601f01602080910402602001604051908101604052809291908181526020018280546100b790610229565b80156101045780601f106100d957610100808354040283529160200191610104565b820191906000526020600020905b8154815290600101906020018083116100e757829003601f168201915b505050505081565b634e487b7160e01b600052604160045260246000fd5b60006020828403121561013457600080fd5b813567ffffffffffffffff81111561014b57600080fd5b8201601f8101841361015c57600080fd5b803567ffffffffffffffff8111156101765761017661010c565b604051601f8201601f19908116603f0116810167ffffffffffffffff811182821017156101a5576101a561010c565b6040528181528282016020018610156101bd57600080fd5b81602084016020830137600091810160200191909152949350505050565b602081526000825180602084015260005b8181101561020957602081860181015160408684010152016101ec565b506000604082850101526040601f19601f83011684010191505092915050565b600181811c9082168061023d57607f821691505b60208210810361025d57634e487b7160e01b600052602260045260246000fd5b50919050565b601f8211156102ba57828211156102ba57806000526020600020601f840160051c6020851015610291575060005b90810190601f840160051c0360005b818110156102b6576000838201556001016102a0565b5050505b505050565b815167ffffffffffffffff8111156102d9576102d961010c565b6102ed816102e78454610229565b84610263565b6020601f82116001811461032157600083156103095750848201515b600019600385901b1c1916600184901b17845561037b565b600084815260208120601f198516915b828110156103515787850151825560209485019460019092019101610331565b508482101561036f5786840151600019600387901b60f8161c191681555b505060018360011b0184555b505050505056fea264697066735822122012dc9712a4b698eb11dffca54c662ccddf19d93ae7424860535beb686c85895864736f6c63430008210033",
-    "abi": "[{\"inputs\":[],\"name\":\"message\",\"outputs\":[{\"internalType\":\"string\",\"name\":\"\",\"type\":\"string\"}],\"stateMutability\":\"view\",\"type\":\"function\"},{\"inputs\":[{\"internalType\":\"string\",\"name\":\"newMessage\",\"type\":\"string\"}],\"name\":\"setMessage\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"}]",
-    "gas_limit": 3000000,
-    "value": "0x00"
-  }' \
-  localhost:15056 \
-  smartcontract.SmartContractService/DeployContract
-
-# Example with actual values:
-# "caller": "0x1234567890123456789012345678901234567890"
-# "bytecode": "0x60c0604052600d60809081526c48656c6c6f2c20..."
-# "abi": "[{\"inputs\":[],\"name\":\"message\",\"outputs\":[{\"internalType\":\"string\",\"name\":\"\",\"type\":\"string\"}],\"stateMutability\":\"view\",\"type\":\"function\"}]"
-
-# Save the response! You'll need:
-# - result.contractAddress (grpcurl prints field names in camelCase)
-
-================================================================================
-3. GET CONTRACT CODE (Verify ABI was stored)
-================================================================================
-
-grpcurl -plaintext $PROTO \
-  -d '{
-    "contract_address": "YOUR_CONTRACT_ADDRESS_FROM_DEPLOY"
+    "contract_address": "YOUR_CONTRACT_ADDRESS_FROM_THE_DEPLOY_RECEIPT"
   }' \
   localhost:15056 \
   smartcontract.SmartContractService/GetContractCode
@@ -71,7 +66,7 @@ grpcurl -plaintext $PROTO \
 
 # This should return:
 # - code (runtime bytecode)
-# - metadata.abi (the ABI you stored!)
+# - metadata.abi (may be empty: a signed deployment transaction carries no ABI)
 # - metadata.block_number and metadata.timestamp (when it was deployed)
 
 ================================================================================
@@ -208,7 +203,7 @@ TIPS:
    grpcurl -plaintext $PROTO localhost:15056 list
 
 5. Describe a method:
-   grpcurl -plaintext $PROTO localhost:15056 describe smartcontract.SmartContractService.DeployContract
+   grpcurl -plaintext $PROTO localhost:15056 describe smartcontract.SmartContractService.CompileContract
 
 ================================================================================
 COMPLETE WORKFLOW EXAMPLE:
@@ -221,17 +216,14 @@ grpcurl -plaintext $PROTO -d '{"source_code":"..."}' localhost:15056 smartcontra
 BYTECODE=$(cat compile.json | jq -r '.contract.bytecode')
 ABI=$(cat compile.json | jq -r '.contract.abi')
 
-# Step 3: Deploy with ABI
-# The ABI is JSON text inside a string field, so build the request with jq
-# (pasting $ABI into a hand-written JSON string breaks on its quotes).
-jq -n --arg c "0x123..." --arg b "$BYTECODE" --arg a "$ABI" \
-  '{caller:$c, bytecode:$b, abi:$a, gas_limit:3000000, value:"0x00"}' \
-  | grpcurl -plaintext $PROTO -d @ localhost:15056 smartcontract.SmartContractService/DeployContract > deploy.json
+# Step 3: Deploy as a signed transaction through the JSON-RPC facade
+# (DeployContract is retired)
+cast send --create "$BYTECODE" --rpc-url http://localhost:8545 --private-key <DEPLOYER_PRIVATE_KEY> --json > deploy.json
 
-# Step 4: Get contract address
-CONTRACT_ADDR=$(cat deploy.json | jq -r '.result.contractAddress')
+# Step 4: Get contract address from the receipt
+CONTRACT_ADDR=$(cat deploy.json | jq -r '.contractAddress')
 
-# Step 5: Verify ABI stored
+# Step 5: Verify the code is stored
 grpcurl -plaintext $PROTO -d "{\"contract_address\":\"$CONTRACT_ADDR\"}" localhost:15056 smartcontract.SmartContractService/GetContractCode
 
 ================================================================================

@@ -141,7 +141,8 @@ The module uses an **Ethereum-style StateDB** architecture:
 
 > The `DeployContract` RPC is retired and answers `Unimplemented`. Deploy a contract
 > by sending a signed contract-creation transaction with `eth_sendRawTransaction` on
-> the JSON-RPC facade; the block-processing steps below (4 onwards) are unchanged.
+> the JSON-RPC facade (steps 1-3 below are the retired path); the block-processing
+> steps (4 onwards) are unchanged.
 
 **File Flow:**
 
@@ -556,28 +557,24 @@ DecodeFunctionOutput(DecodeFunctionOutputRequest) → DecodeFunctionOutputRespon
 ### Deploying a Contract
 
 `DeployContract` is retired (it answers `Unimplemented`). Compile with
-`CompileContract`, then sign a contract-creation transaction with the bytecode and
-send it with `eth_sendRawTransaction` on the JSON-RPC facade. The example below is
-kept for reference only.
+`CompileContract`, then send the bytecode as a signed contract-creation transaction
+with `eth_sendRawTransaction` on the JSON-RPC facade:
 
 ```go
 // Compile contract
 compileResp, err := client.CompileContract(ctx, &proto.CompileRequest{
     SourceCode: soliditySource,
 })
-
-// Deploy
-deployResp, err := client.DeployContract(ctx, &proto.DeployContractRequest{
-    Bytecode:        compileResp.Contract.Bytecode,
-    Caller:          callerAddress,
-    GasLimit:        3000000,
-    Value:           big.NewInt(0).Bytes(),
-    ConstructorArgs: encodedArgs,
-    Abi:             compileResp.Contract.Abi,
-})
-
-contractAddr := deployResp.Result.ContractAddress
+bytecode := compileResp.Contract.Bytecode
 ```
+
+```bash
+# Deploy: a signed contract-creation transaction through eth_sendRawTransaction
+cast send --create "$BYTECODE" --rpc-url http://localhost:8545 --private-key <DEPLOYER_PRIVATE_KEY>
+```
+
+The receipt's `contractAddress` is the deployed address. To deploy from source in
+one step, see `docs/quickstart-foundry.md` (`forge create`).
 
 ### Calling a Contract
 
@@ -814,10 +811,6 @@ zerolog.SetGlobalLevel(zerolog.DebugLevel)
 **Issue:** State not persisting
 
 - **Solution**: Ensure `commitToDB=true` in standalone mode
-
-**Issue:** Nil pointer errors in transaction conversion
-
-- **Solution**: Updated `gETH/utils.go` with nil checks (committed in latest version)
 
 ## References
 

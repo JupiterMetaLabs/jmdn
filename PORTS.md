@@ -145,7 +145,7 @@ The Dockerfile's `EXPOSE` line lists `15000`, `15000/udp`, `8090`, `15050`, `150
 - **Protocol**: gRPC
 - **Code Reference**: `SmartContract/internal/router/server.go`
 - **Purpose**: Contract compile, call, gas-estimate, code and storage service used by the Facade JSON-RPC and WebSocket servers (`eth_call`, `eth_estimateGas`, `eth_getCode`, `eth_getStorageAt`). Its `DeployContract` RPC is retired: deploy with a signed transaction through `eth_sendRawTransaction`.
-- **Recommendation**: Keep on `127.0.0.1`. Set `ports.smart: 0` to disable.
+- **Recommendation**: Keep on `127.0.0.1`, and keep it enabled on every node that serves JSON-RPC. With `ports.smart: 0` the Facade cannot reach it: `eth_call`, `eth_getStorageAt` and contract-creation `eth_estimateGas` fail, and `eth_getCode` answers `0x` for every address, so a contract call is estimated as a plain transfer.
 
 ---
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/big"
 	"time"
 
 	"gossipnode/SmartContract/pkg/client"
@@ -21,8 +20,6 @@ pragma solidity ^0.8.0;
 
 contract Empty {}
 `
-	// ABI for Empty contract
-	helloWorldABI = `[{"inputs":[],"stateMutability":"nonpayable","type":"constructor"}]`
 )
 
 func main() {
@@ -65,25 +62,12 @@ func main() {
 	bytecode = common.FromHex(compileResp.Contract.Bytecode)
 	fmt.Printf("✅ Compiled! Bytecode size: %d bytes\n", len(bytecode))
 
-	// 4. Deploy
-	fmt.Println("\n[2] Deploying Empty Contract...")
-	deployer := common.HexToAddress("0xf302B257cFFB7b30aF229F50F66315194d441C41")
-	deployResp, err := c.DeployContract(context.Background(), deployer.Bytes(), bytecode, &client.DeployOptions{
-		GasLimit: 1000000,
-		ABI:      helloWorldABI,
-		Value:    big.NewInt(0).Bytes(),
-	})
-	if err != nil {
-		log.Fatalf("Deploy failed: %v", err)
-	}
-	if !deployResp.Result.Success {
-		log.Fatalf("Deploy failed: %s", deployResp.Result.Error)
-	}
-	contractAddr := deployResp.Result.ContractAddress
-	fmt.Printf("✅ Deployed at: %s\n", contractAddr)
-	fmt.Printf("   Gas Used: %d\n", deployResp.Result.GasUsed)
-
-	fmt.Println("\n✅ Empty contract deployed successfully!")
-	fmt.Println("(No functions to test - contract is empty)")
+	// 4. Deploy: not through this service. Its DeployContract RPC is retired;
+	// send the bytecode as a signed contract-creation transaction with
+	// eth_sendRawTransaction on the JSON-RPC facade (see
+	// docs/quickstart-foundry.md), e.g.
+	//   cast send --create <bytecode> --rpc-url http://localhost:8545 --private-key <key>
+	fmt.Println("\n[2] Deploy: send the bytecode as a signed contract-creation transaction")
+	fmt.Println("    with eth_sendRawTransaction on the JSON-RPC facade (DeployContract is retired).")
 	fmt.Println("\n🎉 SDK Demo Complete!")
 }

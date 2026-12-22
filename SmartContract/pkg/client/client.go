@@ -62,35 +62,9 @@ func (c *Client) CompileContract(ctx context.Context, req *proto.CompileRequest)
 	return c.remote.CompileContract(ctx, req)
 }
 
-// DeployOptions handles optional parameters for deployment
-type DeployOptions struct {
-	GasLimit uint64
-	Value    []byte // BigInt bytes
-	ABI      string // Contract ABI JSON
-}
-
-// DeployContract deploys a compiled contract
-func (c *Client) DeployContract(ctx context.Context, caller []byte, bytecode []byte, opts *DeployOptions) (*proto.DeployContractResponse, error) {
-	req := &proto.DeployContractRequest{
-		Caller:   hexutil.Encode(caller),
-		Bytecode: hexutil.Encode(bytecode),
-		GasLimit: 3000000, // Default
-	}
-
-	if opts != nil {
-		if opts.GasLimit > 0 {
-			req.GasLimit = opts.GasLimit
-		}
-		if len(opts.Value) > 0 {
-			req.Value = hexutil.Encode(opts.Value)
-		}
-		if opts.ABI != "" {
-			req.Abi = opts.ABI
-		}
-	}
-
-	return c.remote.DeployContract(ctx, req)
-}
+// There is no DeployContract method: the service's DeployContract RPC is
+// retired. Deploy by sending a signed contract-creation transaction with
+// eth_sendRawTransaction on the JSON-RPC facade.
 
 // ExecuteOptions handles optional parameters for execution
 type ExecuteOptions struct {
