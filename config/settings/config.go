@@ -454,6 +454,12 @@ type HeaderAddressRange struct {
 	ZKVM       string `mapstructure:"zkvm" yaml:"zkvm"`
 }
 
+// CommitteeSizeStep is one entry of consensus.max_validators_schedule.
+type CommitteeSizeStep struct {
+	FromHeight    uint64 `mapstructure:"from_height" yaml:"from_height"`
+	MaxValidators int    `mapstructure:"max_validators" yaml:"max_validators"`
+}
+
 type ConsensusSettings struct {
 	BlockBuddy []string `mapstructure:"block_buddy" yaml:"block_buddy"`
 
@@ -806,6 +812,17 @@ type ConsensusSettings struct {
 	// committee size) and is always active — never 0 by default. An explicit 0
 	// disables the cap, but that is not the shipped behavior.
 	MaxValidators int `mapstructure:"max_validators" yaml:"max_validators"`
+
+	// MaxValidatorsSchedule changes the committee size at fleet-agreed heights
+	// on a running chain: from each entry's from_height on, a round's base
+	// committee size is that entry's max_validators. Below the first entry (and
+	// when empty, the default) the size is max_validators, so blocks certified
+	// before a change keep the size they were certified with and still verify
+	// on a node catching up. Entries must be in strictly increasing from_height
+	// order. Needs committee_v2, and each from_height must be at or above
+	// committee_growth_from_height (members take the size from the block's
+	// round only while the growing committee is active).
+	MaxValidatorsSchedule []CommitteeSizeStep `mapstructure:"max_validators_schedule" yaml:"max_validators_schedule"`
 
 	// P2P controls direct per-peer (one-to-one) block propagation over libp2p
 	// streams, IN ADDITION to the gossip mesh. Default 1 = direct + gossip both

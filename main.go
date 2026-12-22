@@ -979,6 +979,10 @@ func main() {
 		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
 		os.Exit(1)
 	}
+	if err := messaging.ValidateCommitteeSizeSchedule(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
+		os.Exit(1)
+	}
 	for _, w := range messaging.W2FlagDayWarnings() {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", w) //nolint:forbidigo // CLI output: boot warning printed before the logger is up, like the posture refusal above.
 	}

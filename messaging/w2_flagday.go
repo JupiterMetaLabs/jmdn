@@ -41,6 +41,40 @@ func ValidateW2FlagDay() error {
 	return nil
 }
 
+// ValidateCommitteeSizeSchedule refuses a consensus.max_validators_schedule
+// that would give nodes different committee sizes for one round: entries out
+// of order, a non-positive size, no committee v2 (the legacy paths read the
+// size without a height), or an entry below the growing committee's height
+// (members size their sync from the block's round only while it is active,
+// so below it they would keep config.MaxMainPeers while the sequencer seats
+// the new size). An empty schedule always passes.
+func ValidateCommitteeSizeSchedule() error {
+	if !settings.IsLoaded() {
+		return nil
+	}
+	c := settings.Get().Consensus
+	if len(c.MaxValidatorsSchedule) == 0 {
+		return nil
+	}
+	if !CommitteeV2Enabled {
+		return fmt.Errorf("consensus.max_validators_schedule needs consensus.committee_v2 (the legacy committee paths do not read the size per height)")
+	}
+	var prev uint64
+	for i, s := range c.MaxValidatorsSchedule {
+		if s.FromHeight == 0 || s.FromHeight <= prev {
+			return fmt.Errorf("consensus.max_validators_schedule[%d]: from_height %d must be above 0 and above the previous entry (%d)", i, s.FromHeight, prev)
+		}
+		if s.MaxValidators <= 0 {
+			return fmt.Errorf("consensus.max_validators_schedule[%d]: max_validators %d must be positive", i, s.MaxValidators)
+		}
+		if g := c.CommitteeGrowthFromHeight; g == 0 || s.FromHeight < g {
+			return fmt.Errorf("consensus.max_validators_schedule[%d]: from_height %d needs consensus.committee_growth_from_height set at or below it (is %d): below it members keep the fixed committee size", i, s.FromHeight, g)
+		}
+		prev = s.FromHeight
+	}
+	return nil
+}
+
 // W2FlagDayWarnings lists W2 settings that are allowed but probably wrong,
 // printed at boot.
 func W2FlagDayWarnings() []string {

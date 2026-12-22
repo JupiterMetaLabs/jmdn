@@ -189,6 +189,31 @@ func committeeSizeLimit() int {
 	return 0
 }
 
+// committeeSizeSchedule is consensus.max_validators_schedule; a seam for tests.
+var committeeSizeSchedule = func() []settings.CommitteeSizeStep {
+	if !settings.IsLoaded() {
+		return nil
+	}
+	return settings.Get().Consensus.MaxValidatorsSchedule
+}
+
+// committeeSizeLimitAt is the committee size cap that applies at height: the
+// max_validators of the last max_validators_schedule entry whose from_height
+// is at or below height, and committeeSizeLimit() below the first entry.
+// Every node reads the same schedule, so a given height has one size
+// fleet-wide, and a block keeps the size it was certified with after a change
+// (a node catching up rebuilds old committees at their old size).
+func committeeSizeLimitAt(height uint64) int {
+	lim := committeeSizeLimit()
+	for _, s := range committeeSizeSchedule() {
+		if s.FromHeight == 0 || height < s.FromHeight {
+			break
+		}
+		lim = s.MaxValidators
+	}
+	return lim
+}
+
 // eligibleMembersUncapped returns the authenticated eligible committee: the live
 // buddy set from the configured source, MINUS the block_buddy blocklist, and
 // WITHOUT the consensus.max_validators cap.
@@ -659,7 +684,7 @@ func relaxForTrustedSequencer(path string, res CertificateResult, err error, res
 	}
 	n := res.CommitteeSize
 	if n <= 0 {
-		n = committeeSizeLimit()
+		n = committeeSizeLimitAt(height)
 	}
 	if n <= 0 || n > len(fleet) {
 		n = len(fleet)
