@@ -315,3 +315,101 @@ func TestSyncedBlock_RewardSplitByHeight(t *testing.T) {
 		t.Fatalf("sync: unset source must fail closed, got %v", err)
 	}
 }
+
+// withAnchorSchedule sets the committee-anchor schedule only (no records):
+// enough for periodIsAnchored. First anchor at 860 with L = 20, so periods
+// >= 44 (heights >= 880) are anchored.
+func withAnchorSchedule(t *testing.T, activation uint64) {
+	t.Helper()
+	cfg := settings.Get()
+	prevAct, prevL := cfg.Consensus.CommitteeAnchorActivationHeight, cfg.Consensus.CommitteeEpochBlocks
+	cfg.Consensus.CommitteeAnchorActivationHeight = activation
+	cfg.Consensus.CommitteeEpochBlocks = 20
+	t.Cleanup(func() {
+		cfg.Consensus.CommitteeAnchorActivationHeight = prevAct
+		cfg.Consensus.CommitteeEpochBlocks = prevL
+	})
+}
+
+func withCompactCertFrom(t *testing.T, from uint64) {
+	t.Helper()
+	prev := compactCertFromHeight
+	compactCertFromHeight = func() uint64 { return from }
+	t.Cleanup(func() { compactCertFromHeight = prev })
+}
+
+func TestValidateRewardSplitConfig(t *testing.T) {
+	// A configuration every rule accepts for H = 1000.
+	setValid := func(t *testing.T) {
+		t.Helper()
+		t.Cleanup(SetRewardSplitFromHeightForTest(1000))
+		withHeaderBindingFrom(t, 900)
+		withAnchorSchedule(t, 860)
+		withCompactCertFrom(t, 900)
+		prevV2, prevThebe := CommitteeV2Enabled, thebeEnabledFn
+		CommitteeV2Enabled = true
+		thebeEnabledFn = func() bool { return true }
+		t.Cleanup(func() { CommitteeV2Enabled, thebeEnabledFn = prevV2, prevThebe })
+	}
+
+	t.Run("off always passes", func(t *testing.T) {
+		t.Cleanup(SetRewardSplitFromHeightForTest(0))
+		withHeaderBindingFrom(t, 0)
+		if err := ValidateRewardSplitConfig(); err != nil {
+			t.Fatalf("0 must pass with nothing else configured: %v", err)
+		}
+	})
+	t.Run("all preconditions met", func(t *testing.T) {
+		setValid(t)
+		if err := ValidateRewardSplitConfig(); err != nil {
+			t.Fatalf("want pass, got %v", err)
+		}
+	})
+	t.Run("lowest accepted height is one above every other height", func(t *testing.T) {
+		setValid(t)
+		withHeaderBindingFrom(t, 881)
+		withCompactCertFrom(t, 880)
+		t.Cleanup(SetRewardSplitFromHeightForTest(881)) // 880 is the first anchored height
+		if err := ValidateRewardSplitConfig(); err != nil {
+			t.Fatalf("H = 881 must pass, got %v", err)
+		}
+	})
+
+	refusals := []struct {
+		name, want string
+		mutate     func(t *testing.T)
+	}{
+		{"header binding off", "header_binding_from_height is 0", func(t *testing.T) { withHeaderBindingFrom(t, 0) }},
+		{"below header binding", "below consensus.header_binding_from_height", func(t *testing.T) { withHeaderBindingFrom(t, 1001) }},
+		{"anchoring off", "not chain-anchored", func(t *testing.T) { withAnchorSchedule(t, 0) }},
+		{"period of H-1 not anchored", "not chain-anchored", func(t *testing.T) {
+			// First anchor 1000: period 51 (heights >= 1020) anchored; 999 is not.
+			withAnchorSchedule(t, 1000)
+		}},
+		{"compact certificates off", "compact_certificate_from_height is 0", func(t *testing.T) { withCompactCertFrom(t, 0) }},
+		{"H-1 below compact certificates", "must be above consensus.compact_certificate_from_height", func(t *testing.T) { withCompactCertFrom(t, 1000) }},
+		{"committee v2 off", "committee v2", func(t *testing.T) {
+			prev := CommitteeV2Enabled
+			CommitteeV2Enabled = false
+			t.Cleanup(func() { CommitteeV2Enabled = prev })
+		}},
+		{"thebe off", "thebe.enabled", func(t *testing.T) {
+			prev := thebeEnabledFn
+			thebeEnabledFn = func() bool { return false }
+			t.Cleanup(func() { thebeEnabledFn = prev })
+		}},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			setValid(t)
+			tc.mutate(t)
+			err := ValidateRewardSplitConfig()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want refusal containing %q, got %v", tc.want, err)
+			}
+			if !strings.Contains(err.Error(), "consensus.reward_split_from_height 1000") {
+				t.Fatalf("refusal must name the key and its value: %v", err)
+			}
+		})
+	}
+}
