@@ -139,6 +139,10 @@ The module uses an **Ethereum-style StateDB** architecture:
 
 ### Detailed Path: Contract Deployment
 
+> The `DeployContract` RPC is retired and answers `Unimplemented`. Deploy a contract
+> by sending a signed contract-creation transaction with `eth_sendRawTransaction` on
+> the JSON-RPC facade; the block-processing steps below (4 onwards) are unchanged.
+
 **File Flow:**
 
 ```
@@ -514,7 +518,7 @@ ProcessBlockTransactions(block, accountsClient, commitToDB=false)
 // Compile Solidity source code
 CompileContract(CompileRequest) → CompileResponse
 
-// Deploy a contract
+// Retired: answers Unimplemented. Deploy with eth_sendRawTransaction.
 DeployContract(DeployContractRequest) → DeployContractResponse
 
 // Execute a contract function (state-changing)
@@ -550,6 +554,11 @@ DecodeFunctionOutput(DecodeFunctionOutputRequest) → DecodeFunctionOutputRespon
 ## Usage Examples
 
 ### Deploying a Contract
+
+`DeployContract` is retired (it answers `Unimplemented`). Compile with
+`CompileContract`, then sign a contract-creation transaction with the bytecode and
+send it with `eth_sendRawTransaction` on the JSON-RPC facade. The example below is
+kept for reference only.
 
 ```go
 // Compile contract
@@ -669,7 +678,6 @@ Any key can be overridden with a `JMDN_` environment variable (for example
 ports:
   smart: 15056      # Smart Contract gRPC server
   did: 15052        # DID service (balance/nonce queries), dialled at binds.did
-  geth: 15054       # gETH gRPC
 
 thebe:
   enabled: true                   # required; the server exits if false

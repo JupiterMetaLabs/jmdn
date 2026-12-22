@@ -25,7 +25,6 @@ import (
 	"gossipnode/SmartContract/internal/database"
 	"gossipnode/SmartContract/internal/router"
 	"gossipnode/config/settings"
-	pb "gossipnode/gETH/proto"
 
 	thebedb "github.com/JupiterMetaLabs/ThebeDB"
 	"github.com/JupiterMetaLabs/ThebeDB/pkg/builder"
@@ -46,13 +45,11 @@ func main() {
 
 	port := cfg.Ports.Smart
 	chainID := cfg.Network.ChainID
-	gethAddr := fmt.Sprintf("localhost:%d", cfg.Ports.Geth)
 	didAddr := fmt.Sprintf("%s:%d", cfg.Binds.DID, cfg.Ports.DID)
 
 	fmt.Printf("🚀 Starting SmartContract gRPC server\n")
 	fmt.Printf("   Port     : %d\n", port)
 	fmt.Printf("   Chain ID : %d\n", chainID)
-	fmt.Printf("   gETH     : %s\n", gethAddr)
 	fmt.Printf("   DID      : %s\n", didAddr)
 
 	// 1. Database config (used by contract registry)
@@ -105,17 +102,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 5. gETH gRPC client
-	gethConn, err := grpc.NewClient(gethAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		logger().Error(ctx, "Failed to connect to gETH node", err,
-			ion.String("addr", gethAddr))
-		os.Exit(1)
-	}
-	defer gethConn.Close()
-	chainClient := pb.NewChainClient(gethConn)
-
-	// 6. DID gRPC client
+	// 5. DID gRPC client
 	didConn, err := grpc.NewClient(didAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		logger().Error(ctx, "Failed to connect to DID service", err,
@@ -125,7 +112,7 @@ func main() {
 	defer didConn.Close()
 	didClient := pbdid.NewDIDServiceClient(didConn)
 
-	// 7. ContractDB (StateDB) — same repository the node wires
+	// 6. ContractDB (StateDB) — same repository the node wires
 	// (SmartContract/server_integration.go): hot contract state in ThebeDB KV,
 	// receipts via cassata. The retired ThebeStateRepository wrote namespaces
 	// the JMDN profile never projected (silent non-persistence; review R3).
@@ -133,8 +120,8 @@ func main() {
 	contractDB.SetSharedStateRepository(repo)
 	stateDB := contractDB.NewContractDB(didClient, repo)
 
-	// 8. Router
-	smartRouter := router.NewRouter(chainID, stateDB, registryDB, nil, chainClient)
+	// 7. Router
+	smartRouter := router.NewRouter(chainID, stateDB, registryDB, nil)
 	defer smartRouter.Close()
 
 	fmt.Printf("✅ Server ready on localhost:%d\n\n", port)

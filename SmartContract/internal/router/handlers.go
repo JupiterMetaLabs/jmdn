@@ -2,28 +2,23 @@ package router
 
 import (
 	"context"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"os"
 	"strings"
-	"time"
 
-	"gossipnode/DB_OPs"
 	contractDB "gossipnode/DB_OPs/contractDB"
 	"gossipnode/SmartContract/internal/contract_registry"
-	"gossipnode/SmartContract/internal/transaction"
 	"gossipnode/SmartContract/pkg/compiler"
 	"gossipnode/SmartContract/pkg/types"
 	"gossipnode/SmartContract/proto"
-	pb "gossipnode/gETH/proto"
 
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/crypto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ============================================================================
@@ -76,141 +71,13 @@ func (r *Router) CompileContract(sourceCode string) (*compiler.CompiledContract,
 // Deployment
 // ============================================================================
 
-// DeployContract submits a contract deployment transaction to the network
-func (r *Router) DeployContract(ctx context.Context, req *proto.DeployContractRequest) (*proto.ExecutionResult, error) {
-	logger().Info(ctx, "🚀 [CONSENSUS FLOW] DeployContract - Submitting transaction to network",
-		ion.String("caller", req.Caller),
-		ion.Int("abi_length", len(req.Abi)),
-		ion.Bool("abi_provided", len(req.Abi) > 0))
-
-	// Parse caller address
-	caller := common.HexToAddress(req.Caller)
-
-	// Parse value (hex string)
-	value := new(big.Int)
-	if val, ok := value.SetString(req.Value, 0); ok {
-		value = val
-	} else if req.Value == "" {
-		// Default to 0
-		value = big.NewInt(0)
-	} else {
-		return nil, fmt.Errorf("invalid value: %s", req.Value)
-	}
-
-	// Decode bytecode (hex string)
-	bytecode, err := hexutil.Decode(req.Bytecode)
-	if err != nil {
-		return nil, fmt.Errorf("invalid bytecode: %w", err)
-	}
-
-	// If constructor args provided, append them
-	if len(req.ConstructorArgs) > 0 {
-		args, err := hexutil.Decode(req.ConstructorArgs)
-		if err != nil {
-			return nil, fmt.Errorf("invalid constructor args: %w", err)
-		}
-		bytecode = append(bytecode, args...)
-	}
-
-	// EIP-3860: initcode (bytecode + constructor args) must not exceed 2 × MAX_CODE_SIZE (49152 bytes).
-	const maxInitcodeSize = 2 * 24576 // 49152 bytes
-	if len(bytecode) > maxInitcodeSize {
-		return nil, fmt.Errorf("initcode too large: %d bytes (max %d per EIP-3860)", len(bytecode), maxInitcodeSize)
-	}
-
-	// Resolve the caller's current nonce in a single DB lookup.
-	var nonce uint64
-	acc, err := DB_OPs.GetAccount(nil, caller)
-	if err == nil && acc != nil {
-		nonce = acc.Nonce
-		logger().Info(ctx, "Using account nonce from DB",
-			ion.Uint64("account_nonce", nonce))
-	} else {
-		nonce = 0
-		logger().Debug(ctx, "Account not found in DB, assuming nonce 0",
-			ion.String("caller", caller.Hex()))
-	}
-	// Create and build contract deployment transaction.
-	// V/R/S are intentionally left nil — the SmartContract service is a trusted
-	// internal component. Block/Server.go recognises unsigned contract-creation
-	// transactions (To == nil, V == nil) and routes them through the internal
-	// deployment path, bypassing external signature validation.
-	tx, _, err := transaction.BuildContractCreationTx(
-		big.NewInt(int64(r.chainID)),
-		caller,
-		nonce,
-		value,
-		bytecode,
-		req.GasLimit,
-		big.NewInt(1000000000), // MaxFee: 1 Gwei
-		big.NewInt(1000000000), // MaxPriorityFee: 1 Gwei
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build transaction: %w", err)
-	}
-
-	// JSON marshal the transaction for the gRPC facade (gETH facade expects JSON)
-	jsonData, err := json.Marshal(tx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal transaction: %w", err)
-	}
-
-	// Submit via gRPC to the main node's gETH facade
-	resp, err := r.chainClient.SendRawTransaction(ctx, &pb.SendRawTxReq{
-		SignedTx: jsonData,
-	})
-
-	if err != nil {
-		logger().Error(ctx, "Failed to submit deployment transaction via gRPC", err)
-		return &proto.ExecutionResult{
-			Error:   fmt.Sprintf("Failed to submit transaction: %v", err),
-			Success: false,
-		}, nil
-	}
-
-	txHash := hex.EncodeToString(resp.TxHash)
-	if !strings.HasPrefix(txHash, "0x") {
-		txHash = "0x" + txHash
-	}
-
-	logger().Info(ctx, "Contract deployment transaction submitted successfully",
-		ion.String("tx_hash", txHash))
-
-	// Note: Contract metadata (including ABI) will be registered by Processing.go
-	// after consensus confirms the deployment.
-	// HOWEVER, we should store it optimistically now so it's available immediately for lookups
-	// or if Processing.go doesn't have the ABI in the payload.
-	contractAddr := crypto.CreateAddress(caller, nonce)
-	contractAddrHex := contractAddr.Hex()
-
-	if len(req.Abi) > 0 {
-		logger().Info(ctx, "💾 [ABI FLOW] Optimistically registering contract ABI",
-			ion.String("contract_address", contractAddrHex),
-			ion.String("abi_size", fmt.Sprintf("%d bytes", len(req.Abi))))
-
-		// Create metadata
-		metadata := &types.ContractMetadata{
-			Address:      contractAddr,
-			ABI:          req.Abi,
-			Deployer:     caller,
-			DeployTxHash: common.HexToHash(txHash),
-			DeployTime:   uint64(time.Now().Unix()),
-			DeployBlock:  0, // Pending
-		}
-
-		// Save to registry
-		if err := r.contract_registry.RegisterContract(ctx, metadata); err != nil {
-			logger().Warn(ctx, "⚠️ Failed to register contract metadata optimistically", ion.Err(err))
-			// Don't fail the request, just warn
-		}
-	}
-
-	return &proto.ExecutionResult{
-		ReturnData:      txHash,          // Return tx hash
-		GasUsed:         0,               // Will be populated after consensus
-		ContractAddress: contractAddrHex, // Address is generated optimistically
-		Success:         true,
-	}, nil
+// DeployContract is retired: it submitted deployments through the node's gETH
+// gRPC server, which has been removed. Deploy a contract by sending a signed
+// contract-creation transaction with eth_sendRawTransaction on the JSON-RPC
+// facade.
+func (r *Router) DeployContract(_ context.Context, _ *proto.DeployContractRequest) (*proto.ExecutionResult, error) {
+	return nil, status.Error(codes.Unimplemented,
+		"DeployContract is retired: send a signed contract-creation transaction with eth_sendRawTransaction")
 }
 
 // ============================================================================
