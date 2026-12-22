@@ -941,7 +941,7 @@ func main() {
 	// record when this node registers with the seed. Empty = no reward claim.
 	seednode.SetRewardAddress(cfg.Consensus.RewardAddress)
 	// The reward split itself starts at consensus.reward_split_from_height
-	// (0 = off). From that
+	// (0 = off), checked below by messaging.ValidateRewardSplitConfig. From that
 	// height every node recomputes FeeRecipients on the live receive path and on
 	// catch-up sync (checkFeeRecipients) and rejects a mismatch, and the
 	// required header binding puts FeeRecipients in the ConsensusHash preimage
@@ -969,6 +969,13 @@ func main() {
 	// W1: chain-anchored committee pool preconditions (committee_anchor.go).
 	if err := messaging.ValidateCommitteeAnchorConfig(); err != nil {
 		fmt.Printf("Refusing to start: %v\n", err)
+		os.Exit(1)
+	}
+	// Reward split preconditions (messaging/reward_split_wiring.go): header
+	// binding, an anchored period at the height, compact certificates, committee
+	// v2 and thebe.
+	if err := messaging.ValidateRewardSplitConfig(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
 		os.Exit(1)
 	}
 
