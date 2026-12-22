@@ -745,16 +745,18 @@ func validateRemoteBlock(ctx context.Context, msg config.BlockMessage) *blockRej
 		return rej
 	}
 
-	// (Fee-recipients recomputation — R5, buddy staking rewards) When reward-split
-	// is enabled, FeeRecipients must equal the value every node independently
-	// recomputes from the block's parent certifiers (PrevAggCert), the
-	// authenticated reward-address map, and parent-state balances — a pure function
-	// of already-agreed inputs. Rejecting a mismatch closes the redirect attack (a
-	// sequencer pointing fees at itself). Placed AFTER verifyBlockCertificate so the
-	// block (and its PrevAggCert, which the M2b hash covers) rides a
-	// certificate-verified body. FAIL CLOSED on any derive error. When reward-split
-	// is OFF this is skipped and the historical interlock above still applies.
-	if rewardSplitEnabled() {
+	// (Fee-recipients recomputation — R5, buddy staking rewards) From
+	// consensus.reward_split_from_height, FeeRecipients must equal the value
+	// every node independently recomputes from the certifiers in the previous
+	// block's stored certificate, the chain-anchored reward-address map and
+	// parent-state balances — a pure function of already-agreed inputs.
+	// Rejecting a mismatch closes the redirect attack (a sequencer pointing fees
+	// at itself). Placed AFTER verifyBlockCertificate so it runs on a
+	// certificate-verified block. FAIL CLOSED on any derive error. Below the
+	// height this is skipped and checkNoFeeRecipients (validateBlockContents)
+	// requires an empty split. Catch-up sync runs the same pair
+	// (synced_block_validation.go).
+	if RewardSplitActive(b.BlockNumber) {
 		if rej := checkFeeRecipients(b); rej != nil {
 			return rej
 		}
@@ -777,18 +779,18 @@ func validateRemoteBlock(ctx context.Context, msg config.BlockMessage) *blockRej
 // transactions. Shared by the live receive path (validateRemoteBlock) and the
 // sync apply path (ValidateSyncedBlockContents) so the two cannot drift.
 func validateBlockContents(ctx context.Context, b *config.ZKBlock) *blockRejection {
-	// FeeRecipients handling (buddy staking rewards, docs/STAKING-REWARDS-DESIGN.md).
-	//   - reward-split DISABLED (default): the historical interlock. FeeRecipients
-	//     is not bound into the legacy block hash and the catch-up apply path does
-	//     not credit it, so a block carrying it would diverge balances silently.
-	//     Reject LOUD so an accidental enable fails closed rather than diverging.
-	//   - reward-split ENABLED: the field is EXPECTED; it is recomputed from the
-	//     block's (certificate-verified) PrevAggCert and validated below, AFTER
-	//     verifyBlockCertificate (see the checkFeeRecipients call), so this early
-	//     interlock is skipped for a legitimately populated block.
-	if !rewardSplitEnabled() && len(b.FeeRecipients) > 0 {
-		return reject("feerecipients_unsupported",
-			"block %s carries FeeRecipients, which is not yet hash-bound or catch-up-threaded; refusing to admit", b.BlockHash.Hex())
+	// FeeRecipients handling (buddy staking rewards, docs/STAKING-REWARDS-DESIGN.md),
+	// by the block's own height:
+	//   - below consensus.reward_split_from_height (always while it is 0): no
+	//     block may carry a split. A non-empty one is rejected here; an empty one
+	//     is accepted with no recompute.
+	//   - from that height: the split is EXPECTED and is checked against the
+	//     recompute after the certificate (checkFeeRecipients), so it passes here.
+	// Live apply and catch-up apply both credit the block's own split
+	// (BlockProcessing.ProcessBlockTransactionsAndStore → config.SplitFee), so a
+	// node applying a block either way ends with the same balances.
+	if rej := checkNoFeeRecipients(b); rej != nil {
+		return rej
 	}
 	return validateBlockBody(ctx, b)
 }

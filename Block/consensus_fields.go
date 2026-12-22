@@ -20,7 +20,6 @@ import (
 	"gossipnode/Security"
 	"gossipnode/Sequencer"
 	"gossipnode/config"
-	"gossipnode/config/settings"
 	"gossipnode/messaging"
 )
 
@@ -151,37 +150,25 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 		block.PrevAggCert = messaging.CertificateForBlockAssembly(block.Slot, block.BlockNumber-1)
 	}
 
-	// R4 (buddy staking rewards, docs/STAKING-REWARDS-DESIGN.md §4) — populate
-	// FeeRecipients from the PREVIOUS block's certifiers (block.PrevAggCert, set
-	// just above), each weighted by its bound reward address's balance at the
-	// parent (N-1) committed state. Gated OFF by default: with
-	// consensus.reward_split_enabled false this is a no-op and the block keeps
-	// empty FeeRecipients (single-coinbase credit, byte-identical to today). The
-	// recipients are a PURE FUNCTION of already-agreed inputs (parent certifiers,
-	// the authenticated reward-address map, parent-state balances, the fleet-uniform
-	// StakeWeight constants), and every node recomputes+validates them on receive
-	// (R5), so the sequencer has no freedom over the split. FAIL CLOSED: any error
-	// (unset reward source, balance read, invalid bound address) aborts the block
-	// build rather than proposing a wrong/half split.
-	// Guard settings.Get() with IsLoaded() (it panics before Load()) so this stays
-	// robust to init order and so unit tests that exercise attachAVCConsensusFields
-	// without loading config still see reward-split OFF (default) — byte-identical.
-	if settings.IsLoaded() && settings.Get().Consensus.RewardSplitEnabled {
-		// Reward the PREVIOUS block's certifiers, sourced from that block's
-		// persisted committee certificate (present on every certified block) — NOT
-		// block.PrevAggCert, which only exists in the entropy fold window when
-		// JMDN_AVC_AGG_CERT is on. This makes the split fire on EVERY block. R5
-		// (messaging.checkFeeRecipients) recomputes from the identical source.
-		signers, serr := messaging.PrevBlockCertSigners(block.BlockNumber - 1)
-		if serr != nil {
-			return fmt.Errorf("attachAVCConsensusFields: reading prev-block certifiers for block %d: %w", block.BlockNumber, serr)
-		}
-		recipients, err := messaging.ExpectedFeeRecipients(block.BlockNumber, signers)
-		if err != nil {
-			return fmt.Errorf("attachAVCConsensusFields: deriving fee recipients for block %d: %w", block.BlockNumber, err)
-		}
-		block.FeeRecipients = recipients
+	// R4 (buddy staking rewards, docs/STAKING-REWARDS-DESIGN.md §4): stamp the
+	// FeeRecipients rule of this block's height. Below
+	// consensus.reward_split_from_height (always while it is 0) the block
+	// carries no split (single coinbase credit), which is the only split every
+	// node accepts there, so anything the block arrived with is cleared. From
+	// the height it pays the YES signers of block N-1's stored certificate,
+	// weighted by the parent-state balance of each bound reward address (from
+	// the chain-anchored snapshot) — a PURE FUNCTION of already-agreed inputs
+	// that every node recomputes and checks on receive and on sync (R5), via
+	// the same messaging function, so the sequencer has no freedom over it.
+	// FAIL CLOSED: any error (certifier read, reward-address map, balance read,
+	// invalid bound address) aborts the block build rather than proposing a
+	// wrong or half split. Set before the ConsensusHash below, which covers it
+	// from consensus.header_binding_from_height.
+	recipients, err := messaging.ProposalFeeRecipients(block.BlockNumber)
+	if err != nil {
+		return fmt.Errorf("attachAVCConsensusFields: %w", err)
 	}
+	block.FeeRecipients = recipients
 
 	epoch := messaging.EpochForSlot(block.Slot)
 

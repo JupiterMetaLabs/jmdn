@@ -1,0 +1,317 @@
+package messaging
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"errors"
+	"math/big"
+	"strings"
+	"testing"
+
+	"gossipnode/Security"
+	"gossipnode/config"
+	"gossipnode/config/settings"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+)
+
+// splitEnv drives the reward-split inputs for one test: the activation height,
+// the certifiers of the previous block, the live reward-address source (the
+// unit-test settings have no committee anchoring, so that is the map read) and
+// the parent-state balances. It counts certifier reads so a test can show that
+// no recompute happened.
+type splitEnv struct {
+	signers     []config.CertSigner
+	signersErr  error
+	balances    map[common.Address]*big.Int
+	balanceErr  error
+	signerReads int
+}
+
+func withRewardSplit(t *testing.T, from uint64, rewardByPeer map[string]string) *splitEnv {
+	t.Helper()
+	env := &splitEnv{
+		signers:  []config.CertSigner{{PeerID: "peerA"}, {PeerID: "peerB"}},
+		balances: map[common.Address]*big.Int{common.HexToAddress(addrA): wei(5)},
+	}
+	t.Cleanup(SetRewardSplitFromHeightForTest(from))
+	t.Cleanup(SetFeeRecipientInputsForTest(
+		func(uint64) ([]config.CertSigner, error) {
+			env.signerReads++
+			return env.signers, env.signersErr
+		},
+		func(a common.Address) (*big.Int, error) {
+			if env.balanceErr != nil {
+				return nil, env.balanceErr
+			}
+			if b, ok := env.balances[a]; ok {
+				return b, nil
+			}
+			return new(big.Int), nil
+		},
+	))
+	rewardAddrSourceMu.RLock()
+	prevSource := rewardAddrSource
+	rewardAddrSourceMu.RUnlock()
+	t.Cleanup(func() { SetRewardAddressSource(prevSource) })
+	if rewardByPeer == nil {
+		SetRewardAddressSource(nil)
+	} else {
+		SetRewardAddressSource(func() (map[string]string, error) { return rewardByPeer, nil })
+	}
+	return env
+}
+
+// boundAB binds peerA and peerB, the certifiers withRewardSplit returns.
+var boundAB = map[string]string{"peerA": addrA, "peerB": addrB}
+
+// splitBlock is a well-formed block at height num carrying fr, with a
+// ConsensusHash over its fields, so validateRemoteBlock gets past every check
+// before the FeeRecipients rule.
+func splitBlock(t *testing.T, key *ecdsa.PrivateKey, num uint64, fr []config.FeeRecipient) *config.ZKBlock {
+	t.Helper()
+	txs := []config.Transaction{signedTx(t, key, 0)}
+	b := &config.ZKBlock{
+		BlockHash:     RecomputeBlockHashFromTxs(txs),
+		TxnsRoot:      RecomputeTxnsRoot(txs),
+		BlockNumber:   num,
+		Transactions:  txs,
+		FeeRecipients: fr,
+	}
+	b.ConsensusHash = Security.RecomputeBlockHashWithConsensusFields(b)
+	return b
+}
+
+func receive(t *testing.T, b *config.ZKBlock) *blockRejection {
+	t.Helper()
+	resetEquivocation()
+	return validateRemoteBlock(context.Background(), config.BlockMessage{Block: b, Data: blockBoundCert(t, b, "peerA", "peerB", "peerC")})
+}
+
+// syncApplyChecks runs the two FeeRecipients-bearing steps of thebesync's
+// apply in its order (contents first, then the post-certificate checks).
+func syncApplyChecks(t *testing.T, b *config.ZKBlock) error {
+	t.Helper()
+	resetEquivocation()
+	if err := ValidateSyncedBlockContents(context.Background(), b); err != nil {
+		return err
+	}
+	return FinalizeSyncedBlockChecks(b)
+}
+
+func genKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func expectedAB(t *testing.T, height uint64) []config.FeeRecipient {
+	t.Helper()
+	fr, err := ProposalFeeRecipients(height)
+	if err != nil {
+		t.Fatalf("ProposalFeeRecipients(%d): %v", height, err)
+	}
+	if len(fr) != 2 {
+		t.Fatalf("fixture must give a two-recipient split, got %+v", fr)
+	}
+	return fr
+}
+
+func TestRewardSplitActive_Boundary(t *testing.T) {
+	t.Cleanup(SetRewardSplitFromHeightForTest(0))
+	for _, h := range []uint64{0, 1, 100, ^uint64(0)} {
+		if RewardSplitActive(h) {
+			t.Fatalf("height 0 (off) must never activate, active at %d", h)
+		}
+	}
+	restore := SetRewardSplitFromHeightForTest(100)
+	defer restore()
+	for h, want := range map[uint64]bool{0: false, 1: false, 99: false, 100: true, 101: true, ^uint64(0): true} {
+		if got := RewardSplitActive(h); got != want {
+			t.Fatalf("RewardSplitActive(%d) with from=100 = %v, want %v", h, got, want)
+		}
+	}
+}
+
+func TestRewardSplitActive_ReadsTheSetting(t *testing.T) {
+	cfg := settings.Get()
+	prev := cfg.Consensus.RewardSplitFromHeight
+	cfg.Consensus.RewardSplitFromHeight = 500
+	t.Cleanup(func() { cfg.Consensus.RewardSplitFromHeight = prev })
+	if RewardSplitActive(499) || !RewardSplitActive(500) {
+		t.Fatal("the production seam must read consensus.reward_split_from_height")
+	}
+}
+
+// Build (R4): nothing below the height, and no input is read there; from the
+// height the split derived from the previous block's certifiers.
+func TestProposalFeeRecipients_Boundary(t *testing.T) {
+	env := withRewardSplit(t, 100, boundAB)
+	fr, err := ProposalFeeRecipients(99)
+	if err != nil || fr != nil || env.signerReads != 0 {
+		t.Fatalf("below the height: want no split and no reads, got %+v err=%v reads=%d", fr, err, env.signerReads)
+	}
+	fr = expectedAB(t, 100)
+	// Sorted by address; weight = 1 + whole JMDN of the parent-state balance.
+	if fr[0].Addr != common.HexToAddress(addrA) || fr[0].Weight != 6 || fr[1].Addr != common.HexToAddress(addrB) || fr[1].Weight != 1 {
+		t.Fatalf("unexpected split %+v", fr)
+	}
+
+	t.Cleanup(SetRewardSplitFromHeightForTest(0))
+	if fr, err := ProposalFeeRecipients(100); err != nil || fr != nil {
+		t.Fatalf("height 0 = off: want no split, got %+v err=%v", fr, err)
+	}
+}
+
+func TestProposalFeeRecipients_FailsClosed(t *testing.T) {
+	env := withRewardSplit(t, 100, nil) // no reward-address source wired
+	if _, err := ProposalFeeRecipients(100); err == nil {
+		t.Fatal("an unset reward-address source must abort the build")
+	}
+	SetRewardAddressSource(func() (map[string]string, error) { return boundAB, nil })
+	env.signersErr = errors.New("db down")
+	if _, err := ProposalFeeRecipients(100); err == nil {
+		t.Fatal("a certifier read error must abort the build")
+	}
+	env.signersErr = nil
+	env.balanceErr = errors.New("db down")
+	if _, err := ProposalFeeRecipients(100); err == nil {
+		t.Fatal("a balance read error must abort the build")
+	}
+}
+
+// Receive (R5) below the height: a non-empty split is refused; an empty one is
+// accepted without any recompute, even where one would give a non-empty split
+// (blocks built before the height, replayed after addresses were bound).
+func TestValidateRemoteBlock_RewardSplitBelowHeight(t *testing.T) {
+	key := genKey(t)
+	env := withRewardSplit(t, 100, boundAB)
+
+	b := splitBlock(t, key, 99, []config.FeeRecipient{{Addr: common.HexToAddress(addrA), Weight: 6}})
+	if rej := receive(t, b); rej == nil || rej.reason != "feerecipients_unsupported" {
+		t.Fatalf("non-empty split below the height: want feerecipients_unsupported, got %v", rej)
+	}
+	if rej := receive(t, splitBlock(t, key, 99, nil)); rej != nil {
+		t.Fatalf("empty split below the height must be accepted, got %s: %v", rej.reason, rej.err)
+	}
+	if env.signerReads != 0 {
+		t.Fatalf("no recompute below the height, got %d certifier reads", env.signerReads)
+	}
+}
+
+func TestValidateRemoteBlock_RewardSplitOffAtZero(t *testing.T) {
+	key := genKey(t)
+	env := withRewardSplit(t, 0, boundAB)
+	b := splitBlock(t, key, 5000, []config.FeeRecipient{{Addr: common.HexToAddress(addrA), Weight: 6}})
+	if rej := receive(t, b); rej == nil || rej.reason != "feerecipients_unsupported" {
+		t.Fatalf("height 0 = off: want feerecipients_unsupported, got %v", rej)
+	}
+	if rej := receive(t, splitBlock(t, key, 5000, nil)); rej != nil || env.signerReads != 0 {
+		t.Fatalf("height 0 = off: empty split accepted with no recompute, got %v reads=%d", rej, env.signerReads)
+	}
+}
+
+// Receive (R5) at and above the height: the split must equal the recompute.
+func TestValidateRemoteBlock_RewardSplitAtHeight(t *testing.T) {
+	key := genKey(t)
+	env := withRewardSplit(t, 100, boundAB)
+
+	for _, h := range []uint64{100, 101} {
+		if rej := receive(t, splitBlock(t, key, h, expectedAB(t, h))); rej != nil {
+			t.Fatalf("height %d: the built split must be accepted, got %s: %v", h, rej.reason, rej.err)
+		}
+	}
+
+	tampered := expectedAB(t, 100)
+	tampered[0].Weight++
+	if rej := receive(t, splitBlock(t, key, 100, tampered)); rej == nil || rej.reason != "feerecipients_mismatch" {
+		t.Fatalf("tampered weight: want feerecipients_mismatch, got %v", rej)
+	}
+	redirected := expectedAB(t, 100)
+	redirected[1].Addr = common.HexToAddress(addrC)
+	if rej := receive(t, splitBlock(t, key, 100, redirected)); rej == nil || rej.reason != "feerecipients_mismatch" {
+		t.Fatalf("redirected recipient: want feerecipients_mismatch, got %v", rej)
+	}
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_mismatch" {
+		t.Fatalf("empty split where one is expected: want feerecipients_mismatch, got %v", rej)
+	}
+
+	// Nobody bound: the expected split is empty, and an empty block matches.
+	SetRewardAddressSource(func() (map[string]string, error) { return map[string]string{}, nil })
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej != nil {
+		t.Fatalf("no bound signer: empty split expected and accepted, got %s: %v", rej.reason, rej.err)
+	}
+
+	SetRewardAddressSource(nil)
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_underivable" {
+		t.Fatalf("unset reward-address source: want feerecipients_underivable, got %v", rej)
+	}
+	SetRewardAddressSource(func() (map[string]string, error) { return boundAB, nil })
+	env.balanceErr = errors.New("db down")
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_underivable" {
+		t.Fatalf("balance read error: want feerecipients_underivable, got %v", rej)
+	}
+	env.balanceErr = nil
+	env.signersErr = errors.New("db down")
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_prevcert" {
+		t.Fatalf("certifier read error: want feerecipients_prevcert, got %v", rej)
+	}
+}
+
+// The split is weighted by the parent-state balance: build and check agree when
+// they read the same state, and a node reading a balance one wei across a
+// whole-JMDN boundary computes a different weight and rejects the block.
+func TestRewardSplit_BuildMatchesRecomputeAcrossWholeJMDNBoundary(t *testing.T) {
+	key := genKey(t)
+	env := withRewardSplit(t, 100, boundAB)
+	justBelow := new(big.Int).Sub(wei(3), big.NewInt(1))
+	env.balances[common.HexToAddress(addrA)] = justBelow
+
+	built, err := ProposalFeeRecipients(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if built[0].Weight != 3 { // 1 + floor(2.999… JMDN)
+		t.Fatalf("weight just below 3 JMDN: want 3, got %d", built[0].Weight)
+	}
+	if rej := receive(t, splitBlock(t, key, 100, built)); rej != nil {
+		t.Fatalf("build and recompute over the same state must agree, got %s: %v", rej.reason, rej.err)
+	}
+	env.balances[common.HexToAddress(addrA)] = wei(3)
+	if rej := receive(t, splitBlock(t, key, 100, built)); rej == nil || rej.reason != "feerecipients_mismatch" {
+		t.Fatalf("a different parent state must give a different split, got %v", rej)
+	}
+}
+
+// Catch-up sync applies the same rule by height: replaying history never
+// recomputes below the height, and from it the recompute runs.
+func TestSyncedBlock_RewardSplitByHeight(t *testing.T) {
+	key := genKey(t)
+	env := withRewardSplit(t, 100, boundAB)
+
+	err := syncApplyChecks(t, splitBlock(t, key, 99, []config.FeeRecipient{{Addr: common.HexToAddress(addrA), Weight: 6}}))
+	if err == nil || !strings.Contains(err.Error(), "below consensus.reward_split_from_height") {
+		t.Fatalf("sync: non-empty split below the height must be refused, got %v", err)
+	}
+	if err := syncApplyChecks(t, splitBlock(t, key, 99, nil)); err != nil {
+		t.Fatalf("sync: empty split below the height must pass, got %v", err)
+	}
+	if env.signerReads != 0 {
+		t.Fatalf("sync: no recompute below the height, got %d certifier reads", env.signerReads)
+	}
+
+	if err := syncApplyChecks(t, splitBlock(t, key, 100, expectedAB(t, 100))); err != nil {
+		t.Fatalf("sync: matching split at the height must pass, got %v", err)
+	}
+	if err := syncApplyChecks(t, splitBlock(t, key, 100, nil)); err == nil || !strings.Contains(err.Error(), "do not match the recomputed split") {
+		t.Fatalf("sync: empty split where one is expected must be refused, got %v", err)
+	}
+	SetRewardAddressSource(nil)
+	if err := syncApplyChecks(t, splitBlock(t, key, 100, nil)); err == nil || !strings.Contains(err.Error(), "cannot derive expected fee recipients") {
+		t.Fatalf("sync: unset source must fail closed, got %v", err)
+	}
+}

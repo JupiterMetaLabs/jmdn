@@ -14,10 +14,16 @@ package messaging
 //   - the fleet-uniform config.StakeWeight constants.
 //
 // Because it is pure, the sequencer has no freedom over the split: a cheating
-// sequencer that points fees at itself is rejected fleet-wide by R5's recompute
-// (blockPropagation.go). EVERYTHING here is gated OFF by default
-// (settings.Consensus.RewardSplitEnabled); with the flag down these functions
-// are never invoked on the hot paths and behavior is byte-identical to today.
+// sequencer that points fees at itself is rejected by R5's recompute, which
+// every node runs on the live receive path (blockPropagation.go) and on
+// catch-up sync (synced_block_validation.go). From
+// consensus.header_binding_from_height the split is also covered by the
+// ConsensusHash the committee signs (Security/consensus_fields_hash.go).
+//
+// The split is active per block height, from consensus.reward_split_from_height
+// (RewardSplitActive, reward_split_wiring.go). Below it, and always while it is
+// 0 (the default), these functions are never invoked on the hot paths and a
+// block must carry no FeeRecipients.
 
 import (
 	"bytes"
@@ -29,22 +35,9 @@ import (
 
 	"gossipnode/DB_OPs"
 	"gossipnode/config"
-	"gossipnode/config/settings"
 
 	"github.com/ethereum/go-ethereum/common"
 )
-
-// rewardSplitEnabled reports whether buddy staking-reward fee distribution is
-// on. Reads settings only if they have been loaded (robust to init order,
-// mirroring blockedBuddies); before Load() it returns false, so the receive
-// path keeps its historical FeeRecipients interlock and the build path never
-// populates the field.
-func rewardSplitEnabled() bool {
-	if !settings.IsLoaded() {
-		return false
-	}
-	return settings.Get().Consensus.RewardSplitEnabled
-}
 
 // ---- Reward-address source (peer_id -> reward-address) -----------------------
 //
@@ -75,8 +68,8 @@ func SetRewardAddressSource(fn func() (map[string]string, error)) {
 // rewardAddressesForBlock resolves the authenticated peer_id -> reward-address
 // map. FAIL CLOSED: if no source is wired or it errors, it returns an error so
 // the build (R4) and validate (R5) paths abort rather than compute a wrong or
-// half split. Callers gate on rewardSplitEnabled() before reaching here, so
-// with reward-split OFF an unset source is harmless.
+// half split. Callers gate on RewardSplitActive(height) before reaching here,
+// so below consensus.reward_split_from_height an unset source is harmless.
 func rewardAddressesForBlock() (map[string]string, error) {
 	rewardAddrSourceMu.RLock()
 	fn := rewardAddrSource
@@ -106,6 +99,10 @@ func rewardAddressesForBlock() (map[string]string, error) {
 // still earns the baseline). Any OTHER read error is returned unchanged (FAIL
 // CLOSED — a transient DB failure must never silently become a zero balance).
 // This mirrors GetBalanceAtBlock's own not-found handling.
+// parentBalanceFn is the balance reader ExpectedFeeRecipients uses; a seam
+// for tests (production: parentStateBalanceOf).
+var parentBalanceFn = parentStateBalanceOf
+
 func parentStateBalanceOf(addr common.Address) (*big.Int, error) {
 	acct, err := DB_OPs.GetAccount(nil, addr)
 	if err != nil {
@@ -220,14 +217,34 @@ func FeeRecipientsEqual(a, b []config.FeeRecipient) bool {
 // and the receive-path validator (R5) call, so build and validate cannot drift.
 // It resolves the authenticated reward-address map and derives the canonical
 // recipients from the given signers using the shared parent-state balance
-// reader. Callers MUST have checked rewardSplitEnabled() first. FAIL CLOSED on a
-// missing reward source, a balance-read error, or an invalid bound address.
+// reader. Callers MUST have checked RewardSplitActive(height) first. FAIL CLOSED
+// on a missing reward source, a balance-read error, or an invalid bound address.
 func ExpectedFeeRecipients(height uint64, signers []config.CertSigner) ([]config.FeeRecipient, error) {
 	rewardMap, err := rewardAddressesForHeight(height)
 	if err != nil {
 		return nil, err
 	}
-	return DeriveFeeRecipients(signers, rewardMap, parentStateBalanceOf)
+	return DeriveFeeRecipients(signers, rewardMap, parentBalanceFn)
+}
+
+// ProposalFeeRecipients is the FeeRecipients the sequencer stamps on block
+// height (R4): none below consensus.reward_split_from_height, and from it the
+// split checkFeeRecipients recomputes, from the same inputs through the same
+// functions, so what is built is what every node accepts. FAIL CLOSED: any
+// error aborts the proposal rather than proposing a wrong or half split.
+func ProposalFeeRecipients(height uint64) ([]config.FeeRecipient, error) {
+	if !RewardSplitActive(height) {
+		return nil, nil
+	}
+	signers, err := prevCertSignersFn(height - 1)
+	if err != nil {
+		return nil, fmt.Errorf("reading prev-block certifiers for block %d: %w", height, err)
+	}
+	recipients, err := ExpectedFeeRecipients(height, signers)
+	if err != nil {
+		return nil, fmt.Errorf("deriving fee recipients for block %d: %w", height, err)
+	}
+	return recipients, nil
 }
 
 // rewardAddressesForHeight is the reward-address map for the split carried by
@@ -260,6 +277,20 @@ func rewardAddressesForHeight(height uint64) (map[string]string, error) {
 // A genesis parent (prevNumber == 0), a not-yet-persisted parent, or a cert-less
 // (legacy-prefix) parent yields an EMPTY signer set — no split for that block,
 // not an error. A real DB read error or a malformed certificate fails closed.
+// prevCertSignersFn is the certifier reader the build and both validation
+// paths use; a seam for tests (production: PrevBlockCertSigners).
+var prevCertSignersFn = PrevBlockCertSigners
+
+// SetFeeRecipientInputsForTest replaces the previous-block certifier reader and
+// the parent-state balance reader the split is derived from, for other
+// packages' tests, and returns a function that restores both. Not for
+// production use.
+func SetFeeRecipientInputsForTest(signers func(prevNumber uint64) ([]config.CertSigner, error), balanceOf func(common.Address) (*big.Int, error)) (restore func()) {
+	prevSigners, prevBalance := prevCertSignersFn, parentBalanceFn
+	prevCertSignersFn, parentBalanceFn = signers, balanceOf
+	return func() { prevCertSignersFn, parentBalanceFn = prevSigners, prevBalance }
+}
+
 func PrevBlockCertSigners(prevNumber uint64) ([]config.CertSigner, error) {
 	if prevNumber == 0 {
 		return nil, nil
@@ -290,11 +321,13 @@ func PrevBlockCertSigners(prevNumber uint64) ([]config.CertSigner, error) {
 
 // checkFeeRecipients recomputes a received block's expected FeeRecipients from
 // the PREVIOUS block's persisted committee certificate (PrevBlockCertSigners)
-// and rejects any mismatch. Called from validateRemoteBlock AFTER
-// verifyBlockCertificate, only when reward-split is enabled. FAIL CLOSED: a
-// derive error is a rejection, not a pass.
+// and rejects any mismatch, including an empty split where one is expected.
+// Called AFTER certificate verification from validateRemoteBlock (live
+// receive) and FinalizeSyncedBlockChecks (catch-up sync), only when
+// RewardSplitActive(b.BlockNumber). FAIL CLOSED: a derive error is a
+// rejection, not a pass.
 func checkFeeRecipients(b *config.ZKBlock) *blockRejection {
-	signers, serr := PrevBlockCertSigners(b.BlockNumber - 1)
+	signers, serr := prevCertSignersFn(b.BlockNumber - 1)
 	if serr != nil {
 		return reject("feerecipients_prevcert",
 			"block %s: cannot read previous block's certifiers (fail closed): %v", b.BlockHash.Hex(), serr)
@@ -307,6 +340,21 @@ func checkFeeRecipients(b *config.ZKBlock) *blockRejection {
 	if !FeeRecipientsEqual(b.FeeRecipients, expected) {
 		return reject("feerecipients_mismatch",
 			"block %s: FeeRecipients do not match the recomputed split (redirect attempt?)", b.BlockHash.Hex())
+	}
+	return nil
+}
+
+// checkNoFeeRecipients rejects a block below consensus.reward_split_from_height
+// that carries a split; an empty split is accepted there without any recompute,
+// so history is never re-checked against reward addresses bound later. From
+// the height it passes: the split is checked by checkFeeRecipients after the
+// certificate. Stateless, so it runs early in validateBlockContents (live
+// receive and catch-up sync).
+func checkNoFeeRecipients(b *config.ZKBlock) *blockRejection {
+	if !RewardSplitActive(b.BlockNumber) && len(b.FeeRecipients) > 0 {
+		return reject("feerecipients_unsupported",
+			"block %s at height %d carries FeeRecipients below consensus.reward_split_from_height (%d; 0 = off); refusing to admit",
+			b.BlockHash.Hex(), b.BlockNumber, rewardSplitFromHeightFn())
 	}
 	return nil
 }

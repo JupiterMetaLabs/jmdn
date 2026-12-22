@@ -274,10 +274,11 @@ func DefaultConfig() NodeConfig {
 			CommitteeStrictBoundary: false,
 			MaxValidators:           7, // must match config.MaxMainPeers (the voting committee size); never 0
 			P2P:                     1, // 1 = direct p2p + gossip (default, resilient); set 0 for gossip-only
-			// Buddy staking rewards: OPTIONAL address (empty = no reward claim),
-			// master switch OFF by default. See docs/STAKING-REWARDS-DESIGN.md.
-			RewardAddress:      "",
-			RewardSplitEnabled: false,
+			// Buddy staking rewards: OPTIONAL address (empty = no reward claim);
+			// the split is off until reward_split_from_height (0 = off). See
+			// docs/STAKING-REWARDS-DESIGN.md.
+			RewardAddress:         "",
+			RewardSplitFromHeight: 0,
 			// Legacy env defaults, except CommitteeV2 and AggCert which are ON:
 			// the testnet fleet runs JMDN_COMMITTEE_V2=1 / JMDN_AVC_AGG_CERT=1 on
 			// every node and the runbook requires them ON together fleet-wide —
