@@ -11,7 +11,7 @@ declare a wallet address in `jmdn.yaml`; the binding is immutable (like peer_id
 
 - **Deterministic fee split:** `config.SplitFee(gasFee, coinbase, recipients []FeeRecipient{Addr, Weight})` (`config/gasfee.go`) splits the coinbase share by integer weight, exact-wei, canonical order. It is the SINGLE source of truth, already called on the live apply path (`messaging/BlockProcessing/Processing.go:1500`) AND catch-up reconciliation (`DB_OPs/account_recon.go:118`). **No change needed.**
 - **Block field:** `ZKBlock.FeeRecipients []FeeRecipient` (`config/ZKBlock.go:69`) is plumbed end-to-end. The sequencer populates it (`Block/consensus_fields.go`, through `messaging.ProposalFeeRecipients`) for blocks at or above `consensus.reward_split_from_height`; below that height, and always while it is `0` (the default), it stays empty (→ single coinbase credit).
-- **Buddy participation per block:** `CertSigner{PeerID, PubKey, Signature}` — the buddies whose signatures the block carries. NOTE the cert in block N is over block **N-1** (`CertSigner` doc), so block N's signers certified N-1; block N rewards them.
+- **Buddy participation per block:** `CertSigner{PeerID, PubKey, Signature}`. Block N rewards the buddies that certified block **N-1**: the YES signers of block N-1's **stored** committee certificate (`messaging.PrevBlockCertSigners`), not a signer list carried in block N. From `consensus.compact_certificate_from_height`, in anchored selection periods, only signers whose signatures verify against the anchored pool count (`strictRewardSigners`), whichever form the certificate is stored in.
 - **Reward-address reporting:** `GetBlocksByRewardAddress` + SQL index already exist (`DB_OPs/thebegateway/reader.go:622`) — the schema anticipated per-block reward addresses.
 - **Penalising:** `internal/reputation` (Event/Delta/ClassifyRound/DecayScore → `SelectionWeight` → seed `peer.Weights` → committee selection). Faults lower selection weight → dropped from committee. **Keep as-is; no slashing.**
 - **Committee identity source:** the seed-authority-signed `CommitteeSnapshot` (peer_id → bls_pub), verified externally. This is where the reward-address binding rides (see seedNode changes).
@@ -44,13 +44,13 @@ declare a wallet address in `jmdn.yaml`; the binding is immutable (like peer_id
 
 ### 4. Sequencer block build (populate FeeRecipients)
 When building block N (sequencer only, from `consensus.reward_split_from_height`, default 0 = off; below that height N carries no split):
-1. Take the `CertSigner` set carried in N (the buddies who certified N-1).
+1. Take the YES signers of block N-1's stored committee certificate (`PrevBlockCertSigners`, filtered by the verified-signer rule from `compact_certificate_from_height`; see "Reward coverage" below). The build refuses to run unless this node's committed tip is N-1, so the certificate and the balances it reads are those of N-1.
 2. Resolve each signer's `reward_address` from the authenticated snapshot. **The address is OPTIONAL: a signer with no bound address is simply OMITTED from `FeeRecipients`.** Its share is therefore redistributed among the signers that DO have an address (this is native `SplitFee` behavior — it splits the coinbase share across whatever recipients are present, by weight). If NO signer in the block has a bound address, `FeeRecipients` stays empty → single coinbase credit (historical fallback).
 3. Read each address-having signer's reward-address balance at the parent (N-1) committed state; compute `weight_i` per §3.
 4. Aggregate by address (one address backing several signers sums their weights), sort canonically, set `block.FeeRecipients` = the address-having subset only.
 
 ### 5. Validation on receive (consensus-safe — non-forgeable)
-Every node, on the block-validation path (alongside the existing body/cert checks in `messaging/blockPropagation.go`), **recomputes the expected `FeeRecipients`** from `(block's CertSigners, authenticated reward-address map, parent-state balances, the §3 constants)` and rejects the block if it does not match the sequencer's `FeeRecipients` (fail-closed). This closes the redirect attack: a cheating sequencer that points fees at itself is rejected fleet-wide, because recipients are a pure function of already-agreed inputs, not the sequencer's free choice.
+Every node, on the block-validation path (after the certificate check in `messaging/blockPropagation.go`, and on catch-up sync in `messaging/synced_block_validation.go`), **recomputes the expected `FeeRecipients`** from `(YES signers of block N-1's stored certificate (PrevBlockCertSigners, same verified-signer rule), the anchored reward-address map of N-1's selection period, parent-state balances, the §3 constants)` and rejects the block if it does not match the sequencer's `FeeRecipients` (fail-closed). This closes the redirect attack: a cheating sequencer that points fees at itself is rejected fleet-wide, because recipients are a pure function of already-agreed inputs, not the sequencer's free choice.
 
 ### 6b. Sync consistency — persist the FROZEN split (CONSENSUS-CRITICAL, R6)
 The weight is balance-derived, but a syncing node must NEVER recompute it from
@@ -144,9 +144,13 @@ Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `W
 - **Reward coverage follows the parent block's persisted certificate.** The
   signer source is `PrevBlockCertSigners` (the stored parent's
   `CommitteeCertificate`), which exists on every certified block — not
-  `block.PrevAggCert`, which is populated only on fold-window blocks. Rewards
-  therefore accrue on every certified block; a cert-less (legacy-prefix) or
-  genesis parent yields an empty split (single coinbase credit).
+  `block.PrevAggCert`, which is populated only on fold-window blocks. From
+  `compact_certificate_from_height`, in anchored periods, only signers verified
+  against the anchored pool are paid (`strictRewardSigners`); the boot check
+  requires the block before `reward_split_from_height` to be at or above that
+  height. Rewards therefore accrue on every certified block; a cert-less
+  (legacy-prefix) or genesis parent yields an empty split (single coinbase
+  credit).
 - **Catch-up threading:** ThebeSync catch-up routes through the same
   `ProcessBlockTransactionsAndStore` → `SplitFee` as live apply, crediting the
   `FeeRecipients` carried by the synced block, so a synced node ends with the
