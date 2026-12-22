@@ -863,8 +863,10 @@ func checkBodyBinding(b *config.ZKBlock) *blockRejection {
 // checkBodyBinding (which binds BlockHash to transactions only), this binds the
 // consensus fields (see Security.consensusFieldsDigest for the exact preimage:
 // BlockNumber, PrevHash, Slot, Period, reveals, VdfProof, epochs, PrevAggCert,
-// CommitteeSnapshotHash, VdfParamsDigest, tx content hashes) via block.ConsensusHash.
-// FeeRecipients is NOT in that preimage; checkFeeRecipients recomputes it. This
+// CommitteeSnapshotHash, VdfParamsDigest, tx content hashes, and from
+// consensus.header_binding_from_height also CoinbaseAddr, ZKVMAddr, Timestamp and
+// FeeRecipients) via block.ConsensusHash. From consensus.reward_split_from_height
+// checkFeeRecipients also recomputes FeeRecipients. This
 // runs BEFORE certificate verification so the cert's v4 signatures (which sign
 // over ConsensusHash) are checked against a confirmed-honest value, closing the
 // post-commit rewrite of Period and the other hashed fields.

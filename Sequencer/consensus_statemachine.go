@@ -163,9 +163,10 @@ func NewConsensus(peerList PeerList, host host.Host) *Consensus {
 	if !WireCommitteeSources(host) {
 		messaging.SetCommitteeEligibilitySource(legacyBuddySource)
 		// No pinned seed snapshot => no authenticated reward-address map. Leave the
-		// reward source UNSET so that if reward_split_enabled is turned on without an
-		// authenticated committee source, R4/R5 fail closed (rewardAddressesForBlock
-		// errors) rather than silently splitting to nobody.
+		// live reward source UNSET so that a split block (from
+		// consensus.reward_split_from_height) that would need it fails closed in
+		// R4/R5 (rewardAddressesForBlock errors) rather than silently splitting to
+		// nobody.
 	}
 
 	return c
@@ -179,8 +180,8 @@ func NewConsensus(peerList PeerList, host host.Host) *Consensus {
 // It returns false when no pinned authority + seednode pair is configured,
 // leaving BOTH sources untouched so the caller can install its own fallback
 // (NewConsensus installs the legacy buddy source for eligibility and
-// deliberately leaves the reward source unset, so reward_split_enabled fails
-// closed rather than splitting to nobody).
+// deliberately leaves the reward source unset, so a split block that needs it
+// fails closed rather than splitting to nobody).
 //
 // CALL THIS AT STARTUP. It used to live inline in NewConsensus, which is only
 // reached from the block-production path — and reached there AFTER

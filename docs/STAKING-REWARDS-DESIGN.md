@@ -10,7 +10,7 @@ declare a wallet address in `jmdn.yaml`; the binding is immutable (like peer_id
 ## What already exists (cross-checked — this is mostly wiring, not new build)
 
 - **Deterministic fee split:** `config.SplitFee(gasFee, coinbase, recipients []FeeRecipient{Addr, Weight})` (`config/gasfee.go`) splits the coinbase share by integer weight, exact-wei, canonical order. It is the SINGLE source of truth, already called on the live apply path (`messaging/BlockProcessing/Processing.go:1500`) AND catch-up reconciliation (`DB_OPs/account_recon.go:118`). **No change needed.**
-- **Block field:** `ZKBlock.FeeRecipients []FeeRecipient` (`config/ZKBlock.go:69`) is plumbed end-to-end. The sequencer now populates it (`Block/consensus_fields.go:183`) when `consensus.reward_split_enabled` is on; it stays empty (→ single coinbase credit) while that switch is off, the default.
+- **Block field:** `ZKBlock.FeeRecipients []FeeRecipient` (`config/ZKBlock.go:69`) is plumbed end-to-end. The sequencer populates it (`Block/consensus_fields.go`, through `messaging.ProposalFeeRecipients`) for blocks at or above `consensus.reward_split_from_height`; below that height, and always while it is `0` (the default), it stays empty (→ single coinbase credit).
 - **Buddy participation per block:** `CertSigner{PeerID, PubKey, Signature}` — the buddies whose signatures the block carries. NOTE the cert in block N is over block **N-1** (`CertSigner` doc), so block N's signers certified N-1; block N rewards them.
 - **Reward-address reporting:** `GetBlocksByRewardAddress` + SQL index already exist (`DB_OPs/thebegateway/reader.go:622`) — the schema anticipated per-block reward addresses.
 - **Penalising:** `internal/reputation` (Event/Delta/ClassifyRound/DecayScore → `SelectionWeight` → seed `peer.Weights` → committee selection). Faults lower selection weight → dropped from committee. **Keep as-is; no slashing.**
@@ -43,7 +43,7 @@ declare a wallet address in `jmdn.yaml`; the binding is immutable (like peer_id
 - Balance reads on this path MUST be fail-closed (reuse the EVM-A16 sticky-DBError pattern just landed): a read error aborts block build/validation, never silently yields 0.
 
 ### 4. Sequencer block build (populate FeeRecipients)
-When building block N (sequencer only, gated by a new `consensus.reward_split_enabled` flag, default OFF):
+When building block N (sequencer only, from `consensus.reward_split_from_height`, default 0 = off; below that height N carries no split):
 1. Take the `CertSigner` set carried in N (the buddies who certified N-1).
 2. Resolve each signer's `reward_address` from the authenticated snapshot. **The address is OPTIONAL: a signer with no bound address is simply OMITTED from `FeeRecipients`.** Its share is therefore redistributed among the signers that DO have an address (this is native `SplitFee` behavior — it splits the coinbase share across whatever recipients are present, by weight). If NO signer in the block has a bound address, `FeeRecipients` stays empty → single coinbase credit (historical fallback).
 3. Read each address-having signer's reward-address balance at the parent (N-1) committed state; compute `weight_i` per §3.
@@ -58,7 +58,10 @@ current (tip) balances — a reward address's balance changes over time (includi
 from the rewards themselves), so recomputing against the tip diverges. The split
 is therefore FROZEN into the block: `FeeRecipients` carries `(address, weight)`,
 and every apply path (live gossip AND ThebeSync catch-up) applies it verbatim via
-`SplitFee` — no recomputation during sync.
+`SplitFee`. Sync does run the R5 check on blocks at or above
+`reward_split_from_height` (`FinalizeSyncedBlockChecks`), but against the parent
+(N-1) state: sync applies blocks strictly in order, so when it checks block N
+its committed state is N-1's, the same state a live node checked against.
 
 For that to hold, the carried `FeeRecipients` MUST survive storage:
 `DB_OPs/backend/block.go` `toBlockRecord` persists it to `extra_data.fee_recipients`
@@ -66,9 +69,12 @@ For that to hold, the carried `FeeRecipients` MUST survive storage:
 exactly like `account_nonces`/`committee_certificate`. Without this, a
 stored/served block returns empty `FeeRecipients` and a node syncing from it (or
 restarting) applies NO fee credits → balances diverge from live-applied nodes.
-(Done in R6.) Sync-path tamper protection is the P2.5 `StateFingerprint`: a
-tampered `FeeRecipients` yields a different post-apply fingerprint → HALT (when
-contracts/fingerprint are enabled).
+(Done in R6.) Sync-path tamper protection: from
+`consensus.header_binding_from_height` `FeeRecipients` is in the `ConsensusHash`
+preimage the committee signs (`Security/consensus_fields_hash.go`), checked on
+sync by `checkConsensusBinding`, and from `reward_split_from_height` the split is
+also recomputed (R5); the P2.5 `StateFingerprint` catches a tampered split after
+apply.
 
 ### 6. Distribution + persistence + reporting (existing)
 - Distribution: unchanged — `SplitFee` on apply (`Processing.go:1500`) and recon (`account_recon.go:118`) consume `block.FeeRecipients`. Crediting a zero-balance address works (merge_account creates/updates), satisfying "0 JMDN still gets reward."
@@ -90,16 +96,29 @@ Keep `internal/reputation`: faults → lower reputation → lower `SelectionWeig
 ## Config (jmdn)
 ```yaml
 consensus:
-  reward_address: "0x…"        # this node's operator wallet (immutable once registered)
-  reward_split_enabled: false  # master switch (sequencer populates + all nodes validate); default OFF
+  reward_address: "0x…"         # this node's operator wallet (immutable once registered)
+  reward_split_from_height: 0   # first block that carries the split; 0 = off (default)
 ```
+`reward_split_from_height` is a fleet-agreed activation height: every node that
+applies blocks carries the same value, set before the chain reaches it, and it
+never changes once reached. Below it a block must carry an empty split; from it
+the sequencer builds the split and every node recomputes and checks it on
+receive and on sync. A node refuses to start when it is set and any of these is
+missing (`messaging.ValidateRewardSplitConfig`): header binding active at or
+below it, the selection period of the block before it chain-anchored, compact
+certificates active at or below that block, committee v2 and thebe. The old
+boolean `reward_split_enabled` (env `JMDN_CONSENSUS_REWARD_SPLIT_ENABLED`) was
+removed: a node with either still set refuses to start, because a switch that
+applies to every height cannot be turned on safely on a running chain (nodes in
+different states reject each other's blocks, and history built with an empty
+split would be re-checked against addresses bound later).
 Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `WeightScaleWei`, `WeightCap`.
 
 ## Phased tasks (jmdn)
 - **R1 — config + binding:** `reward_address` config + `IsHexAddress` validation; send it in the signed peer registration/heartbeat to the seed.
 - **R2 — snapshot mirror:** extend `CommitteeEntry`/canonical bytes with `RewardAddress`; `RewardAddrByPeer()`. (Byte-exact with seed — coordinate via the interop vector.)
 - **R3 — weight fn:** `config` constants + `StakeWeight(balanceWei) uint64` (baseline+scaled+cap), pure & tested.
-- **R4 — populate (sequencer):** build `FeeRecipients` from cert signers + parent-state balances, gated by `reward_split_enabled`. Fail-closed balance reads.
+- **R4 — populate (sequencer):** build `FeeRecipients` from cert signers + parent-state balances, from `reward_split_from_height`. Fail-closed balance reads.
 - **R5 — validate (all nodes):** recompute expected `FeeRecipients` on receive; reject mismatch.
 - **R6 — persist/report:** confirm `FeeRecipients` persists and `GetBlocksByRewardAddress` returns them; add an explorer/RPC read if wanted.
 - **R7 — tests:** deterministic weight vector; validation reject on tampered recipients; zero-balance earns baseline; recon == apply parity.
@@ -110,13 +129,18 @@ Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `W
 - Registration validation: address format; identity signature already covers it.
 - Bump the committee-snapshot version if the canonical bytes change (coordinate with jmdn's mirror + a fresh interop vector).
 
-## Enablement preconditions (enforced / to verify before flipping the switch)
-- **No M2b flag is required (D-40).** R5 (`checkFeeRecipients`) recomputes
-  `FeeRecipients` from the STORED parent block's certifiers and rejects a
-  mismatch on the gossip receive path. `FeeRecipients` is not part of the
-  `ConsensusHash` preimage, so that recompute is its only defence there; the
-  catch-up (ThebeSync) path does not run it. The former `JMDN_M2B_HASH` boot
-  gate checked nothing and was removed. Enable reward-split network-wide.
+## Enablement preconditions (enforced / to verify before choosing the height)
+- **Hash binding and recompute (D-40).** From `consensus.header_binding_from_height`
+  `FeeRecipients` is in the `ConsensusHash` preimage the committee signs, and the
+  boot check requires `reward_split_from_height` at or above that height. From
+  `reward_split_from_height` R5 (`checkFeeRecipients`) recomputes the split from
+  the STORED parent block's certifiers and rejects a mismatch on the gossip
+  receive path and on catch-up sync. The former `JMDN_M2B_HASH` boot gate
+  checked nothing and was removed.
+- **The committee signs the split without checking it.** No check runs on the
+  vote path, so a wrong split can still be certified; every node then rejects
+  the block at admission (liveness, not safety). A voter-side check from the
+  height is an open item.
 - **Reward coverage follows the parent block's persisted certificate.** The
   signer source is `PrevBlockCertSigners` (the stored parent's
   `CommitteeCertificate`), which exists on every certified block — not
@@ -124,10 +148,20 @@ Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `W
   therefore accrue on every certified block; a cert-less (legacy-prefix) or
   genesis parent yields an empty split (single coinbase credit).
 - **Catch-up threading:** ThebeSync catch-up routes through the same
-  `ProcessBlockTransactions` → `SplitFee`, crediting the `FeeRecipients` carried
-  by the synced block. It does NOT run `checkFeeRecipients`, and `FeeRecipients`
-  is covered by neither `BlockHash` nor `ConsensusHash`, so a sync peer's value
-  is not verified (open item). Confirm on a 2-node catch-up test before enabling.
+  `ProcessBlockTransactionsAndStore` → `SplitFee` as live apply, crediting the
+  `FeeRecipients` carried by the synced block, so a synced node ends with the
+  same balances as one that applied the block live. It runs the same
+  per-height rule as the receive path: an empty split below
+  `reward_split_from_height` (no recompute, so history is never re-checked
+  against addresses bound later) and `checkFeeRecipients` from it. Confirm on a
+  devnet catch-up across the height before setting it on mainnet.
+- **Reward addresses come from the chain.** The boot check requires the
+  selection period of the block before `reward_split_from_height` to be
+  chain-anchored, so every split block reads its reward map from an anchored
+  snapshot (`AnchoredRewardAddressesForHeight`), identical on every node
+  whenever it applies the block. An address bound at the seed reaches the split
+  only once an anchor block carries it, and then for the selection period that
+  anchor defines (the next one).
 
 ## Risks / open items
 - **Canonical-bytes change is a coordinated wire change** (jmdn mirror + seed must match byte-for-byte, and the committee snapshot signature covers the new field). Version-bump + interop vector required.
