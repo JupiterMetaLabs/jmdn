@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -185,6 +186,10 @@ func (s *Server) CallContract(ctx context.Context, req *proto.CallContractReques
 // GetContractCode retrieves contract bytecode and metadata
 func (s *Server) GetContractCode(ctx context.Context, req *proto.GetContractCodeRequest) (*proto.GetContractCodeResponse, error) {
 	code, abi, metadata, err := s.router.GetContractCode(ctx, req.ContractAddress)
+	if errors.Is(err, errContractNotFound) {
+		logger().Debug(ctx, "No contract code at address", ion.String("address", req.ContractAddress))
+		return &proto.GetContractCodeResponse{}, status.Error(codes.NotFound, err.Error())
+	}
 	if err != nil {
 		logger().Error(ctx, "Failed to get contract code", err)
 		return &proto.GetContractCodeResponse{}, err

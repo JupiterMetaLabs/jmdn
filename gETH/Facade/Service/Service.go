@@ -245,6 +245,10 @@ func (s *ServiceImpl) BlockByNumber(ctx context.Context, num *big.Int, fullTx bo
 	// see DB_OPs.GetZKBlockByNumberForRPC.
 	ZKBlock, err := DB_OPs.GetZKBlockByNumberForRPC(opCtx, num.Uint64())
 	if err != nil {
+		if blockAboveTip(num.Uint64(), err) {
+			logger().Debug(opCtx, "BlockByNumber: block is above this node's tip", ion.Uint64("block", num.Uint64()))
+			return nil, err
+		}
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByNumber failed: %v", err), "BlockByNumber", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log BlockByNumber error", logErr)
 		}
@@ -872,6 +876,10 @@ func (s *ServiceImpl) GetLogs(ctx context.Context, q Types.FilterQuery) ([]Types
 	// batch deadline passes or the client disconnects.
 	logs, err := DB_OPs.GetLogs(opCtx, nil, q)
 	if err != nil {
+		if logQueryRefused(err) {
+			logger().Debug(opCtx, "GetLogs: query refused, over the configured limits", ion.Err(err))
+			return nil, err
+		}
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("GetLogs failed: %v", err), "GetLogs", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log GetLogs error", logErr)
 		}
