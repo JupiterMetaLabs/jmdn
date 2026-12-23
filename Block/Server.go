@@ -256,6 +256,7 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 			err,
 			ion.Bool("security_status", status),
 			ion.String("origin_transport", origin.Transport),
+			ion.String("origin_peer", origin.RemoteAddr),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", FILENAME),
 			ion.String("topic", TOPIC),
@@ -483,7 +484,7 @@ func StartserverWithContext(ctx context.Context, bindAddr string, port int, h ho
 	router.GET("/api/latest-block", getLatestBlock)
 
 	// router.POST("/api/contract/compile", compileContract) // retired on main — SmartContract service owns compilation
-	// router.POST("/api/contract/deploy", deployContract)   // retired on main — SmartContract service owns deployment
+	// router.POST("/api/contract/deploy", deployContract)   // retired — deploy with a signed contract-creation transaction (eth_sendRawTransaction or /api/submit-raw-tx)
 	// router.POST("/api/contract/execute", executeContract) // retired on main — SmartContract service owns execution
 
 	// Add a health check endpoint
