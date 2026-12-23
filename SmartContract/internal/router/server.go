@@ -150,7 +150,8 @@ func (s *Server) DeployContract(ctx context.Context, req *proto.DeployContractRe
 	if _, err := s.router.DeployContract(ctx, req); err != nil {
 		return nil, err
 	}
-	return nil, status.Error(codes.Unimplemented, "DeployContract is retired")
+	return nil, status.Error(codes.Unimplemented,
+		"DeployContract is retired: send a signed contract-creation transaction with eth_sendRawTransaction")
 }
 
 // ExecuteContract executes a contract function

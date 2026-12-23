@@ -187,15 +187,18 @@ func ingressTip() (uint64, error) {
 }
 
 // checkTransferBasics refuses a transaction the apply path cannot read: a
-// missing value. A remote submission can omit value entirely, and both the
-// signed and internal-deployment paths reach here (SEC-02); a nil value would
-// be dereferenced later.
+// missing value. A remote submission can omit value entirely, and a nil value
+// would be dereferenced later.
 func checkTransferBasics(tx *config.Transaction) error {
 	if tx.Value == nil {
 		return errors.New("transaction value must not be nil")
 	}
 	return nil
 }
+
+// allChecksFn is Security.AllChecks; a variable so tests can prove that every
+// submitted transaction, contract creation included, goes through it.
+var allChecksFn = Security.AllChecks
 
 // SubmitRawTransaction handles pre-signed raw transactions with security validations
 func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, origin TxOrigin) (string, error) {
@@ -243,7 +246,7 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 	// for same-host callers is removed: its only producer, DeployContract through
 	// the gETH gRPC server, is gone, so no caller may submit an unsigned
 	// deployment attributed to an arbitrary `from`.
-	status, err := Security.AllChecks(tx)
+	status, err := allChecksFn(tx)
 	if !status || err != nil {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "security_check_failed"), attribute.Bool("security_status", status))

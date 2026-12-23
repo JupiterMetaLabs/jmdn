@@ -544,8 +544,8 @@ func (s *ServiceImpl) SendRawTx(ctx context.Context, rawHex string) (string, err
 	}
 	tx := convertEthTxToConfigTx(&ethTx)
 
-	// Public eth JSON-RPC surface: never eligible for the unsigned-deployment
-	// bypass (audit SEC-02). A legitimately signed tx still passes AllChecks.
+	// Public eth JSON-RPC surface: like every caller, the transaction must pass
+	// Security.AllChecks (signature and hash) in SubmitRawTransaction.
 	hash, err := block.SubmitRawTransaction(context.Background(), &tx, block.OriginUntrusted("grpc"))
 	if err != nil {
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("SendRawTx failed: %v", err), "SendRawTx", -1); logErr != nil {
