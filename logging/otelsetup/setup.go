@@ -2,6 +2,8 @@ package otelsetup
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 
@@ -39,10 +41,7 @@ func Setup(logDir string, logFileName string) (*ion.Ion, []ion.Warning, error) {
 			logCfg = settings.Get().Logging
 		}
 
-		cfg := ionConfig(logCfg, logDir, logFileName)
-
-		// Initialize Ion
-		globalLogger, globalWarnings, globalInitErr = ion.New(cfg)
+		globalLogger, globalWarnings, globalInitErr = newIon(logCfg, logDir, logFileName)
 	})
 
 	return globalLogger, globalWarnings, globalInitErr
@@ -108,6 +107,26 @@ func ionConfig(logCfg settings.LoggingSettings, logDir, logFileName string) ion.
 	}
 
 	return cfg
+}
+
+// newIon builds the logger. ion's errors do not use jmdn's setting names, so the
+// errors returned here name them.
+func newIon(logCfg settings.LoggingSettings, logDir, logFileName string) (*ion.Ion, []ion.Warning, error) {
+	cfg := ionConfig(logCfg, logDir, logFileName)
+	// Validate never looks inside the endpoint, so its text is safe to print.
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("invalid logging settings: %w (logging.level=%q, logging.console.format=%q, logging.otel.protocol=%q, logging.otel.level=%q, logging.file.max_size_mb=%d, logging.file.max_backups=%d, logging.file.max_age_days=%d; values come from jmdn.yaml or JMDN_LOGGING_* env)",
+			err, logCfg.Level, logCfg.Console.Format, logCfg.OTEL.Protocol, logCfg.OTEL.Level,
+			logCfg.File.MaxSizeMB, logCfg.File.MaxBackups, logCfg.File.MaxAgeDays)
+	}
+	l, warnings, err := ion.New(cfg)
+	if err != nil {
+		// With valid settings only the OTLP exporter can fail to build. ion's
+		// text can quote the endpoint, and an endpoint can hold a password, so
+		// that text is never printed, whatever the error is.
+		return nil, warnings, errors.New("invalid logging settings: the OTLP exporter cannot be built: check logging.otel.endpoint (value not shown, it can hold credentials); use host:port, http://host:port or https://host:port")
+	}
+	return l, warnings, nil
 }
 
 // Shutdown gracefully shuts down Ion, flushing all pending logs and traces

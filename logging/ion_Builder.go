@@ -16,6 +16,15 @@ var ionLogging_FileName = ""
 var Once sync.Once
 var asyncLogger *AsyncLogger
 
+// Init builds the process logger and returns the reason if its settings are
+// invalid, so main can refuse to start with a message: NewAsyncLogger, which has
+// no error to return, panics instead. The logger is built once; NewAsyncLogger
+// then uses this one.
+func Init() error {
+	_, _, err := otelsetup.Setup(ionLoggeing_DIR, ionLogging_FileName)
+	return err
+}
+
 func NewAsyncLogger() *AsyncLogger {
 	Once.Do(func() {
 		asyncLogger = &AsyncLogger{}
