@@ -831,6 +831,12 @@ func main() {
 		fmt.Printf("Failed to load configuration: %v\n", cfgErr)
 		os.Exit(1)
 	}
+	// Build the logger now: with invalid logging settings the first logger call
+	// (node start or -cmd) would panic. Refuse here, naming the setting.
+	if err := initLogger(); err != nil {
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusals below.
+		os.Exit(1)
+	}
 	// consensus.flags.* / reputation.* from YAML. Must run before any consensus
 	// component (and before ValidateProductionConsensusPosture) reads the
 	// package-level flag variables. A SET legacy env var still wins.
