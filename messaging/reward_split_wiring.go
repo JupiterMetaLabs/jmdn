@@ -48,7 +48,9 @@ func RewardSplitActive(height uint64) bool {
 //     applies the block, never from the seed's current snapshot;
 //   - compact certificates are on and H-1 >= compact_certificate_from_height,
 //     so the signers paid for H-1 and later blocks are only those whose
-//     signatures verify against the anchored pool (strictRewardSigners);
+//     signatures verify against the anchored pool (strictRewardSigners), and
+//     a split whose pool cannot be read is refused on build, receive and
+//     sync rather than paid to signers that were never checked;
 //   - committee v2 and thebe are on: the anchored pool and the stored
 //     certificates the split reads exist only there.
 func ValidateRewardSplitConfig() error {
