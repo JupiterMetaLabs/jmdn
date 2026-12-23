@@ -6,10 +6,9 @@ import (
 )
 
 // TxOrigin identifies the transport and network peer of a SubmitRawTransaction
-// caller. Trust for the unsigned internal-deployment bypass is decided from
-// this — WHO called — not from the transaction's shape. Before this, any remote
-// peer could submit an unsigned {To:nil, V:nil} deployment attributed to an
-// arbitrary `from` and skip all signature checks (audit SEC-02).
+// caller, for logs and traces. It grants no privilege: every transaction,
+// whoever sends it, must pass Security.AllChecks (the former unsigned
+// same-host contract-creation bypass, audit SEC-02, is removed).
 type TxOrigin struct {
 	Transport  string // "http", "grpc", "internal"
 	RemoteAddr string // peer host or host:port; "" when unknown / in-process
@@ -34,8 +33,8 @@ func OriginUntrusted(transport string) TxOrigin {
 	return TxOrigin{Transport: transport, trusted: false}
 }
 
-// Trusted reports whether the caller is same-host / in-process and therefore
-// eligible for the internal-deployment signature bypass.
+// Trusted reports whether the caller is same-host / in-process. It does not
+// relax any transaction check.
 func (o TxOrigin) Trusted() bool { return o.trusted }
 
 // IsLoopbackAddr reports whether addr (host or host:port) is a loopback /

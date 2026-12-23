@@ -238,40 +238,26 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 		return "", errors.New("invalid transaction: hash is required and must be provided by the client")
 	}
 
-	// Unsigned contract-creation bypass (To == nil, V == nil). Trust is decided
-	// from the CALLER'S TRANSPORT (origin.Trusted() — same-host/in-process),
-	// NOT from the transaction's shape. A remote peer sending {To:nil, V:nil}
-	// is no longer trusted, so it falls through to full Security.AllChecks and
-	// its unsigned/impersonated deployment is rejected (audit SEC-02).
-	isInternalDeployment := origin.Trusted() && tx.To == nil && tx.V == nil
-	if isInternalDeployment {
-		span.SetAttributes(
-			attribute.Bool("internal_deployment", true),
-			attribute.String("status", "internal_deployment_bypass"),
-			attribute.String("origin_transport", origin.Transport),
-		)
-		logger().Info(spanCtx, "Trusted same-host contract deployment — bypassing signature validation",
-			ion.String("from", addrHex(tx.From, "<nil>")),
+	// Every transaction, contract creation included, must pass the full
+	// security checks (signature + hash). The unsigned contract-creation bypass
+	// for same-host callers is removed: its only producer, DeployContract through
+	// the gETH gRPC server, is gone, so no caller may submit an unsigned
+	// deployment attributed to an arbitrary `from`.
+	status, err := Security.AllChecks(tx)
+	if !status || err != nil {
+		span.RecordError(err)
+		span.SetAttributes(attribute.String("status", "security_check_failed"), attribute.Bool("security_status", status))
+		duration := time.Since(startTime).Seconds()
+		span.SetAttributes(attribute.Float64("duration", duration))
+		logger().Error(spanCtx, "Security checks failed",
+			err,
+			ion.Bool("security_status", status),
 			ion.String("origin_transport", origin.Transport),
-			ion.String("origin_peer", origin.RemoteAddr),
+			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
+			ion.String("log_file", FILENAME),
+			ion.String("topic", TOPIC),
 			ion.String("function", "BlockServer.SubmitRawTransaction"))
-	} else {
-		// Run full security checks (includes signature + hash validation)
-		status, err := Security.AllChecks(tx)
-		if !status || err != nil {
-			span.RecordError(err)
-			span.SetAttributes(attribute.String("status", "security_check_failed"), attribute.Bool("security_status", status))
-			duration := time.Since(startTime).Seconds()
-			span.SetAttributes(attribute.Float64("duration", duration))
-			logger().Error(spanCtx, "Security checks failed",
-				err,
-				ion.Bool("security_status", status),
-				ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
-				ion.String("log_file", FILENAME),
-				ion.String("topic", TOPIC),
-				ion.String("function", "BlockServer.SubmitRawTransaction"))
-			return "", err
-		}
+		return "", err
 	}
 
 	span.SetAttributes(attribute.Bool("security_checks_passed", true))

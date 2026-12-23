@@ -143,17 +143,14 @@ func (s *Server) CompileContract(ctx context.Context, req *proto.CompileRequest)
 	}, nil
 }
 
-// DeployContract deploys a compiled contract
+// DeployContract is retired and always answers Unimplemented (see
+// Router.DeployContract). That answer is expected, not a node fault, so it is
+// returned without an ERROR log line.
 func (s *Server) DeployContract(ctx context.Context, req *proto.DeployContractRequest) (*proto.DeployContractResponse, error) {
-	result, err := s.router.DeployContract(ctx, req)
-	if err != nil {
-		logger().Error(ctx, "Deployment failed", err)
+	if _, err := s.router.DeployContract(ctx, req); err != nil {
 		return nil, err
 	}
-
-	return &proto.DeployContractResponse{
-		Result: result,
-	}, nil
+	return nil, status.Error(codes.Unimplemented, "DeployContract is retired")
 }
 
 // ExecuteContract executes a contract function
