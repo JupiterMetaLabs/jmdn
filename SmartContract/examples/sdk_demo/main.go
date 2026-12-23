@@ -67,7 +67,7 @@ func main() {
 	// eth_sendRawTransaction on the JSON-RPC facade (see
 	// docs/quickstart-foundry.md), e.g.
 	//   cast send --create <bytecode> --rpc-url http://localhost:8545 --private-key <key>
-	fmt.Println("\n[2] Deploy: send the bytecode as a signed contract-creation transaction")
-	fmt.Println("    with eth_sendRawTransaction on the JSON-RPC facade (DeployContract is retired).")
+	fmt.Println("\n[2] Deploy: send the bytecode as a signed contract-creation transaction")           //nolint:forbidigo // CLI output: example program printing to the terminal.
+	fmt.Println("    with eth_sendRawTransaction on the JSON-RPC facade (DeployContract is retired).") //nolint:forbidigo // CLI output: example program printing to the terminal.
 	fmt.Println("\n🎉 SDK Demo Complete!")
 }
