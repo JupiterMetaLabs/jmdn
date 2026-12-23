@@ -169,8 +169,8 @@ func TestRewardSplit_SignerPoolUnreadableFailsClosed(t *testing.T) {
 		!strings.Contains(err.Error(), "reading prev-block certifiers for block 901") {
 		t.Fatalf("build: a pool read error must refuse the proposal, got %+v, %v", fr, err)
 	}
-	if rej := receive(t, b); rej == nil || rej.reason != "feerecipients_prevcert" || !strings.Contains(rej.err.Error(), "kv down") {
-		t.Fatalf("receive: want feerecipients_prevcert naming the read error, got %v", rej)
+	if rej := receive(t, b); rej == nil || rej.reason != "feerecipients_prevcert" || !rej.localFault || !strings.Contains(rej.err.Error(), "kv down") {
+		t.Fatalf("receive: want a local feerecipients_prevcert naming the read error, got %v", rej)
 	}
 	err = syncApplyChecks(t, b)
 	if err == nil || !strings.Contains(err.Error(), "cannot read previous block's certifiers") ||
@@ -188,9 +188,9 @@ func TestRewardSplit_SignerPoolUnreadableFailsClosed(t *testing.T) {
 	if fr, err := ProposalFeeRecipients(901); err == nil || fr != nil || !errors.Is(err, ErrCommitteeAnchorMissing) {
 		t.Fatalf("build: a missing pool must refuse the proposal, got %+v, %v", fr, err)
 	}
-	if rej := checkFeeRecipients(b); rej == nil || rej.reason != "feerecipients_prevcert" ||
+	if rej := checkReceivedFeeRecipients(b); rej == nil || rej.reason != "feerecipients_prevcert" || !rej.localFault ||
 		!strings.Contains(rej.err.Error(), ErrCommitteeAnchorMissing.Error()) {
-		t.Fatalf("receive: want feerecipients_prevcert naming the missing pool, got %v", rej)
+		t.Fatalf("receive: want a local feerecipients_prevcert naming the missing pool, got %v", rej)
 	}
 	resetEquivocation()
 	if err := FinalizeSyncedBlockChecks(b); err == nil || !strings.Contains(err.Error(), ErrCommitteeAnchorMissing.Error()) {

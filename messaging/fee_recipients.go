@@ -357,19 +357,26 @@ func PrevBlockCertSigners(prevNumber uint64) ([]config.CertSigner, error) {
 // checkFeeRecipients recomputes a received block's expected FeeRecipients from
 // the PREVIOUS block's persisted committee certificate (PrevBlockCertSigners)
 // and rejects any mismatch, including an empty split where one is expected.
-// Called AFTER certificate verification from validateRemoteBlock (live
-// receive) and FinalizeSyncedBlockChecks (catch-up sync), only when
-// RewardSplitActive(b.BlockNumber). FAIL CLOSED: a derive error is a
-// rejection, not a pass.
+// Called AFTER certificate verification, only when RewardSplitActive(b.
+// BlockNumber): directly by FinalizeSyncedBlockChecks (catch-up sync), and
+// through checkReceivedFeeRecipients by validateRemoteBlock (live receive).
+// FAIL CLOSED: a derive error is a rejection, not a pass.
+//
+// feerecipients_prevcert and feerecipients_underivable are local faults
+// (rejectLocal): their inputs are this node's own committed state (block N-1's
+// stored certificate, balances) and chain-anchored data (the anchored pool and
+// reward map), never the received block's content, so failing to read them
+// says nothing about the sender. The block is still refused; the sender is not
+// timed out for it. feerecipients_mismatch is a fault of the block.
 func checkFeeRecipients(b *config.ZKBlock) *blockRejection {
 	signers, serr := prevCertSignersFn(b.BlockNumber - 1)
 	if serr != nil {
-		return reject("feerecipients_prevcert",
+		return rejectLocal("feerecipients_prevcert",
 			"block %s: cannot read previous block's certifiers (fail closed): %v", b.BlockHash.Hex(), serr)
 	}
 	expected, err := ExpectedFeeRecipients(b.BlockNumber, signers)
 	if err != nil {
-		return reject("feerecipients_underivable",
+		return rejectLocal("feerecipients_underivable",
 			"block %s: cannot derive expected fee recipients (fail closed): %v", b.BlockHash.Hex(), err)
 	}
 	if !FeeRecipientsEqual(b.FeeRecipients, expected) {
@@ -377,6 +384,38 @@ func checkFeeRecipients(b *config.ZKBlock) *blockRejection {
 			"block %s: FeeRecipients do not match the recomputed split (redirect attempt?)", b.BlockHash.Hex())
 	}
 	return nil
+}
+
+// checkReceivedFeeRecipients is checkFeeRecipients on the live receive path,
+// where a mismatch is blamed on the sender only if this node's own inputs did
+// not move under the recompute. Every block arrives twice (gossip and direct)
+// and is deduplicated only once it is admitted, so a second copy can be
+// recomputed after the first copy was admitted and its apply has started
+// changing the balances the split is weighted by. A mismatch is therefore a
+// local rejection (same reason label, sender not timed out) when another copy
+// of this block has since been admitted (its dedup entry is set; the apply
+// starts only after that), or when the committed tip is no longer N-1 or
+// cannot be read. Otherwise it is the block's fault, as before. Catch-up sync
+// applies in order with no concurrent apply, so it keeps checkFeeRecipients.
+func checkReceivedFeeRecipients(b *config.ZKBlock) *blockRejection {
+	rej := checkFeeRecipients(b)
+	if rej == nil || rej.localFault {
+		return rej
+	}
+	if isMessageProcessed(zkBlockDedupID(b)) {
+		return rejectLocal(rej.reason,
+			"block %s: FeeRecipients do not match the recomputed split, but another copy of this block was admitted meanwhile and its apply may have moved the balances; not a fault of the sender", b.BlockHash.Hex())
+	}
+	tip, err := splitTipFn()
+	if err != nil {
+		return rejectLocal(rej.reason,
+			"block %s: FeeRecipients do not match the recomputed split, and the committed tip cannot be re-read to rule out a stale recompute: %v", b.BlockHash.Hex(), err)
+	}
+	if tip != b.BlockNumber-1 {
+		return rejectLocal(rej.reason,
+			"block %s: FeeRecipients do not match the recomputed split, but this node's committed tip moved to %d during the check (the split is derived on top of block %d); not a fault of the sender", b.BlockHash.Hex(), tip, b.BlockNumber-1)
+	}
+	return rej
 }
 
 // checkNoFeeRecipients rejects a block below consensus.reward_split_from_height
