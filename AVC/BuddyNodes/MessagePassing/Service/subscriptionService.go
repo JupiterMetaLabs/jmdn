@@ -1,13 +1,11 @@
 package Service
 
 import (
-	"bufio"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,11 +34,6 @@ type Decision string
 const (
 	Accept Decision = "ACCEPT"
 	Reject Decision = "REJECT"
-)
-
-var (
-	voteProcessingTriggered = false
-	voteProcessingMutex     sync.Mutex
 )
 
 // BuddyInput represents buddy input data (avoid importing bft package)
@@ -299,32 +292,6 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 		}
 
 		if _, exists := voteData["vote"]; exists {
-			// Extract block hash from vote for proper scoping
-			blockHashRaw, hasBlockHash := voteData["block_hash"]
-			blockHash, _ := blockHashRaw.(string)
-			if !hasBlockHash || blockHash == "" {
-				logger().Error(logger_ctx, "Vote missing block_hash; skipping vote processing trigger", nil,
-					ion.String("function", "SubscriptionService.handleReceivedMessage"))
-				blockHash = "" // Will cause processVotesAndTriggerBFT to skip processing
-			}
-
-			// Stage 4 (JMDN-CRDT-VOTE-MIGRATION-LLD.md): extract height so it
-			// can be threaded to ProcessVotesFromCRDT, which now requires it
-			// (avcvotes.TallyBlock keys by height+blockHash, not blockHash
-			// alone). encoding/json decodes a JSON number into interface{} as
-			// float64, never uint64 directly — must convert explicitly. Zero
-			// on messages from nodes that predate the Height field
-			// (PubSubMessages.Vote.Height); the v2 read path treats
-			// height==0 as "unknown" rather than a real genesis vote (see
-			// that field's doc comment), same posture the legacy path (which
-			// ignores height entirely) already has by omission.
-			var blockHeight uint64
-			if heightRaw, hasHeight := voteData["height"]; hasHeight {
-				if heightF, ok := heightRaw.(float64); ok && heightF >= 0 {
-					blockHeight = uint64(heightF)
-				}
-			}
-
 			// D-26(a): key on msg.Sender — the libp2p-AUTHENTICATED publisher —
 			// not on msg.Data.Sender, which the publisher chooses. Keying on
 			// the payload field let any peer write elements under any other
@@ -368,35 +335,15 @@ func (s *SubscriptionService) handleReceivedMessage(logger_ctx context.Context, 
 			// legacy CRDT. Not deleted outright — see W1's comment in
 			// Vote/Trigger.go for why. The v2 ingest above is independent
 			// and unaffected.
-
-			// Only trigger vote processing once (check if already triggered)
-			voteProcessingMutex.Lock()
-			if !voteProcessingTriggered {
-				voteProcessingTriggered = true
-				voteProcessingMutex.Unlock()
-				// Trigger vote processing after a delay to collect more votes
-				// Increased from 10s to 30s to handle network delays and ensure votes are collected
-				LocalGRO.Go(GRO.BuddyNodesMessageProtocolThread, func(ctx context.Context) error {
-					// Wait 30 seconds to collect more votes, but stop at
-					// shutdown: GRO cancels ctx and waits for this goroutine,
-					// and votes must not be processed while the node shuts down.
-					select {
-					case <-ctx.Done():
-						voteProcessingMutex.Lock()
-						voteProcessingTriggered = false
-						voteProcessingMutex.Unlock()
-						return nil
-					case <-time.After(30 * time.Second):
-					}
-					processVotesAndTriggerBFT(logger_ctx, listenerNode, blockHash, blockHeight)
-					voteProcessingMutex.Lock()
-					voteProcessingTriggered = false // Reset flag after processing
-					voteProcessingMutex.Unlock()
-					return nil
-				})
-			} else {
-				voteProcessingMutex.Unlock()
-			}
+			//
+			// Storing the vote is all this node does with it here. The
+			// sequencer collects each committee member's signed tally by
+			// asking for it (Sequencer.CollectVoteResultsFromBuddies ->
+			// MessagePassing.handleVoteResultRequest), and that handler runs
+			// its own tally. A per-node timer used to re-tally 30 s after the
+			// first vote and "push" the result to the sequencer; nothing
+			// received that message and no node could resolve where to send
+			// it, so it was removed.
 		}
 
 		return nil
@@ -786,215 +733,6 @@ func (s *SubscriptionService) handleBFTRequest(logger_ctx context.Context, msg *
 	})
 
 	return nil
-}
-
-// processVotesAndTriggerBFT processes votes from CRDT and triggers BFT consensus
-// If blockHash is empty, processing is skipped to avoid mixing votes from different blocks
-func processVotesAndTriggerBFT(logger_ctx context.Context, listenerNode *AVCStruct.BuddyNode, blockHash string, blockHeight uint64) {
-	// G2 (legacy-CRDT gate cleanup): this used to also require
-	// listenerNode.CRDTLayer != nil, blocking this function's only real work
-	// (Structs.ProcessVotesFromCRDT below, v2-only) on the legacy engine's
-	// readiness. No legacy write happens in this function, so no replacement
-	// check is needed.
-	if listenerNode == nil {
-		err := errors.New("cannot process votes - listener node not initialized")
-		logger().Error(logger_ctx, err.Error(),
-			err,
-			ion.String("function", "SubscriptionService.processVotesAndTriggerBFT"))
-		return
-	}
-
-	if blockHash == "" {
-		logger().Error(logger_ctx, "Cannot Scope Votes",
-			errors.New("skipping vote processing - block hash not available (cannot scope votes)"),
-			ion.String("function", "SubscriptionService.processVotesAndTriggerBFT"))
-		return
-	}
-
-	logger().Info(logger_ctx, "Processing votes and triggering BFT",
-		ion.String("block_hash", blockHash),
-		ion.String("function", "SubscriptionService.processVotesAndTriggerBFT"))
-
-	// Process votes from CRDT with block hash filtering
-	result, _, _, _, err := Structs.ProcessVotesFromCRDT(logger_ctx, listenerNode, blockHash, blockHeight)
-	if err != nil {
-		if errors.Is(err, Structs.ErrNoVotesInCRDT) {
-			// Votes not replicated here yet — nothing to push this time; the
-			// sequencer's pull path (handleVoteResultRequest) retries.
-			logger().Warn(logger_ctx, "No votes in CRDT yet; skipping BFT trigger",
-				ion.String("block_hash", blockHash),
-				ion.Uint64("height", blockHeight),
-				ion.String("function", "SubscriptionService.processVotesAndTriggerBFT"))
-			return
-		}
-		logger().Error(logger_ctx, "Failed to process votes from CRDT", err,
-			ion.String("function", "SubscriptionService.processVotesAndTriggerBFT"))
-		return
-	}
-
-	// Get the vote result and use it for BFT consensus
-	// The result is: 1 for accept, -1 for reject
-	bftDecision := "REJECT"
-	if result > 0 {
-		bftDecision = "ACCEPT"
-
-	}
-
-	logger().Info(logger_ctx, "Vote Result from VoteAggregation",
-		ion.Int64("result", int64(result)),
-		ion.String("bft_decision", bftDecision),
-		ion.String("function", "SubscriptionService.processVotesAndTriggerBFT"))
-
-	// Push the vote result to the sequencer directly.
-	// The sequencer also polls via CollectVoteResultsFromBuddies (pull path),
-	// but the pull path depends on handleVoteResultRequest having a valid
-	// listenerNode at query time. The push path is the reliable primary signal.
-	sendVoteResultToSequencer(logger_ctx, listenerNode, result)
-
-	logger().Info(logger_ctx, "Vote processing completed, result pushed to sequencer",
-		ion.String("function", "SubscriptionService.processVotesAndTriggerBFT"))
-}
-
-// sendVoteResultToSequencer sends the vote result back to the sequencer via SubmitMessageProtocol
-func sendVoteResultToSequencer(logger_ctx context.Context, listenerNode *AVCStruct.BuddyNode, result int8) {
-	logger().Info(logger_ctx, "Sending vote result to sequencer",
-		ion.String("listener_node", listenerNode.PeerID.String()),
-		ion.Int64("result", int64(result)),
-		ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-
-	if listenerNode == nil || listenerNode.PeerID == "" {
-		logger().Error(logger_ctx, "Cannot send vote result - listener node not initialized",
-			errors.New("Cannot send vote result - listener node not initialized"),
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-
-	// Get the host from the current buddy node
-	if listenerNode.Host == nil {
-		logger().Error(logger_ctx, "Cannot send vote result - buddy node host not initialized",
-			errors.New("Cannot send vote result - buddy node host not initialized"),
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-
-	// Get the sequencer peer ID from the subscription cache
-	// The sequencer is the first peer in the cache (from when we subscribed)
-	currentPeerID := listenerNode.PeerID
-	currentHostID := listenerNode.Host.ID()
-
-	var sequencerPeerID peer.ID
-	found := false
-
-	// Path 1: pubsub buddy node list (set on buddy nodes when the sequencer
-	// broadcasts its buddy list at consensus start).
-	pubSubNode := AVCStruct.NewGlobalVariables().Get_PubSubNode()
-	if pubSubNode != nil {
-		for _, pid := range pubSubNode.BuddyNodes.Buddies_Nodes {
-			if pid == currentPeerID || pid == currentHostID {
-				continue
-			}
-			sequencerPeerID = pid
-			found = true
-			break
-		}
-	}
-
-	// Path 2: consensus message cache — SequencerID is explicitly set by the
-	// sequencer at round start for exactly this purpose ("so voters know where
-	// to send votes"). Used when pubSubNode has no buddy list (common on buddy nodes).
-	if !found {
-		for _, msg := range AVCStruct.SnapshotConsensusMessages() {
-			if msg == nil || msg.SequencerID == "" {
-				continue
-			}
-			pid, err := peer.Decode(msg.SequencerID)
-			if err != nil {
-				continue
-			}
-			if pid == currentPeerID || pid == currentHostID {
-				continue // this node IS the sequencer — no-op
-			}
-			sequencerPeerID = pid
-			found = true
-			logger().Info(logger_ctx, "sendVoteResultToSequencer: resolved sequencer from consensus cache",
-				ion.String("sequencer_id", msg.SequencerID),
-				ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-			break
-		}
-	}
-
-	if !found {
-		// Node is the sequencer itself (no non-self peer found anywhere) — no-op.
-		logger().Warn(logger_ctx, "sendVoteResultToSequencer: sequencer peer not found — node is likely the sequencer itself",
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-
-	host := listenerNode.Host
-
-	logger().Info(logger_ctx, "Sending vote result",
-		ion.Int64("result", int64(result)),
-		ion.String("sequencer_peer_id", sequencerPeerID.String()),
-		ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-
-	// Create vote result message
-	resultMessageBytes, err := json.Marshal(map[string]interface{}{
-		"result":    result,
-		"timestamp": time.Now().UTC().Unix(),
-		"node":      listenerNode.PeerID.String(),
-	})
-
-	if err != nil {
-		logger().Error(logger_ctx, "Failed to marshal result message", err,
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-
-	resultMessage := string(resultMessageBytes)
-
-	ackMessage := AVCStruct.NewACKBuilder().True_ACK_Message(listenerNode.PeerID, config.Type_VoteResult)
-	message := AVCStruct.NewMessageBuilder(nil).
-		SetSender(listenerNode.PeerID).
-		SetMessage(resultMessage).
-		SetTimestamp(time.Now().UTC().Unix()).
-		SetACK(ackMessage)
-
-	// Open a stream to the sequencer
-	stream, err := host.NewStream(context.Background(), sequencerPeerID, config.SubmitMessageProtocol)
-	if err != nil {
-		logger().Error(logger_ctx, "Failed to open stream to sequencer", err,
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-	defer stream.Close()
-
-	// Serialize and send the message
-	messageBytes, err := json.Marshal(message)
-	if err != nil {
-		logger().Error(logger_ctx, "Failed to marshal message", err,
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-
-	writer := bufio.NewWriter(stream)
-	_, err = writer.WriteString(string(messageBytes) + string(rune(config.Delimiter)))
-	if err != nil {
-		logger().Error(logger_ctx, "Failed to write message", err,
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-
-	err = writer.Flush()
-	if err != nil {
-		logger().Error(logger_ctx, "Failed to flush message", err,
-			ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
-		return
-	}
-
-	logger().Info(logger_ctx, "Vote result sent to sequencer successfully",
-		ion.Int64("result", int64(result)),
-		ion.String("message", resultMessage),
-		ion.String("function", "SubscriptionService.sendVoteResultToSequencer"))
 }
 
 // handleVerifySubscriptionRequest processes verification requests from the sequencer
