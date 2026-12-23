@@ -396,7 +396,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			pubSubNode:   pubSubNode,
 			topicName:    topicName,
 			target:       target,
-			rule:         earlyExitRule{members: members, start: windowStart, voterWait: cfg.voterWait, target: target},
+			rule:         earlyExitRule{members: members, start: windowStart, voterWait: cfg.voterWait, target: target, enough: cfg.enough, enoughGrace: cfg.enoughGrace, missingPct: cfg.missingPct},
 			peers:        syncPeerState{mu: &receivedMutex, reported: receivedFrom, summaries: summaries},
 			syncMessages: syncMessages,
 			tracker:      newDeltaTracker(syncData),

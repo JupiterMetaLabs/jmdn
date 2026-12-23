@@ -35,6 +35,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/multiformats/go-multiaddr"
 )
 
@@ -797,6 +798,28 @@ func voteTriggerTargets(h host.Host, cm *PubSubMessages.ConsensusMessage) ([]pee
 			}
 			add(pid, h.Peerstore().Addrs(pid))
 		}
+	}
+
+	// vote_trigger_dial_async: no dial wait. Every candidate is a target; an
+	// unconnected one's addresses go to the peerstore and its send dials on
+	// its own (h.NewStream, bounded by the stream timeout), so an offline
+	// voter no longer delays the trigger to everyone else.
+	if voteTriggerDialAsync() {
+		targets := make([]peer.ID, 0, len(cands))
+		unconnected := 0
+		for _, c := range cands {
+			if h.Network().Connectedness(c.id) != network.Connected {
+				unconnected++
+				if len(c.addrs) > 0 {
+					h.Peerstore().AddAddrs(c.id, c.addrs, peerstore.TempAddrTTL)
+				}
+			}
+			targets = append(targets, c.id)
+		}
+		if unconnected > 0 {
+			scope = fmt.Sprintf("%s(unconnected=%d,dial-async)", scope, unconnected)
+		}
+		return targets, scope
 	}
 
 	// Dial the unconnected candidates concurrently; keep only reachable ones.

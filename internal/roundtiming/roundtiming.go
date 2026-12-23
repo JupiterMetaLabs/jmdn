@@ -207,6 +207,30 @@ func (r *Round) HasVotesFrom(voters map[string]string, skip string) bool {
 	return n > 0
 }
 
+// VotesFromCount reports how many peers in voters (except skip) have a vote
+// stored since the trigger, and how many it expects. Before the trigger, or
+// with no voters, both are 0.
+func (r *Round) VotesFromCount(voters map[string]string, skip string) (have, expected int) {
+	if r == nil || len(voters) == 0 {
+		return 0, 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.trigger.IsZero() {
+		return 0, 0
+	}
+	for id := range voters {
+		if id == skip {
+			continue
+		}
+		expected++
+		if _, ok := r.votes[id]; ok {
+			have++
+		}
+	}
+	return have, expected
+}
+
 // MarkWaitEnd records the end of the fixed wait before result collection and
 // how many distinct votes were held then.
 func (r *Round) MarkWaitEnd() {

@@ -644,6 +644,14 @@ type ConsensusSettings struct {
 	// returns from the vote trigger once 2/3 of the sends succeeded (the rest
 	// keep going). Off = today's behaviour.
 	ReuseRoundSetup bool `mapstructure:"reuse_round_setup" yaml:"reuse_round_setup"`
+	// VoteTriggerDialAsync: the sequencer sends the vote trigger to the voters
+	// it is connected to at once, and to the others without first waiting for
+	// a dial to each of them: their send dials on its own (bounded by
+	// vote_trigger_dial_timeout). Before, every trigger waited for the dial
+	// to every unconnected voter, so one offline validator delayed every block
+	// by the dial timeout (5 s). Use with ReuseRoundSetup, which returns once
+	// 2/3 of the sends succeeded. Local; default off (wait, as before).
+	VoteTriggerDialAsync bool `mapstructure:"vote_trigger_dial_async" yaml:"vote_trigger_dial_async"`
 	// VoteTriggerDialTimeout bounds opening the stream to each vote-trigger
 	// target (today 5 s).
 	VoteTriggerDialTimeout time.Duration `mapstructure:"vote_trigger_dial_timeout" yaml:"vote_trigger_dial_timeout"`
@@ -713,6 +721,23 @@ type ConsensusSettings struct {
 	// CRDTSyncGrace: the wait between the early-exit rule holding and the
 	// window closing.
 	CRDTSyncGrace time.Duration `mapstructure:"crdt_sync_grace" yaml:"crdt_sync_grace"`
+	// VoteWaitEnough: the sequencer's vote wait (VoteCollectionWait) and a
+	// member's sync window (CRDTSyncVoterWait) also stop waiting for missing
+	// votes once "enough" voters have voted: every expected voter minus
+	// VoteWaitMissingPercent of them (rounded up, never more than
+	// f = ⌊(N-1)/3⌋; config.EnoughVoters), held VoteWaitEnoughGrace so late
+	// votes still count. One offline validator then no longer holds every
+	// block to both limits. Members still close only on equal vote
+	// summaries, and the certificate rule is unchanged. Local; default off
+	// (wait for every voter, as before).
+	VoteWaitEnough bool `mapstructure:"vote_wait_enough" yaml:"vote_wait_enough"`
+	// VoteWaitEnoughGrace: how long "enough" must hold before the wait ends
+	// (default 500 ms).
+	VoteWaitEnoughGrace time.Duration `mapstructure:"vote_wait_enough_grace" yaml:"vote_wait_enough_grace"`
+	// VoteWaitMissingPercent: how many expected voters may be missing when
+	// VoteWaitEnough ends a wait, as a percentage rounded up (default 10:
+	// 14 voters -> 2, 29 -> 3, 49 -> 5). 0 = every voter. Capped at f.
+	VoteWaitMissingPercent int `mapstructure:"vote_wait_missing_percent" yaml:"vote_wait_missing_percent"`
 	// NewRecipientGasFromHeight: from this block height on, this node's RPC
 	// rejects a plain transfer to a new recipient (no account, or one that has
 	// never held value or sent a transaction, e.g. DID-registered only) whose

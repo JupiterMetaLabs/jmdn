@@ -57,6 +57,9 @@ type syncSettings struct {
 	finalExchange time.Duration
 	voterWait     time.Duration
 	grace         time.Duration
+	enough        bool          // consensus.vote_wait_enough
+	enoughGrace   time.Duration // consensus.vote_wait_enough_grace
+	missingPct    int           // consensus.vote_wait_missing_percent
 }
 
 // fast reports whether the fast window replaces the original loop.
@@ -70,6 +73,8 @@ func loadSyncSettings() syncSettings {
 		finalExchange: time.Second,
 		voterWait:     20 * time.Second,
 		grace:         300 * time.Millisecond,
+		enoughGrace:   500 * time.Millisecond,
+		missingPct:    10,
 	}
 	if !settings.IsLoaded() {
 		return c
@@ -88,6 +93,11 @@ func loadSyncSettings() syncSettings {
 	if s.CRDTSyncGrace >= 0 {
 		c.grace = s.CRDTSyncGrace
 	}
+	c.enough = s.VoteWaitEnough
+	c.missingPct = s.VoteWaitMissingPercent
+	if s.VoteWaitEnoughGrace >= 0 {
+		c.enoughGrace = s.VoteWaitEnoughGrace
+	}
 	return c
 }
 
@@ -98,6 +108,13 @@ type earlyExitRule struct {
 	start     time.Time
 	voterWait time.Duration
 	target    syncTarget
+	// enough (consensus.vote_wait_enough): (B) also holds once
+	// config.EnoughVoters of the expected voters are counted and the window
+	// is at least enoughGrace old. (A) and (C) still apply, so members close
+	// only on the same vote set.
+	enough      bool
+	enoughGrace time.Duration
+	missingPct  int
 }
 
 // syncTarget is the block the window is for (from the result request).
@@ -118,6 +135,7 @@ type exitCheck struct {
 	allReported     bool // (A)
 	votersDone      bool // (B)
 	voterWaitPassed bool // (B) by the voter wait, not by every vote
+	enoughIn        bool // (B) by vote_wait_enough, not by every vote
 	summariesMatch  bool // (C)
 }
 
@@ -139,7 +157,9 @@ func (r earlyExitRule) check(now time.Time, reported map[string]bool, summaries 
 		return c // (B) and (C) need this member's own summary for the target
 	}
 	c.voterWaitPassed = now.Sub(r.start) >= r.voterWait
-	c.votersDone = (local.Expected > 0 && local.Votes >= local.Expected) || c.voterWaitPassed
+	c.enoughIn = r.enough && local.Expected > 0 &&
+		local.Votes >= config.EnoughVoters(local.Expected, r.missingPct) && now.Sub(r.start) >= r.enoughGrace
+	c.votersDone = (local.Expected > 0 && local.Votes >= local.Expected) || c.voterWaitPassed || c.enoughIn
 	c.summariesMatch = len(r.members) > 0
 	for _, m := range r.members {
 		s := summaries[m]
@@ -376,6 +396,7 @@ func logFastWindow(listenerNode *AVCStruct.BuddyNode, target syncTarget, res win
 		ion.String("members_synced", fmt.Sprintf("%d/%d", membersSynced, membersExpected)),
 		ion.String("votes_in", fmt.Sprintf("%d/%d", votesIn, votesExpected)),
 		ion.Bool("voter_wait_expired", res.last.voterWaitPassed),
+		ion.Bool("enough_votes", res.last.enoughIn),
 		ion.Bool("summaries_match", res.last.summariesMatch),
 		ion.Int("deltas_sent", deltasSent),
 		ion.Int("deltas_received", deltasReceived),

@@ -101,3 +101,39 @@ func TestLoadSyncSettings_Defaults(t *testing.T) {
 		t.Fatalf("defaults changed: %+v", c)
 	}
 }
+
+// vote_wait_enough (10% missing): with 13 of 14 voters counted (enough is
+// 12), (B) holds after the enough grace instead of the voter wait; 11 of 14
+// never does; still never without (A) and (C).
+func TestEarlyExitRule_EnoughVotes(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	all := map[string]bool{"m2": true, "m3": true}
+	local := sum(10, "0xab", "h1", 13, 14)
+	same := map[string]*CRDTSync.VoteSummary{"m2": sum(10, "0xab", "h1", 13, 14), "m3": sum(10, "0xab", "h1", 13, 14)}
+
+	off := testRule(t0)
+	if c := off.check(t0.Add(time.Second), all, same, local); c.holds() {
+		t.Fatal("off: 13 of 14 must wait for the voter wait")
+	}
+	r := testRule(t0)
+	r.enough, r.enoughGrace, r.missingPct = true, 500*time.Millisecond, 10
+	if c := r.check(t0.Add(400*time.Millisecond), all, same, local); c.holds() {
+		t.Fatal("on: before the enough grace the window stays open")
+	}
+	c := r.check(t0.Add(500*time.Millisecond), all, same, local)
+	if !c.holds() || !c.enoughIn || c.voterWaitPassed {
+		t.Fatalf("on: 13 of 14 after the grace: want exit by enough, got %+v", c)
+	}
+	few := sum(10, "0xab", "h1", 11, 14)
+	fewSame := map[string]*CRDTSync.VoteSummary{"m2": sum(10, "0xab", "h1", 11, 14), "m3": sum(10, "0xab", "h1", 11, 14)}
+	if c := r.check(t0.Add(time.Second), all, fewSame, few); c.holds() {
+		t.Fatal("on: 11 of 14 is below enough (12)")
+	}
+	diff := map[string]*CRDTSync.VoteSummary{"m2": same["m2"], "m3": sum(10, "0xab", "h2", 13, 14)}
+	if c := r.check(t0.Add(time.Second), all, diff, local); c.holds() {
+		t.Fatal("on: members with different vote sets must still hold the window open (C)")
+	}
+	if c := r.check(t0.Add(time.Second), map[string]bool{"m2": true}, same, local); c.holds() {
+		t.Fatal("on: a member that has not reported must still hold the window open (A)")
+	}
+}

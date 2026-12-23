@@ -23,6 +23,12 @@ func voteTriggerStreamTimeout() time.Duration {
 	return 5 * time.Second
 }
 
+// voteTriggerDialAsync is consensus.vote_trigger_dial_async (a variable so
+// tests can switch it).
+var voteTriggerDialAsync = func() bool {
+	return settings.IsLoaded() && settings.Get().Consensus.VoteTriggerDialAsync
+}
+
 // voteTriggerQuorumReturn is consensus.reuse_round_setup: return from the
 // trigger once 2/3 of the sends succeeded.
 func voteTriggerQuorumReturn() bool {

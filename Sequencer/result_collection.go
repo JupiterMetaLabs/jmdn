@@ -12,6 +12,7 @@ import (
 
 	BLS_Signer "gossipnode/AVC/BuddyNodes/MessagePassing/BLS_Signer"
 	"gossipnode/Sequencer/common"
+	"gossipnode/config"
 	"gossipnode/config/GRO"
 	"gossipnode/config/settings"
 	"gossipnode/messaging"
@@ -249,18 +250,74 @@ func (consensus *Consensus) votesInOrTimeout(ctx context.Context, max time.Durat
 	if consensus.Host != nil {
 		self = consensus.Host.ID().String()
 	}
+	ew := newEnoughWait()
 	go func() {
 		defer close(done)
+		reason := ""
+		have, expected := 0, 0
 		waitVotes(ctx, max, votePollInterval, func() bool {
-			return consensus.timing.HasVotesFrom(voters, self)
+			have, expected = consensus.timing.VotesFromCount(voters, self)
+			var end bool
+			end, reason = ew.done(time.Now(), have, expected)
+			return end
 		})
-		if consensus.timing.HasVotesFrom(voters, self) {
+		switch reason {
+		case "all":
 			logger().Info(ctx, "Vote wait ended early: every expected voter's vote arrived",
-				ion.Int("expected_voters", len(voters)),
+				ion.Int("expected_voters", expected),
+				ion.String("function", "Consensus.votesInOrTimeout"))
+		case "enough":
+			logger().Info(ctx, "Vote wait ended early: enough voters voted (vote_wait_enough)",
+				ion.Int("votes", have),
+				ion.Int("expected_voters", expected),
+				ion.Int("enough", config.EnoughVoters(expected, ew.missingPct)),
 				ion.String("function", "Consensus.votesInOrTimeout"))
 		}
 	}()
 	return done
+}
+
+// enoughWait is the sequencer's early-end rule for one vote wait: every
+// expected vote in, or (consensus.vote_wait_enough) config.EnoughVoters of
+// them held for the grace. Pure apart from its own clock reading.
+type enoughWait struct {
+	on         bool
+	grace      time.Duration
+	missingPct int       // consensus.vote_wait_missing_percent
+	since      time.Time // when "enough" first held; zero until then
+}
+
+func newEnoughWait() *enoughWait {
+	w := &enoughWait{grace: 500 * time.Millisecond, missingPct: 10}
+	if settings.IsLoaded() {
+		c := settings.Get().Consensus
+		w.on = c.VoteWaitEnough
+		if c.VoteWaitEnoughGrace >= 0 {
+			w.grace = c.VoteWaitEnoughGrace
+		}
+		w.missingPct = c.VoteWaitMissingPercent
+	}
+	return w
+}
+
+// done reports whether the wait may end now, and why ("all" or "enough").
+func (w *enoughWait) done(now time.Time, have, expected int) (bool, string) {
+	if expected <= 0 {
+		return false, ""
+	}
+	if have >= expected {
+		return true, "all"
+	}
+	if !w.on || have < config.EnoughVoters(expected, w.missingPct) {
+		return false, ""
+	}
+	if w.since.IsZero() {
+		w.since = now
+	}
+	if now.Sub(w.since) >= w.grace {
+		return true, "enough"
+	}
+	return false, ""
 }
 
 // votersForHeight is messaging.AuthorizedVotersForTallyAtHeight; a seam for tests.
