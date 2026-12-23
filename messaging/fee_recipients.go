@@ -4,29 +4,41 @@ package messaging
 // the sequencer's block build (R4) and every node's receive-path validation
 // (R5), so the two can never drift. See docs/STAKING-REWARDS-DESIGN.md.
 //
-// A block's FeeRecipients is a PURE FUNCTION of already-agreed inputs:
-//   - the YES signers of the parent block's stored committee certificate
-//     (PrevBlockCertSigners; from consensus.compact_certificate_from_height
+// A block's FeeRecipients is a deterministic function of these inputs:
+//   - the YES signers of block N-1's committee certificate AS STORED ON THIS
+//     NODE (PrevBlockCertSigners; from consensus.compact_certificate_from_height
 //     in anchored periods, only those whose signatures verify against the
-//     anchored pool),
+//     anchored pool). This input is NOT consensus-bound: the certificate is in
+//     neither BlockHash nor ConsensusHash, and a node can hold a different
+//     quorum-valid subset of the votes than the sequencer (catch-up sync stores
+//     whatever certificate a peer serves once it reaches quorum). Such a node
+//     derives a different split and refuses the block. This is why activation
+//     is not available yet (rewardSplitActivationAvailable,
+//     reward_split_wiring.go);
 //   - the authenticated peer_id -> reward-address map from the seed-signed
-//     committee snapshot (RewardAddrByPeer), and
-//   - each reward address's balance at the CURRENT committed tip (the parent
-//     N-1 state, deterministic on both build and admit because both run before
-//     block N is applied),
+//     committee snapshot (RewardAddrByPeer), anchored on the chain;
+//   - each reward address's balance in the committed state when the split is
+//     computed. That is block N-1's state when linkage pins the tip at N-1
+//     and no apply of block N is in flight. A live recompute that an apply of
+//     N overtakes is detected by checkReceivedFeeRecipients; on sync the
+//     check fails and so does the sync apply of the block;
 //   - the fleet-uniform config.StakeWeight constants.
 //
-// Because it is pure, the sequencer has no freedom over the split: a cheating
-// sequencer that points fees at itself is rejected by R5's recompute, which
-// every node runs on the live receive path (blockPropagation.go) and on
-// catch-up sync (synced_block_validation.go). From
+// R5's recompute, which every node runs on the live receive path
+// (blockPropagation.go) and on catch-up sync (synced_block_validation.go),
+// rejects a block that pays anyone outside those signers or changes a weight,
+// so the sequencer cannot point fees at itself. It does choose which
+// quorum-sized subset of the YES signers goes into block N-1's certificate
+// (it keeps the votes that arrived in time), so it can leave up to n minus
+// quorum YES voters unpaid for a block. From
 // consensus.header_binding_from_height the split is also covered by the
 // ConsensusHash the committee signs (Security/consensus_fields_hash.go).
 //
 // The split is active per block height, from consensus.reward_split_from_height
 // (RewardSplitActive, reward_split_wiring.go). Below it, and always while it is
-// 0 (the default), these functions are never invoked on the hot paths and a
-// block must carry no FeeRecipients.
+// 0 (the default, and the only value accepted until activation is available),
+// these functions are never invoked on the hot paths and a block must carry no
+// FeeRecipients.
 
 import (
 	"bytes"
@@ -92,11 +104,14 @@ func rewardAddressesForBlock() (map[string]string, error) {
 
 // ---- Parent-state balance read (fail-closed) ---------------------------------
 
-// parentStateBalanceOf reads addr's balance from the CURRENT committed state —
-// which is the parent (N-1) state on BOTH the build and the admit paths, since
-// both run before block N is applied, so it is deterministic. Used by BOTH R4
-// and R5 via ExpectedFeeRecipients so the two paths can never read balances
-// differently.
+// parentStateBalanceOf reads addr's balance from the committed state at the
+// time of the read. That is block N-1's state when linkage pins the tip at
+// N-1 (the build requires it in ProposalFeeRecipients; live receive in
+// checkLinkage) and no apply of block N is in flight. An apply of N that
+// overtakes a live recompute is detected by checkReceivedFeeRecipients, and on
+// sync it fails the check and the sync apply of the block. Used by BOTH R4
+// and R5 via ExpectedFeeRecipients so the two paths read balances the same
+// way.
 //
 // A brand-new address that has never been funded is NOT an error: GetAccount
 // reports it as not-found, and a never-funded reward address is a legitimate
@@ -235,6 +250,9 @@ var (
 	prevCertSignersFn = PrevBlockCertSigners
 	parentBalanceFn   = parentStateBalanceOf
 	splitTipFn        = DB_OPs.GetLatestDataCompleteBlock
+	// blockApplyStateFn reads the in-memory apply tracker; live receive uses
+	// it to tell an overtaken recompute from a wrong split.
+	blockApplyStateFn = DB_OPs.BlockApplyState
 )
 
 // SetFeeRecipientInputsForTest replaces the previous-block certifier reader,
@@ -314,9 +332,12 @@ var prevBlockHeaderFn = DB_OPs.GetZKBlockHeaderByNumber
 // block, which the reward split pays. Sourced from that block's PERSISTED
 // CommitteeCertificate (P-cert), which exists on every certified block — NOT
 // block.PrevAggCert, which is populated only inside the entropy fold window and
-// only when JMDN_AVC_AGG_CERT is on. Because every node reads the same persisted,
-// hash-covered certificate for prevNumber, R4 (build) and R5 (validate) derive
-// identical recipients, so the sequencer still has no freedom over the split.
+// only when JMDN_AVC_AGG_CERT is on. The stored certificate is advisory: no
+// hash covers it (config/ZKBlock.go, cert_compact.go), and two nodes can hold
+// different quorum-valid certificates for the same block, from which R4
+// (build) and R5 (validate) derive different recipients. Binding the paid
+// signer set into consensus is the open activation item; until then no node
+// can activate the split (rewardSplitActivationAvailable).
 //
 // A genesis parent (prevNumber == 0), a not-yet-persisted parent, or a cert-less
 // (legacy-prefix) parent yields an EMPTY signer set — no split for that block,
@@ -345,8 +366,9 @@ func PrevBlockCertSigners(prevNumber uint64) ([]config.CertSigner, error) {
 	}
 	// Who is paid follows the reward rule on certSignersFromStored (strict
 	// from consensus.compact_certificate_from_height in anchored periods,
-	// whichever form the certificate is stored in). The certificate is stored
-	// byte-identically on every node, so build and validate agree.
+	// whichever form the certificate is stored in). Build and validate agree
+	// only while both nodes store the same certificate for prevNumber, which
+	// nothing enforces yet (see the doc comment above).
 	out, err := certSignersFromStored(cert, blk)
 	if err != nil {
 		return nil, fmt.Errorf("PrevBlockCertSigners(%d): %w", prevNumber, err)
@@ -389,18 +411,31 @@ func checkFeeRecipients(b *config.ZKBlock) *blockRejection {
 // checkReceivedFeeRecipients is checkFeeRecipients on the live receive path,
 // where a mismatch is blamed on the sender only if this node's own inputs did
 // not move under the recompute. Every block arrives twice (gossip and direct)
-// and is deduplicated only once it is admitted, so a second copy can be
-// recomputed after the first copy was admitted and its apply has started
-// changing the balances the split is weighted by. A mismatch is therefore a
-// local rejection (same reason label, sender not timed out) when another copy
-// of this block has since been admitted (its dedup entry is set; the apply
-// starts only after that), or when the committed tip is no longer N-1 or
-// cannot be read. Otherwise it is the block's fault, as before. Catch-up sync
-// applies in order with no concurrent apply, so it keeps checkFeeRecipients.
+// and is deduplicated only once it is admitted, and catch-up sync can apply
+// the same height at the same time, so an apply of block N can change the
+// balances the split is weighted by while a copy of N is recomputed. A
+// mismatch is therefore a local rejection (same reason label, sender not
+// timed out) when:
+//   - an apply of height N was running when the recompute started, is running
+//     now, or started in between (DB_OPs.BlockApplyState: every apply, live or
+//     sync, registers there before it moves a balance);
+//   - another copy of this block has since been admitted (its dedup entry is
+//     set; its apply starts only after that);
+//   - the committed tip is no longer N-1, or cannot be re-read.
+//
+// Otherwise it is the block's fault, as before. All of this runs only on a
+// mismatch, apart from the apply-tracker read (memory only). Catch-up sync
+// (FinalizeSyncedBlockChecks) has no sender to blame and keeps
+// checkFeeRecipients: there a mismatch fails the sync apply of the block.
 func checkReceivedFeeRecipients(b *config.ZKBlock) *blockRejection {
+	runningBefore, startedBefore := blockApplyStateFn(b.BlockNumber)
 	rej := checkFeeRecipients(b)
 	if rej == nil || rej.localFault {
 		return rej
+	}
+	if runningAfter, startedAfter := blockApplyStateFn(b.BlockNumber); runningBefore || runningAfter || startedAfter != startedBefore {
+		return rejectLocal(rej.reason,
+			"block %s: FeeRecipients do not match the recomputed split, but an apply of block %d ran during the check and may have moved the balances; not a fault of the sender", b.BlockHash.Hex(), b.BlockNumber)
 	}
 	if isMessageProcessed(zkBlockDedupID(b)) {
 		return rejectLocal(rej.reason,

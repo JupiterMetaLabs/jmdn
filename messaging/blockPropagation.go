@@ -443,13 +443,13 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 		return
 	}
 
-	// NOTE: do NOT mark processed here. The dedup store is a
-	// Bloom filter whose entries can never be removed, so a hash added before
-	// validation can never be cleared — an invalid block claiming a genuine
-	// hash would permanently mark that hash as seen, so the genuine block is
-	// later dropped as a "duplicate". Caching happens ONLY after a block
-	// validates: zkblocks via admitZKBlock (post-gate, below); other message
-	// types in the else branch.
+	// NOTE: do NOT mark processed here. The dedup store (an exact, bounded
+	// LRU, dedupMessageCache) has no "validated" flag: a key added before
+	// validation would let an invalid block claiming a genuine block's key mark
+	// it as seen, so the genuine block is dropped as a "duplicate" until the
+	// entry ages out. Caching happens ONLY after a block validates: zkblocks
+	// via admitZKBlock (post-gate, below); other message types in the else
+	// branch.
 
 	// For ZK blocks: fail-closed. A remotely received block must be validated
 	// BEFORE it is forwarded, processed, or persisted, and the committee
@@ -667,12 +667,12 @@ func rejectLocal(reason, format string, args ...interface{}) *blockRejection {
 
 // admitZKBlock is the validate-before-cache gate: a zkblock hash only enters the
 // dedup cache after the block passes fail-closed validation (validateRemoteBlock).
-// It marks the block's messageID processed ONLY if validation succeeds. Because
-// the dedup cache is a Bloom filter whose entries cannot be deleted, a block hash
-// must never enter it before the block is proven valid: otherwise an invalid
-// block carrying a genuine block's hash would permanently mark that hash "seen",
-// so the genuine block is dropped when it later arrives. Returns the rejection
-// (nil == admitted and cached).
+// It marks the block's messageID processed ONLY if validation succeeds. A key in
+// the dedup cache (an exact, bounded LRU) means "already handled", so a block's
+// key must never enter it before the block is proven valid: otherwise an
+// invalid block carrying a genuine block's key would mark it "seen", and the
+// genuine block would be dropped when it arrives, until the entry ages out.
+// Returns the rejection (nil == admitted and cached).
 func admitZKBlock(ctx context.Context, msg config.BlockMessage, messageID string) *blockRejection {
 	if rej := validateRemoteBlock(ctx, msg); rej != nil {
 		return rej // rejected block does NOT occupy the dedup cache
@@ -754,10 +754,10 @@ func validateRemoteBlock(ctx context.Context, msg config.BlockMessage) *blockRej
 	// (Fee-recipients recomputation — R5, buddy staking rewards) From
 	// consensus.reward_split_from_height, FeeRecipients must equal the value
 	// every node independently recomputes from the certifiers in the previous
-	// block's stored certificate, the chain-anchored reward-address map and
-	// parent-state balances — a pure function of already-agreed inputs.
-	// Rejecting a mismatch closes the redirect attack (a sequencer pointing fees
-	// at itself). Placed AFTER verifyBlockCertificate so it runs on a
+	// block's stored certificate (as stored on this node; not consensus-bound,
+	// see fee_recipients.go), the chain-anchored reward-address map and the
+	// committed balances. Rejecting a mismatch closes the redirect attack (a
+	// sequencer pointing fees at itself). Placed AFTER verifyBlockCertificate so it runs on a
 	// certificate-verified block. FAIL CLOSED on any derive error; a failure
 	// to read this node's own inputs, or a recompute this node's own apply
 	// may have overtaken, refuses the block without blaming the sender

@@ -157,9 +157,12 @@ func attachAVCConsensusFields(block *config.ZKBlock) error {
 	// node accepts there, so anything the block arrived with is cleared. From
 	// the height it pays the YES signers of block N-1's stored certificate,
 	// weighted by the parent-state balance of each bound reward address (from
-	// the chain-anchored snapshot) — a PURE FUNCTION of already-agreed inputs
-	// that every node recomputes and checks on receive and on sync (R5), via
-	// the same messaging function, so the sequencer has no freedom over it.
+	// the chain-anchored snapshot), which every node recomputes and checks on
+	// receive and on sync (R5) via the same messaging function. The sequencer
+	// cannot pay anyone else or change a weight, but it chooses which
+	// quorum-sized subset of YES signers block N-1's certificate holds, and
+	// that certificate is not consensus-bound, so activation is not available
+	// yet (messaging.ValidateRewardSplitConfig refuses a non-zero height).
 	// FAIL CLOSED: any error (certifier read, reward-address map, balance read,
 	// invalid bound address) aborts the block build rather than proposing a
 	// wrong or half split. Set before the ConsensusHash below, which covers it

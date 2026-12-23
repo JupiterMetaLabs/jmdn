@@ -737,7 +737,9 @@ type ConsensusSettings struct {
 	// A FLEET-AGREED consensus parameter: every node that applies blocks must
 	// carry the same value, set in one coordinated upgrade, to a height the
 	// chain has not reached yet, and it must never change once reached. 0 (the
-	// default) = off. Checked at boot (messaging.ValidateRewardSplitConfig).
+	// default) = off, and the only value this release accepts: the boot check
+	// (messaging.ValidateRewardSplitConfig) refuses any other value until the
+	// paid signer set is bound into consensus.
 	// Replaces the removed boolean consensus.reward_split_enabled, which a
 	// node now refuses to start with (loader.go).
 	RewardSplitFromHeight uint64 `mapstructure:"reward_split_from_height" yaml:"reward_split_from_height"`
