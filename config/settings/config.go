@@ -824,6 +824,19 @@ type ConsensusSettings struct {
 	// round only while the growing committee is active).
 	MaxValidatorsSchedule []CommitteeSizeStep `mapstructure:"max_validators_schedule" yaml:"max_validators_schedule"`
 
+	// CommitteeSizeFormulaFromHeight: from this height on a round's base
+	// committee size follows the pool size N (eligible validators of the
+	// round's snapshot) instead of max_validators / max_validators_schedule:
+	// k0 = min(floor(N/2) + 3, committee_size_cap, N), e.g. 14 validators -> 10,
+	// 29 -> 17. The growing committee adds ceil(N/10) per band on top. Needs
+	// committee_v2 and must be at or above committee_growth_from_height.
+	// A FLEET-AGREED parameter: same value on every node, a height not reached
+	// yet. 0 = off.
+	CommitteeSizeFormulaFromHeight uint64 `mapstructure:"committee_size_formula_from_height" yaml:"committee_size_formula_from_height"`
+	// CommitteeSizeCap caps the formula's base size (committee_size_formula_from_height).
+	// Fleet-agreed. 0 = no cap. Default 25.
+	CommitteeSizeCap int `mapstructure:"committee_size_cap" yaml:"committee_size_cap"`
+
 	// P2P controls direct per-peer (one-to-one) block propagation over libp2p
 	// streams, IN ADDITION to the gossip mesh. Default 1 = direct + gossip both
 	// active (dedup + the per-block-hash apply lock make the double delivery

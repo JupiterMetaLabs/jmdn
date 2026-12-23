@@ -27,3 +27,20 @@ func GrowingCommitteeSize(base, pool int, period uint64) int {
 	}
 	return k
 }
+
+// FormulaCommitteeSize is the base committee size for an eligible pool of
+// pool validators: floor(pool/2) + 3, at most limit (0 = no limit) and at
+// most pool. 14 -> 10, 29 -> 17, 49 -> 25 (limit 25).
+func FormulaCommitteeSize(pool, limit int) int {
+	if pool <= 0 {
+		return 0
+	}
+	k := pool/2 + 3
+	if limit > 0 && k > limit {
+		k = limit
+	}
+	if k > pool {
+		k = pool
+	}
+	return k
+}

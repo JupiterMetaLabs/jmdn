@@ -327,9 +327,9 @@ func withoutSequencerSeat(snap committee.Snapshot, height uint64, sequencer stri
 // height, the max_validators cap below it (0 = whole pool).
 func committeeSizeForRound(rc RoundContext, pool int) int {
 	if !CommitteeGrowthActive(rc.Height) {
-		return committeeSizeLimitAt(rc.Height)
+		return baseCommitteeSizeAt(rc.Height, pool)
 	}
-	base := committeeSizeLimitAt(rc.Height)
+	base := baseCommitteeSizeAt(rc.Height, pool)
 	if base <= 0 {
 		base = config.MaxMainPeers
 	}
@@ -1090,7 +1090,7 @@ func verifySyncedCertificatePoolWide(responses []BLS_Signer.BLSresponse, blockHa
 	if len(pool) == 0 {
 		return res, fmt.Errorf("pool-wide certificate check: fleet-eligible pool is empty (fail closed)")
 	}
-	k := committeeSizeLimitAt(height)
+	k := baseCommitteeSizeAt(height, len(pool))
 	if k <= 0 || k > len(pool) {
 		k = len(pool)
 	}

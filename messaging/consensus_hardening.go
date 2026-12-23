@@ -197,6 +197,40 @@ var committeeSizeSchedule = func() []settings.CommitteeSizeStep {
 	return settings.Get().Consensus.MaxValidatorsSchedule
 }
 
+// committeeSizeFormulaFromHeight is consensus.committee_size_formula_from_height
+// and committeeSizeCap consensus.committee_size_cap; seams for tests.
+var (
+	committeeSizeFormulaFromHeight = func() uint64 {
+		if !settings.IsLoaded() {
+			return 0
+		}
+		return settings.Get().Consensus.CommitteeSizeFormulaFromHeight
+	}
+	committeeSizeCap = func() int {
+		if !settings.IsLoaded() {
+			return 25
+		}
+		return settings.Get().Consensus.CommitteeSizeCap
+	}
+)
+
+// CommitteeSizeFormulaActive reports whether the pool-size formula sets the
+// base committee size at height.
+func CommitteeSizeFormulaActive(height uint64) bool {
+	from := committeeSizeFormulaFromHeight()
+	return from > 0 && height >= from
+}
+
+// baseCommitteeSizeAt is a round's base committee size at height over an
+// eligible pool of pool validators: the pool-size formula once it is active,
+// otherwise the max_validators / max_validators_schedule cap.
+func baseCommitteeSizeAt(height uint64, pool int) int {
+	if CommitteeSizeFormulaActive(height) {
+		return config.FormulaCommitteeSize(pool, committeeSizeCap())
+	}
+	return committeeSizeLimitAt(height)
+}
+
 // committeeSizeLimitAt is the committee size cap that applies at height: the
 // max_validators of the last max_validators_schedule entry whose from_height
 // is at or below height, and committeeSizeLimit() below the first entry.
@@ -684,7 +718,7 @@ func relaxForTrustedSequencer(path string, res CertificateResult, err error, res
 	}
 	n := res.CommitteeSize
 	if n <= 0 {
-		n = committeeSizeLimitAt(height)
+		n = baseCommitteeSizeAt(height, len(fleet))
 	}
 	if n <= 0 || n > len(fleet) {
 		n = len(fleet)

@@ -295,6 +295,7 @@ func DefaultConfig() NodeConfig {
 			StateFingerprintV2Shadow:        false,
 			// Boundary bridging: permissive, as today. See config.go.
 			CommitteeStrictBoundary: false,
+			CommitteeSizeCap:        25,
 			MaxValidators:           7, // committee size under committee v2 (any value); without v2 it must match config.MaxMainPeers; never 0
 			P2P:                     1, // 1 = direct p2p + gossip (default, resilient); set 0 for gossip-only
 			// Buddy staking rewards: OPTIONAL address (empty = no reward claim),

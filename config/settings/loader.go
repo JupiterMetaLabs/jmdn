@@ -353,6 +353,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.header_binding_from_height", d.Consensus.HeaderBindingFromHeight)
 	v.SetDefault("consensus.header_addresses", d.Consensus.HeaderAddresses)
 	v.SetDefault("consensus.max_validators_schedule", d.Consensus.MaxValidatorsSchedule)
+	v.SetDefault("consensus.committee_size_formula_from_height", d.Consensus.CommitteeSizeFormulaFromHeight)
+	v.SetDefault("consensus.committee_size_cap", d.Consensus.CommitteeSizeCap)
 	v.SetDefault("consensus.block_timestamp_max_future_seconds", d.Consensus.BlockTimestampMaxFutureSeconds)
 	v.SetDefault("consensus.vote_period_min_round_seconds", d.Consensus.VotePeriodMinRoundSeconds)
 	v.SetDefault("consensus.vote_period_slack", d.Consensus.VotePeriodSlack)

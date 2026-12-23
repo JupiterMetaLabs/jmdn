@@ -43,8 +43,8 @@ func TestValidateW2FlagDay(t *testing.T) {
 
 	set(5000, 5000, 4000, 5000)
 	cfg.Consensus.VoteRulesV2FromHeight = 0
-	if ValidateW2FlagDay() == nil {
-		t.Error("L2 without the vote rules must refuse to start")
+	if err := ValidateW2FlagDay(); err != nil {
+		t.Errorf("L2 without the 2/3-of-pool vote rule is allowed (rule off): %v", err)
 	}
 	cfg.Consensus.VoteRulesV2FromHeight = 5001
 	if ValidateW2FlagDay() == nil {

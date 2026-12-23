@@ -1,9 +1,10 @@
 package messaging
 
 // W2 flag day (L2) startup checks. Seed v2, the locking rule and the growing
-// committee switch on together at one fleet-agreed height L2, and the 2/3
-// vote rules (L1) must already be on by then (locking under the old
-// YES > NO rule is not the W2 design):
+// committee switch on together at one fleet-agreed height L2. The 2/3-of-pool
+// vote rule (L1) is optional (decision 22 Dec: testnet runs without it; a
+// block is still certified only by a committee quorum of PREPARE/COMMIT
+// signatures); when it is set it must be on by L2:
 //
 //	seed_v2_from_height = locking_from_height = L2
 //
@@ -32,8 +33,8 @@ func ValidateW2FlagDay() error {
 	if c.LockingFromHeight != l2 {
 		return fmt.Errorf("consensus.seed_v2_from_height %d must equal consensus.locking_from_height %d (the W2 flag day switches both on at one height)", l2, c.LockingFromHeight)
 	}
-	if c.VoteRulesV2FromHeight == 0 || c.VoteRulesV2FromHeight > l2 {
-		return fmt.Errorf("consensus.seed_v2_from_height %d needs consensus.vote_rules_v2_from_height set at or below it (is %d): locking must run under the 2/3-of-pool vote rule", l2, c.VoteRulesV2FromHeight)
+	if c.VoteRulesV2FromHeight > l2 {
+		return fmt.Errorf("consensus.vote_rules_v2_from_height %d must be 0 (off) or at or below consensus.seed_v2_from_height %d: the 2/3-of-pool rule may not switch on after locking", c.VoteRulesV2FromHeight, l2)
 	}
 	if c.PeriodCapRaiseFromHeight == 0 || c.PeriodCapRaiseFromHeight > l2 {
 		return fmt.Errorf("consensus.seed_v2_from_height %d needs consensus.period_cap_raise_from_height set at or below it (is %d): otherwise a height can freeze at period 1024", l2, c.PeriodCapRaiseFromHeight)
@@ -53,6 +54,17 @@ func ValidateCommitteeSizeSchedule() error {
 		return nil
 	}
 	c := settings.Get().Consensus
+	if f := c.CommitteeSizeFormulaFromHeight; f != 0 {
+		if !CommitteeV2Enabled {
+			return fmt.Errorf("consensus.committee_size_formula_from_height needs consensus.committee_v2")
+		}
+		if g := c.CommitteeGrowthFromHeight; g == 0 || f < g {
+			return fmt.Errorf("consensus.committee_size_formula_from_height %d needs consensus.committee_growth_from_height set at or below it (is %d): below it members keep the fixed committee size", f, g)
+		}
+		if c.CommitteeSizeCap < 0 {
+			return fmt.Errorf("consensus.committee_size_cap %d must be 0 (no cap) or positive", c.CommitteeSizeCap)
+		}
+	}
 	if len(c.MaxValidatorsSchedule) == 0 {
 		return nil
 	}
