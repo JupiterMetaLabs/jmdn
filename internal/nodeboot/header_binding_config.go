@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"fmt"
@@ -11,13 +11,13 @@ import (
 	"gossipnode/config/settings"
 )
 
-// headerBindingFromSettings builds the Security header-binding policy from
+// HeaderBindingFromSettings builds the Security header-binding policy from
 // the consensus settings. It fails when the policy would be unsafe or
 // ambiguous: an address that is not a hex address, ranges not in strictly
 // increasing from_height order, or, with binding on, no address range
 // covering the activation height (the address rule would be off and the
 // sequencer could pick its own fee recipients).
-func headerBindingFromSettings(c settings.ConsensusSettings) (Security.HeaderBindingConfig, error) {
+func HeaderBindingFromSettings(c settings.ConsensusSettings) (Security.HeaderBindingConfig, error) {
 	out := Security.HeaderBindingConfig{
 		FromHeight:     c.HeaderBindingFromHeight,
 		MaxFutureDrift: time.Duration(c.BlockTimestampMaxFutureSeconds) * time.Second,

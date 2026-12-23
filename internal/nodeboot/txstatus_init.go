@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"log"
@@ -10,14 +10,14 @@ import (
 	"gossipnode/txstatus"
 )
 
-// initTxStatus wires transaction-status resolution.
+// InitTxStatus wires transaction-status resolution.
 //
 // Called once during startup, after the mempool routing client is created and
 // before the RPC facade starts. When tx_status.enabled is false this installs
 // nothing: no submit records are written, jmdt_getTransactionStatus reports the
 // method as unavailable, and eth_getTransactionByHash behaves exactly as it did
 // before. That is the default, so the feature is dark until an operator opts in.
-func initTxStatus(cfg *settings.NodeConfig) {
+func InitTxStatus(cfg *settings.NodeConfig) {
 	if cfg == nil {
 		return
 	}

@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 )
 
 // envBoolDefaultTrue reads a boolean env var defaulting to true (any of
-// "0"/"false"/"no"/"off" disables). Local to package main; envUint64 lives in
+// "0"/"false"/"no"/"off" disables). Local to this package; envUint64 lives in
 // vote_crdt_compaction.go but there is no shared envOn here.
 func envBoolDefaultTrue(key string) bool {
 	v := os.Getenv(key)
@@ -92,7 +92,7 @@ const equivocationPushDebounce = 2 * time.Second
 // or blocked on.
 var immediateReputationPush = make(chan struct{}, 1)
 
-// reputationPusherRunning tracks whether startReputationSeedPusher's worker
+// reputationPusherRunning tracks whether StartReputationSeedPusher's worker
 // goroutine is actually receiving from immediateReputationPush. Before that
 // (or on a node with no seed configured, where the worker never starts at
 // all), triggerImmediateReputationPush's send would sit in the buffer
@@ -118,7 +118,7 @@ func triggerImmediateReputationPush() {
 	}
 }
 
-// startReputationSeedPusher launches the background ticker plus the
+// StartReputationSeedPusher launches the background ticker plus the
 // immediate-push worker. seedClient may be nil (no seed node configured);
 // the loop then logs once and exits, mirroring how the sync-monitor block
 // already treats an absent seed as optional rather than fatal. On every
@@ -126,7 +126,7 @@ func triggerImmediateReputationPush() {
 // non-sequencer node: PushReputationWeights internally checks for a
 // registered sequencer sign key and no-ops (cheap, no RPCs) when this node
 // isn't the sequencer.
-func startReputationSeedPusher(ctx context.Context, seedClient reputationPusher) {
+func StartReputationSeedPusher(ctx context.Context, seedClient reputationPusher) {
 	if seedClient == nil {
 		log.Info().Msg("[ReputationPush] no seednode client configured — reputation push disabled")
 		return

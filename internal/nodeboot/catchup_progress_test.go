@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"errors"
@@ -28,8 +28,8 @@ func TestCatchUpAdvanced(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := catchUpAdvanced(c.reached, c.tipBefore, c.tipErr); got != c.want {
-				t.Fatalf("catchUpAdvanced(reached=%d, tip=%d, err=%v) = %v, want %v",
+			if got := CatchUpAdvanced(c.reached, c.tipBefore, c.tipErr); got != c.want {
+				t.Fatalf("CatchUpAdvanced(reached=%d, tip=%d, err=%v) = %v, want %v",
 					c.reached, c.tipBefore, c.tipErr, got, c.want)
 			}
 		})

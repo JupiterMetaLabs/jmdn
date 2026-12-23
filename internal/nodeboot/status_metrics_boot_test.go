@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func freshHeightBase() uint64 { return uint64(blockHeightMetric()) + 1<<20 }
 func TestSeedNodeStatusMetrics(t *testing.T) {
 	base := freshHeightBase()
 	loads := stubStatusBoot(t, base+3, nil, base+7, true, nil, nil)
-	if err := seedNodeStatusMetrics(context.Background()); err != nil {
+	if err := SeedNodeStatusMetrics(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := blockHeightMetric(); got != float64(base+7) {
@@ -44,7 +44,7 @@ func TestSeedNodeStatusMetrics(t *testing.T) {
 	}
 
 	stubStatusBoot(t, base+20, nil, base+9, true, nil, nil)
-	if err := seedNodeStatusMetrics(context.Background()); err != nil {
+	if err := SeedNodeStatusMetrics(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := blockHeightMetric(); got != float64(base+20) {
@@ -56,7 +56,7 @@ func TestSeedNodeStatusMetrics(t *testing.T) {
 func TestSeedNodeStatusMetrics_Errors(t *testing.T) {
 	base := freshHeightBase()
 	loads := stubStatusBoot(t, 0, errors.New("kv down"), base, true, nil, errors.New("halt record unreadable"))
-	if err := seedNodeStatusMetrics(context.Background()); err == nil {
+	if err := SeedNodeStatusMetrics(context.Background()); err == nil {
 		t.Fatal("want the read errors")
 	}
 	if got := blockHeightMetric(); got != float64(base) {

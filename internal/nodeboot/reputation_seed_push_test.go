@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 // A4-COMPLETION-LLD.md §6 tests for Phase A4.2's periodic pusher and §5's
 // immediate-push trigger.
@@ -141,7 +141,7 @@ func TestReputationPushIntervalSeconds_DefaultsAndOverrides(t *testing.T) {
 }
 
 func TestStartReputationSeedPusher_NilClientIsSafeNoOp(t *testing.T) {
-	startReputationSeedPusher(context.Background(), nil) // must not panic, must return promptly
+	StartReputationSeedPusher(context.Background(), nil) // must not panic, must return promptly
 }
 
 // triggerImmediateReputationPush before any pusher has started must be a
@@ -189,7 +189,7 @@ func TestReputationSeedPusher_ImmediateTriggerFiresAfterDebounce(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	startReputationSeedPusher(ctx, fake)
+	StartReputationSeedPusher(ctx, fake)
 	// Let the worker goroutine reach its select before triggering, so
 	// reputationPusherRunning is observably true.
 	deadline := time.Now().Add(time.Second)
@@ -210,7 +210,7 @@ func TestReputationSeedPusher_ImmediateTriggerFiresAfterDebounce(t *testing.T) {
 	}
 }
 
-// f3d0c28 fixed startReputationSeedPusher to treat
+// f3d0c28 fixed StartReputationSeedPusher to treat
 // JMDN_REPUTATION_PUSH_INTERVAL_SECONDS=0 as "disabled" (log + return before
 // the ticker starts) rather than handing 0 to time.NewTicker, which panics
 // on a non-positive duration. This locks that guard down: without it, a
@@ -243,7 +243,7 @@ func TestStartReputationSeedPusher_ZeroIntervalDisablesPusher(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	startReputationSeedPusher(ctx, fake) // must not panic, must not start the background worker
+	StartReputationSeedPusher(ctx, fake) // must not panic, must not start the background worker
 
 	// No event to poll for on this negative path (a wrongly-started worker
 	// only calls back on its own ticker) — a short fixed sleep is the

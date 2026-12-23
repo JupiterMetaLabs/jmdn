@@ -20,7 +20,7 @@ var enforceConsensusSyncGate = os.Getenv("JMDN_ENFORCE_SYNC_GATE") != "0"
 
 // SetEnforceConsensusSyncGate / SetEnforceSlotRecoveryGate let the YAML
 // configuration (consensus.flags.*) override the package-init env reads above.
-// Called once at boot by applyConsensusFlags, only when the legacy env var is
+// Called once at boot by nodeboot.ApplyConsensusFlags, only when the legacy env var is
 // unset; never from runtime paths.
 func SetEnforceConsensusSyncGate(on bool) { enforceConsensusSyncGate = on }
 func SetEnforceSlotRecoveryGate(on bool)  { enforceSlotRecoveryGate = on }

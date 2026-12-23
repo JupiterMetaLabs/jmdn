@@ -73,7 +73,7 @@ func noteTip(v uint64) {
 // CONTRACT: the hook MUST be non-blocking and MUST NOT call back into DB_OPs —
 // it runs while latestBlockMu is held, so any blocking or re-entrancy stalls all
 // block application. Production wraps it in a debounced, fire-and-forget pusher
-// (startSeedBlockHeadPusher) that only sets a flag and returns.
+// (nodeboot.StartSeedBlockHeadPusher) that only sets a flag and returns.
 var onAdvance func(uint64)
 
 // SetLatestBlockAdvanceHook installs the marker-advance hook (nil clears it).

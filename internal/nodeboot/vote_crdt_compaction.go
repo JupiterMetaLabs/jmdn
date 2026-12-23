@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"context"
@@ -157,10 +157,10 @@ func (r verifiedEquivocationReporter) ReportEquivocation(peerID, blockHash strin
 	r.inner.ReportEquivocation(peerID, blockHash, height, values)
 }
 
-// startVoteCRDTCompactionHook launches the background compactor with the
+// StartVoteCRDTCompactionHook launches the background compactor with the
 // production debounce window and K, and returns the fire-and-forget hook to
 // chain into DB_OPs.SetLatestBlockAdvanceHook alongside the seed pusher.
-func startVoteCRDTCompactionHook(ctx context.Context) func(uint64) {
+func StartVoteCRDTCompactionHook(ctx context.Context) func(uint64) {
 	return newVoteCRDTCompactionHook(ctx, compactConvergedVotes, voteCRDTCompactionDebounce, voteCRDTCompactK)
 }
 

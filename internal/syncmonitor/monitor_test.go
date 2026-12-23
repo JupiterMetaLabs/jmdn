@@ -246,7 +246,7 @@ func TestFix2_PropagationGuardSkipsCheck(t *testing.T) {
 	}
 }
 
-// The event-driven seednode head push (seed_blockhead_push.go) fires ~750ms
+// The event-driven seednode head push (internal/nodeboot/seed_blockhead_push.go) fires ~750ms
 // after this node stores a block — always inside the propagation window. It
 // must therefore use TriggerCheckAfterApply, which bypasses the guard; routed
 // through TriggerCheck it would be skipped on every block and the seednode would

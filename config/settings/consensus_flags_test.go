@@ -83,7 +83,7 @@ reputation:
 }
 
 // The viper-derived env names work too (JMDN_CONSENSUS_FLAGS_<KEY>), in
-// addition to the legacy names handled by applyConsensusFlags.
+// addition to the legacy names handled by nodeboot.ApplyConsensusFlags.
 func TestConsensusFlags_ViperEnvAlias(t *testing.T) {
 	t.Setenv("JMDN_CONSENSUS_FLAGS_COMMITTEE_V2", "false")
 	t.Setenv("JMDN_REPUTATION_PUSH_INTERVAL_SECONDS", "") // not a viper key; must not interfere

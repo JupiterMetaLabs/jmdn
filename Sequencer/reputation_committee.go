@@ -18,7 +18,7 @@ package Sequencer
 // then charged Absent for a vote it was never asked for.
 //
 // Those scores are pushed to the seed as selection weights every 5 minutes
-// (reputation_seed_push.go). Three such charges push a fresh peer's weight
+// (internal/nodeboot/reputation_seed_push.go). Three such charges push a fresh peer's weight
 // below the NodeSelection band, dropping it from the candidate pool - which
 // created more missing seats, more fillers and more false Absents: the
 // feedback loop that shrank the pool to 7 of 29.

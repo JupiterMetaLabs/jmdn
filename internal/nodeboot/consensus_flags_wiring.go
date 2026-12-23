@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 import (
 	"fmt"
@@ -16,7 +16,7 @@ import (
 	"gossipnode/seednode"
 )
 
-// applyConsensusFlags gives the consensus/committee feature flags a YAML home
+// ApplyConsensusFlags gives the consensus/committee feature flags a YAML home
 // (consensus.flags.*, reputation.*) without changing what any existing env
 // file does.
 //
@@ -30,7 +30,7 @@ import (
 // the production-posture check reads these variables. Logs the effective
 // value and source of every flag so an incident log answers "which gates was
 // this node running with" in one line.
-func applyConsensusFlags(cfg *settings.NodeConfig) {
+func ApplyConsensusFlags(cfg *settings.NodeConfig) {
 	f := cfg.Consensus.Flags
 	type boolFlag struct {
 		env  string

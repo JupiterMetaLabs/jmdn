@@ -1,4 +1,4 @@
-package main
+package nodeboot
 
 // Stage 6 tests, per docs/JMDN-CRDT-VOTE-MIGRATION-LLD.md §8.
 //
@@ -78,7 +78,7 @@ func TestVoteCRDTCompactionHook_StopsOnCtxCancel(t *testing.T) {
 }
 
 // A nil trigger yields a safe no-op hook — never reachable in production
-// (startVoteCRDTCompactionHook always passes compactConvergedVotes), kept
+// (StartVoteCRDTCompactionHook always passes compactConvergedVotes), kept
 // as the same defensive shape newSeedBlockHeadPusher has.
 func TestVoteCRDTCompactionHook_NilTriggerSafe(t *testing.T) {
 	hook := newVoteCRDTCompactionHook(context.Background(), nil, time.Millisecond, 128)
