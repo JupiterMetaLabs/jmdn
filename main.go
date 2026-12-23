@@ -976,7 +976,7 @@ func main() {
 	// consensus.reward_split_from_height is refused until the paid signer set
 	// is bound into consensus.
 	if err := messaging.ValidateRewardSplitConfig(); err != nil {
-		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
+		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed to stdout just before exit, like the other boot refusals here.
 		os.Exit(1)
 	}
 
