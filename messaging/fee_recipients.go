@@ -5,7 +5,10 @@ package messaging
 // (R5), so the two can never drift. See docs/STAKING-REWARDS-DESIGN.md.
 //
 // A block's FeeRecipients is a PURE FUNCTION of already-agreed inputs:
-//   - the block's PrevAggCert signers (the buddies who certified the parent),
+//   - the YES signers of the parent block's stored committee certificate
+//     (PrevBlockCertSigners; from consensus.compact_certificate_from_height
+//     in anchored periods, only those whose signatures verify against the
+//     anchored pool),
 //   - the authenticated peer_id -> reward-address map from the seed-signed
 //     committee snapshot (RewardAddrByPeer), and
 //   - each reward address's balance at the CURRENT committed tip (the parent
@@ -56,7 +59,9 @@ var (
 // SetRewardAddressSource wires the live reward-address source: peer_id ->
 // lowercase reward-address hex, from the authenticated committee snapshot
 // (RewardAddrByPeer omits peers with no bound address). Pass nil to clear
-// (forces fail-closed when reward-split is enabled). Safe to call concurrently.
+// (a block that carries the split, from consensus.reward_split_from_height,
+// then fails closed unless its reward addresses come from an anchored
+// snapshot). Safe to call concurrently.
 // Wire it everywhere the eligibility source is wired, from the SAME verified
 // snapshot (see main.go and Sequencer/consensus_statemachine.go).
 func SetRewardAddressSource(fn func() (map[string]string, error)) {
@@ -300,6 +305,10 @@ func rewardAddressesForHeight(height uint64) (map[string]string, error) {
 	return rewardAddressesForBlock()
 }
 
+// prevBlockHeaderFn reads a committed block's header row (with its stored
+// certificate); a seam so tests can supply the parent block.
+var prevBlockHeaderFn = DB_OPs.GetZKBlockHeaderByNumber
+
 // PrevBlockCertSigners returns the YES-voters of block prevNumber's committee
 // certificate as a CertSigner list — the buddies who certified the PREVIOUS
 // block, which the reward split pays. Sourced from that block's PERSISTED
@@ -311,7 +320,9 @@ func rewardAddressesForHeight(height uint64) (map[string]string, error) {
 //
 // A genesis parent (prevNumber == 0), a not-yet-persisted parent, or a cert-less
 // (legacy-prefix) parent yields an EMPTY signer set — no split for that block,
-// not an error. A real DB read error or a malformed certificate fails closed.
+// not an error. A real DB read error or a malformed certificate fails closed,
+// and so does, from consensus.compact_certificate_from_height, an anchored pool
+// the signers cannot be checked against (certSignersFromStored).
 // From consensus.reward_split_from_height the build refuses to run unless the
 // parent is committed (ProposalFeeRecipients), so a not-yet-persisted parent
 // cannot turn into an empty split there.
@@ -321,7 +332,7 @@ func PrevBlockCertSigners(prevNumber uint64) ([]config.CertSigner, error) {
 	}
 	// Header-only: the certificate lives on the blocks row (ExtraData); the
 	// proof and transactions are not needed here.
-	blk, err := DB_OPs.GetZKBlockHeaderByNumber(prevNumber)
+	blk, err := prevBlockHeaderFn(prevNumber)
 	if err != nil {
 		if DB_OPs.IsNotFound(err) {
 			return nil, nil // parent not persisted yet => no certifiers to reward

@@ -253,20 +253,34 @@ func verifiedPoolSigners(block *config.ZKBlock, responses []BLS_Signer.BLSrespon
 }
 
 // strictRewardSigners reports whether the reward split for the certificate
-// of the block at height uses verifiedPoolSigners: from
-// consensus.compact_certificate_from_height, in an anchored period. Same
-// fleet-agreed inputs as compactCertEligible, without the entropy-window rule,
-// so a block pays the same set whichever form its certificate is stored in.
-func strictRewardSigners(height uint64) (map[string]string, bool) {
+// of the block at height uses verifiedPoolSigners, and returns the anchored
+// pool to check against: strict from consensus.compact_certificate_from_height,
+// in an anchored period. Same fleet-agreed inputs as compactCertEligible,
+// without the entropy-window rule, so a block pays the same set whichever form
+// its certificate is stored in.
+//
+// Below that height, or in a period that is not anchored, it returns
+// (nil, false, nil) and the caller keeps the lenient rule. FAIL CLOSED: from
+// that height, a pool read error, or an anchored period whose pool is not
+// found, is returned as an error. It never falls back to the lenient rule,
+// which would pay YES voters whose signatures were never checked and so give
+// this node a different split from every node that can read the pool.
+func strictRewardSigners(height uint64) (map[string]string, bool, error) {
 	from := compactCertFromHeight()
 	if from == 0 || height < from {
-		return nil, false
+		return nil, false, nil
 	}
 	pool, handled, err := compactCertPoolFn(height)
-	if !handled || err != nil {
-		return nil, false
+	if err != nil {
+		return nil, false, fmt.Errorf("reward signers of block %d: reading the anchored pool: %w", height, err)
 	}
-	return pool, true
+	if !handled {
+		if periodIsAnchored(EpochForHeight(height)) {
+			return nil, false, fmt.Errorf("reward signers of block %d: %w", height, ErrCommitteeAnchorMissing)
+		}
+		return nil, false, nil
+	}
+	return pool, true, nil
 }
 
 // verifyBlockVote checks one block-bound vote; a seam over the BLS verifier.
@@ -417,6 +431,10 @@ func VerifyStoredBlockCertificate(block *config.ZKBlock) (CertificateResult, err
 //     entropy-window parent, or a block whose verified votes alone missed
 //     quorum) is filtered by the same rule. So which form a block happens to
 //     be stored in never changes who is paid.
+//   - FAIL CLOSED: from the switch height, a full list whose anchored pool
+//     cannot be read (read error, or an anchored period with no pool) is an
+//     error (strictRewardSigners), as a compact certificate already is
+//     (decodeCompactCert). It is never paid by the lenient rule.
 //
 // block supplies the height and the hashes the votes are bound to.
 // Signature is empty for signers read from a compact certificate.
@@ -437,7 +455,11 @@ func certSignersFromStored(raw string, block *config.ZKBlock) ([]config.CertSign
 	if err := json.Unmarshal([]byte(raw), &responses); err != nil {
 		return nil, fmt.Errorf("malformed certificate: %w", err)
 	}
-	if pool, strict := strictRewardSigners(height); strict {
+	pool, strict, err := strictRewardSigners(height)
+	if err != nil {
+		return nil, err
+	}
+	if strict {
 		verified := verifiedPoolSigners(block, responses, pool)
 		out := make([]config.CertSigner, 0, len(verified))
 		for _, r := range verified {

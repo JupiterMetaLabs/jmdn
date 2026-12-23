@@ -148,7 +148,11 @@ Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `W
   `compact_certificate_from_height`, in anchored periods, only signers verified
   against the anchored pool are paid (`strictRewardSigners`); the boot check
   requires the block before `reward_split_from_height` to be at or above that
-  height. Rewards therefore accrue on every certified block; a cert-less
+  height. A node that cannot read that pool (anchor record missing, or a read
+  error) refuses the split instead of paying signers it has not checked: the
+  sequencer refuses the proposal, live receive rejects the block
+  (`feerecipients_prevcert`) and catch-up sync stops at it, naming the cause.
+  Rewards therefore accrue on every certified block; a cert-less
   (legacy-prefix) or genesis parent yields an empty split (single coinbase
   credit).
 - **Catch-up threading:** ThebeSync catch-up routes through the same
