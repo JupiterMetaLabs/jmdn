@@ -48,6 +48,13 @@ func NoteBlockHeight(n uint64) {
 	}
 }
 
+// BlockHeight returns the value jmdn_block_height reports: this node's committed
+// tip, seeded from the stored tip at boot; 0 while unknown. One atomic load, no
+// database read. The RPC uses it to tell a request above the tip (DEBUG) from a
+// missing block (ERROR), so the boot seed (nodeboot.SeedNodeStatusMetrics) must
+// run before the RPC servers start.
+func BlockHeight() uint64 { return blockHeight.Load() }
+
 // BlockApplyPhaseTotal is the jmdn_block_apply_duration_seconds phase label
 // for a whole apply, beside the per-phase labels BlockProcessing defines.
 const BlockApplyPhaseTotal = "total"

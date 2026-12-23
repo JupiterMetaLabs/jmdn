@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -208,7 +209,13 @@ func (r *Router) CallContract(ctx context.Context, req *proto.CallContractReques
 // Contract Information
 // ============================================================================
 
-// GetContractCode retrieves contract code and metadata
+// errContractNotFound means the address holds no contract code. Wallets ask this
+// of ordinary accounts and of other chains' contracts, so it is a normal answer
+// and not a failure of this node.
+var errContractNotFound = errors.New("contract not found")
+
+// GetContractCode retrieves contract code and metadata. An address without code
+// is errContractNotFound; a failed state read is any other error.
 func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (string, string, *proto.ContractMetadata, error) {
 	addr := common.HexToAddress(contractAddress)
 
@@ -226,7 +233,15 @@ func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (s
 		ion.String("address", addr.Hex()),
 		ion.Int("code_len", len(code)))
 	if len(code) == 0 {
-		return "", "", nil, fmt.Errorf("contract not found at address %s", addr.Hex())
+		// GetCode also returns no code when a read behind it fails (the account
+		// in Postgres or the code in the local store), and records the failure:
+		// without this check a database fault would look like "contract not found".
+		if s, ok := st.(interface{ DBError() error }); ok {
+			if dbErr := s.DBError(); dbErr != nil {
+				return "", "", nil, fmt.Errorf("state read failed looking up contract code at %s: %w", addr.Hex(), dbErr)
+			}
+		}
+		return "", "", nil, fmt.Errorf("%w at address %s", errContractNotFound, addr.Hex())
 	}
 
 	// Retrieve Metadata from Registry (Layer 2)
