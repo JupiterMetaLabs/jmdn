@@ -248,6 +248,12 @@ func updateMessageSet(key string) error {
 	return DB_OPs.Create(nil, "crdt:message_set:"+key, true)
 }
 
+// zkBlockDedupID is the dedup key of a zkblock: its ConsensusHash (D-28,
+// see getBlockDedupID).
+func zkBlockDedupID(b *config.ZKBlock) string {
+	return fmt.Sprintf("zkblock:%s", b.ConsensusHashHex())
+}
+
 // getBlockDedupID gets the appropriate ID to use for duplication checking
 // against dedupMessageCache.
 func getBlockDedupID(msg config.BlockMessage) string {
@@ -260,7 +266,7 @@ func getBlockDedupID(msg config.BlockMessage) string {
 	// undetected. ConsensusHash differs between such forks, so both now
 	// reach validation.
 	if msg.Type == "zkblock" && msg.Block != nil {
-		return fmt.Sprintf("zkblock:%s", msg.Block.ConsensusHashHex())
+		return zkBlockDedupID(msg.Block)
 	}
 
 	if msg.Type == "transaction" && msg.Data != nil && msg.Data["transaction_hash"] != "" {
@@ -752,12 +758,14 @@ func validateRemoteBlock(ctx context.Context, msg config.BlockMessage) *blockRej
 	// parent-state balances — a pure function of already-agreed inputs.
 	// Rejecting a mismatch closes the redirect attack (a sequencer pointing fees
 	// at itself). Placed AFTER verifyBlockCertificate so it runs on a
-	// certificate-verified block. FAIL CLOSED on any derive error. Below the
-	// height this is skipped and checkNoFeeRecipients (validateBlockContents)
-	// requires an empty split. Catch-up sync runs the same pair
-	// (synced_block_validation.go).
+	// certificate-verified block. FAIL CLOSED on any derive error; a failure
+	// to read this node's own inputs, or a recompute this node's own apply
+	// may have overtaken, refuses the block without blaming the sender
+	// (checkReceivedFeeRecipients). Below the height this is skipped and
+	// checkNoFeeRecipients (validateBlockContents) requires an empty split.
+	// Catch-up sync runs the same pair (synced_block_validation.go).
 	if RewardSplitActive(b.BlockNumber) {
-		if rej := checkFeeRecipients(b); rej != nil {
+		if rej := checkReceivedFeeRecipients(b); rej != nil {
 			return rej
 		}
 	}

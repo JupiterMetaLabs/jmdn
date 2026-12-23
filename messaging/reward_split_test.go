@@ -36,6 +36,9 @@ type splitEnv struct {
 	// buildingTip is the tip reported while tip < 0: set by build() to the
 	// parent of the height it builds.
 	buildingTip uint64
+	// onBalanceRead, when set, runs at every balance read: a test uses it to
+	// change this node's state in the middle of a recompute.
+	onBalanceRead func()
 }
 
 // build is ProposalFeeRecipients(height) on a node whose committed tip is the
@@ -60,6 +63,9 @@ func withRewardSplit(t *testing.T, from uint64, rewardByPeer map[string]string) 
 			return env.signers, env.signersErr
 		},
 		func(a common.Address) (*big.Int, error) {
+			if env.onBalanceRead != nil {
+				env.onBalanceRead()
+			}
 			if env.balanceErr != nil {
 				return nil, env.balanceErr
 			}
@@ -290,8 +296,8 @@ func TestValidateRemoteBlock_RewardSplitAtHeight(t *testing.T) {
 
 	tampered := expectedAB(t, env, 100)
 	tampered[0].Weight++
-	if rej := receive(t, splitBlock(t, key, 100, tampered)); rej == nil || rej.reason != "feerecipients_mismatch" {
-		t.Fatalf("tampered weight: want feerecipients_mismatch, got %v", rej)
+	if rej := receive(t, splitBlock(t, key, 100, tampered)); rej == nil || rej.reason != "feerecipients_mismatch" || rej.localFault {
+		t.Fatalf("tampered weight: want feerecipients_mismatch blamed on the block, got %v", rej)
 	}
 	redirected := expectedAB(t, env, 100)
 	redirected[1].Addr = common.HexToAddress(addrC)
@@ -308,20 +314,68 @@ func TestValidateRemoteBlock_RewardSplitAtHeight(t *testing.T) {
 		t.Fatalf("no bound signer: empty split expected and accepted, got %s: %v", rej.reason, rej.err)
 	}
 
+	// A failure to read this node's own inputs refuses the block as a local
+	// fault: the sender is not timed out for it (HandleReceivedBlockMessage).
 	SetRewardAddressSource(nil)
-	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_underivable" {
-		t.Fatalf("unset reward-address source: want feerecipients_underivable, got %v", rej)
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_underivable" || !rej.localFault {
+		t.Fatalf("unset reward-address source: want local feerecipients_underivable, got %v", rej)
 	}
 	SetRewardAddressSource(func() (map[string]string, error) { return boundAB, nil })
 	env.balanceErr = errors.New("db down")
-	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_underivable" {
-		t.Fatalf("balance read error: want feerecipients_underivable, got %v", rej)
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_underivable" || !rej.localFault {
+		t.Fatalf("balance read error: want local feerecipients_underivable, got %v", rej)
 	}
 	env.balanceErr = nil
 	env.signersErr = errors.New("db down")
-	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_prevcert" {
-		t.Fatalf("certifier read error: want feerecipients_prevcert, got %v", rej)
+	if rej := receive(t, splitBlock(t, key, 100, nil)); rej == nil || rej.reason != "feerecipients_prevcert" || !rej.localFault {
+		t.Fatalf("certifier read error: want local feerecipients_prevcert, got %v", rej)
 	}
+}
+
+// Live receive: a split recomputed while this node's own state moved (another
+// copy of the block was admitted and its apply moved the balances and the
+// tip) is refused as a local fault, never blamed on the sender. With the
+// inputs unchanged, a mismatch is still the block's fault.
+func TestValidateRemoteBlock_RewardSplitRecomputeOvertakenByApply(t *testing.T) {
+	cases := []struct {
+		name string
+		move func(env *splitEnv, b *config.ZKBlock)
+	}{
+		{"tip advanced to N", func(env *splitEnv, _ *config.ZKBlock) { env.tip = 100 }},
+		{"another copy admitted, tip not raised yet", func(_ *splitEnv, b *config.ZKBlock) { markMessageProcessed(zkBlockDedupID(b)) }},
+		{"tip unreadable", func(env *splitEnv, _ *config.ZKBlock) { env.tip, env.tipErr = 99, errors.New("marker unreadable") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key := genKey(t) // a fresh block per case: dedup entries cannot be removed
+			env := withRewardSplit(t, 100, boundAB)
+			b := splitBlock(t, key, 100, expectedAB(t, env, 100))
+			env.tip = 99
+			// Linkage (tip == 99) has passed; during the recompute the first
+			// copy's apply credits block 100 and moves this node's state.
+			env.onBalanceRead = func() {
+				env.onBalanceRead = nil
+				env.balances[common.HexToAddress(addrA)] = wei(50)
+				tc.move(env, b)
+			}
+			rej := receive(t, b)
+			if rej == nil || rej.reason != "feerecipients_mismatch" || !rej.localFault {
+				t.Fatalf("want a local feerecipients_mismatch (sender not at fault), got %v", rej)
+			}
+		})
+	}
+
+	t.Run("inputs unchanged: the block's fault", func(t *testing.T) {
+		key := genKey(t)
+		env := withRewardSplit(t, 100, boundAB)
+		b := splitBlock(t, key, 100, expectedAB(t, env, 100))
+		env.tip = 99
+		env.balances[common.HexToAddress(addrA)] = wei(50)
+		rej := receive(t, b)
+		if rej == nil || rej.reason != "feerecipients_mismatch" || rej.localFault {
+			t.Fatalf("want feerecipients_mismatch blamed on the block, got %v", rej)
+		}
+	})
 }
 
 // The split is weighted by the parent-state balance: build and check agree when
@@ -440,8 +494,8 @@ func TestRewardSplit_AnchoredRewardMapAtHeight(t *testing.T) {
 	if _, err := env.build(885); err == nil || !errors.Is(err, ErrCommitteeAnchorMissing) {
 		t.Fatalf("build: a missing anchor record must abort the proposal, got %v", err)
 	}
-	if rej := checkFeeRecipients(b); rej == nil || rej.reason != "feerecipients_underivable" {
-		t.Fatalf("receive: a missing anchor record must give feerecipients_underivable, got %v", rej)
+	if rej := checkReceivedFeeRecipients(b); rej == nil || rej.reason != "feerecipients_underivable" || !rej.localFault {
+		t.Fatalf("receive: a missing anchor record must give a local feerecipients_underivable, got %v", rej)
 	}
 	if err := syncApplyChecks(t, b); err == nil || !strings.Contains(err.Error(), "cannot derive expected fee recipients") {
 		t.Fatalf("sync: a missing anchor record must fail closed, got %v", err)
