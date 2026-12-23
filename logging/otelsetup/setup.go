@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"gossipnode/config/settings"
@@ -121,12 +122,29 @@ func newIon(logCfg settings.LoggingSettings, logDir, logFileName string) (*ion.I
 	}
 	l, warnings, err := ion.New(cfg)
 	if err != nil {
-		// With valid settings only the OTLP exporter can fail to build. ion's
-		// text can quote the endpoint, and an endpoint can hold a password, so
-		// that text is never printed, whatever the error is.
-		return nil, warnings, errors.New("invalid logging settings: the OTLP exporter cannot be built: check logging.otel.endpoint (value not shown, it can hold credentials); use host:port, http://host:port or https://host:port")
+		return nil, warnings, ionBuildError(err)
 	}
 	return l, warnings, nil
+}
+
+// otelResourceErr is the text ion (v0.5.x) wraps around a failure to detect the
+// OTEL resource attributes: host, OS and process (including the process owner).
+const otelResourceErr = "failed to create OTEL resource"
+
+// ionBuildError names the cause of an ion.New failure after the settings passed
+// Validate. Only the OTEL log provider can fail then, in one of two places:
+//   - detecting the resource attributes. That cause holds no setting value (jmdn
+//     sets no resource attributes), so it is printed, and the operator is not
+//     sent to the endpoint for a host problem such as a process user with no
+//     passwd entry;
+//   - building the OTLP exporter. Its text can quote the endpoint, and an
+//     endpoint can hold a password, so that text is never printed.
+func ionBuildError(err error) error {
+	msg := err.Error()
+	if i := strings.Index(msg, otelResourceErr); i >= 0 {
+		return fmt.Errorf("invalid logging settings: OTLP export is on but its resource attributes (host, OS, process owner) cannot be detected; this is not a logging.otel.endpoint problem: %s", msg[i:])
+	}
+	return errors.New("invalid logging settings: the OTLP exporter cannot be built: check logging.otel.endpoint (value not shown, it can hold credentials); use host:port, http://host:port or https://host:port")
 }
 
 // Shutdown gracefully shuts down Ion, flushing all pending logs and traces

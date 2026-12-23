@@ -2,6 +2,8 @@ package otelsetup
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +112,30 @@ func TestNewIonErrorsHoldNoCredentials(t *testing.T) {
 				t.Fatalf("error holds a credential: %v", err)
 			}
 		})
+	}
+}
+
+// A failure to detect the OTEL resource attributes (for example a process user
+// with no passwd entry, as under docker run --user) is reported with its cause,
+// not as an endpoint problem. An exporter failure still never prints its text,
+// which can quote an endpoint holding credentials.
+func TestIonBuildErrorNamesTheCause(t *testing.T) {
+	resourceErr := fmt.Errorf("otel setup failed: %w",
+		fmt.Errorf("failed to create OTEL resource: %w", errors.New("error detecting resource: user: unknown userid 54321")))
+	got := ionBuildError(resourceErr).Error()
+	for _, want := range []string{"resource attributes", "not a logging.otel.endpoint problem", "user: unknown userid 54321"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("resource failure: %q lacks %q", got, want)
+		}
+	}
+
+	exporterErr := fmt.Errorf("otel setup failed: %w",
+		errors.New(`parse "http://user-secret:pass-secret@host:bad port": invalid port`))
+	got = ionBuildError(exporterErr).Error()
+	if !strings.Contains(got, "logging.otel.endpoint") {
+		t.Fatalf("exporter failure does not name logging.otel.endpoint: %q", got)
+	}
+	if strings.Contains(got, "secret") {
+		t.Fatalf("exporter failure holds a credential: %q", got)
 	}
 }
