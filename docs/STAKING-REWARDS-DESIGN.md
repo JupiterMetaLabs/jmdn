@@ -59,9 +59,11 @@ from the rewards themselves), so recomputing against the tip diverges. The split
 is therefore FROZEN into the block: `FeeRecipients` carries `(address, weight)`,
 and every apply path (live gossip AND ThebeSync catch-up) applies it verbatim via
 `SplitFee`. Sync does run the R5 check on blocks at or above
-`reward_split_from_height` (`FinalizeSyncedBlockChecks`), but against the parent
-(N-1) state: sync applies blocks strictly in order, so when it checks block N
-its committed state is N-1's, the same state a live node checked against.
+`reward_split_from_height` (`FinalizeSyncedBlockChecks`), against the committed
+state when the check runs. That is N-1's state, the same state a live node
+checked against, unless a live apply of block N runs at the same time; then the
+check reads moving balances, fails closed, and the sync apply of N fails with it
+(see "Catch-up threading" below).
 
 For that to hold, the carried `FeeRecipients` MUST survive storage:
 `DB_OPs/backend/block.go` `toBlockRecord` persists it to `extra_data.fee_recipients`
