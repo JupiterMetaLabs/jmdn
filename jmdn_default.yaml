@@ -418,13 +418,6 @@ security:
       rate_limit: 0
       burst: 0
 
-    # 8. gETH gRPC (Internal - Sensitive - mTLS)
-    eth_grpc:
-      tls: true
-      auth_type: "mtls"     # "Definitely mTLS"
-      rate_limit: 0
-      burst: 0
-
     # 8. BFT Buddy (Internal - mTLS, NO rate limit to avoid liveness risk)
     bft_buddy:
       tls: true

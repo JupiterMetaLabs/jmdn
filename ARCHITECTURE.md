@@ -137,7 +137,7 @@ release.
 | Validation | `Security/`, `consensushash/` |
 | State and sync | `DB_OPs/`, `thebesync/`, `FastsyncV2/`, `internal/syncmonitor/`, `l1finality/` |
 | Execution | `SmartContract/`, `execbridge/` |
-| APIs | `gETH/` (JSON-RPC 8545, WebSocket 8546, gRPC), `Block/` (HTTP + gRPC), `explorer/`, `CLI/`, `DID/`, `txstatus/` |
+| APIs | `gETH/` (JSON-RPC 8545, WebSocket 8546), `Block/` (HTTP + gRPC), `explorer/`, `CLI/`, `DID/`, `txstatus/` |
 | Peer registry | `seednode/` (registration, committee snapshots, reputation push), `internal/reputation/` |
 | Security plumbing | `pkg/gatekeeper/` (auth and admin tokens, rate limits, TLS), `CA/` |
 | Cross-cutting | `config/` (settings, protocol IDs, pubsub topics), `logging/`, `metrics/`, `shutdown/`, `profiler/`, `helper/` |

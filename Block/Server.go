@@ -187,15 +187,18 @@ func ingressTip() (uint64, error) {
 }
 
 // checkTransferBasics refuses a transaction the apply path cannot read: a
-// missing value. A remote submission can omit value entirely, and both the
-// signed and internal-deployment paths reach here (SEC-02); a nil value would
-// be dereferenced later.
+// missing value. A remote submission can omit value entirely, and a nil value
+// would be dereferenced later.
 func checkTransferBasics(tx *config.Transaction) error {
 	if tx.Value == nil {
 		return errors.New("transaction value must not be nil")
 	}
 	return nil
 }
+
+// allChecksFn is Security.AllChecks; a variable so tests can prove that every
+// submitted transaction, contract creation included, goes through it.
+var allChecksFn = Security.AllChecks
 
 // SubmitRawTransaction handles pre-signed raw transactions with security validations
 func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, origin TxOrigin) (string, error) {
@@ -238,40 +241,27 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 		return "", errors.New("invalid transaction: hash is required and must be provided by the client")
 	}
 
-	// Unsigned contract-creation bypass (To == nil, V == nil). Trust is decided
-	// from the CALLER'S TRANSPORT (origin.Trusted() — same-host/in-process),
-	// NOT from the transaction's shape. A remote peer sending {To:nil, V:nil}
-	// is no longer trusted, so it falls through to full Security.AllChecks and
-	// its unsigned/impersonated deployment is rejected (audit SEC-02).
-	isInternalDeployment := origin.Trusted() && tx.To == nil && tx.V == nil
-	if isInternalDeployment {
-		span.SetAttributes(
-			attribute.Bool("internal_deployment", true),
-			attribute.String("status", "internal_deployment_bypass"),
-			attribute.String("origin_transport", origin.Transport),
-		)
-		logger().Info(spanCtx, "Trusted same-host contract deployment — bypassing signature validation",
-			ion.String("from", addrHex(tx.From, "<nil>")),
+	// Every transaction, contract creation included, must pass the full
+	// security checks (signature + hash). The unsigned contract-creation bypass
+	// for same-host callers is removed: its only producer, DeployContract through
+	// the gETH gRPC server, is gone, so no caller may submit an unsigned
+	// deployment attributed to an arbitrary `from`.
+	status, err := allChecksFn(tx)
+	if !status || err != nil {
+		span.RecordError(err)
+		span.SetAttributes(attribute.String("status", "security_check_failed"), attribute.Bool("security_status", status))
+		duration := time.Since(startTime).Seconds()
+		span.SetAttributes(attribute.Float64("duration", duration))
+		logger().Error(spanCtx, "Security checks failed",
+			err,
+			ion.Bool("security_status", status),
 			ion.String("origin_transport", origin.Transport),
 			ion.String("origin_peer", origin.RemoteAddr),
+			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
+			ion.String("log_file", FILENAME),
+			ion.String("topic", TOPIC),
 			ion.String("function", "BlockServer.SubmitRawTransaction"))
-	} else {
-		// Run full security checks (includes signature + hash validation)
-		status, err := Security.AllChecks(tx)
-		if !status || err != nil {
-			span.RecordError(err)
-			span.SetAttributes(attribute.String("status", "security_check_failed"), attribute.Bool("security_status", status))
-			duration := time.Since(startTime).Seconds()
-			span.SetAttributes(attribute.Float64("duration", duration))
-			logger().Error(spanCtx, "Security checks failed",
-				err,
-				ion.Bool("security_status", status),
-				ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
-				ion.String("log_file", FILENAME),
-				ion.String("topic", TOPIC),
-				ion.String("function", "BlockServer.SubmitRawTransaction"))
-			return "", err
-		}
+		return "", err
 	}
 
 	span.SetAttributes(attribute.Bool("security_checks_passed", true))
@@ -494,7 +484,7 @@ func StartserverWithContext(ctx context.Context, bindAddr string, port int, h ho
 	router.GET("/api/latest-block", getLatestBlock)
 
 	// router.POST("/api/contract/compile", compileContract) // retired on main — SmartContract service owns compilation
-	// router.POST("/api/contract/deploy", deployContract)   // retired on main — SmartContract service owns deployment
+	// router.POST("/api/contract/deploy", deployContract)   // retired — deploy with a signed contract-creation transaction (eth_sendRawTransaction or /api/submit-raw-tx)
 	// router.POST("/api/contract/execute", executeContract) // retired on main — SmartContract service owns execution
 
 	// Add a health check endpoint

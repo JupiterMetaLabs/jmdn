@@ -18,9 +18,8 @@ This document describes every port used by a JMDN node, its security posture, an
 | 8 | BlockGRPC | `15055` | gRPC | Internal (Validators) | Disable on passive nodes; **not published by `docker-compose.yml`** |
 | 9 | Metrics | `8081` | HTTP | Localhost / Internal | Prometheus `/metrics` only |
 | 10 | Profiler | operator-chosen (`ports.profiler`, default `0` = off) | HTTP | **Disabled by default; loopback when enabled** | pprof — information leak risk |
-| 11 | gETH gRPC | `15054` | gRPC | **Localhost only** | Internal gRPC used by the Smart Contract service |
-| 12 | Smart Contract gRPC | `15056` | gRPC | **Localhost only** | Internal contract compile/deploy/call service |
-| 13 | Thebe debug HTTP | `19090` | HTTP | **Loopback by default** | Unauthenticated ThebeDB read routes under `/debug/thebe/` |
+| 11 | Smart Contract gRPC | `15056` | gRPC | **Localhost only** | Internal contract compile/call service used by the Facade |
+| 12 | Thebe debug HTTP | `19090` | HTTP | **Loopback by default** | Unauthenticated ThebeDB read routes under `/debug/thebe/` |
 
 The Dockerfile's `EXPOSE` line lists `15000`, `15000/udp`, `8090`, `15050`, `15055`, `15052`, `8545` and `8546`. `EXPOSE` is metadata only and publishes nothing; what reaches the host is decided by `docker-compose.yml`'s `ports:` list, which publishes only `15000` (TCP and UDP), `8545` and `8546` by default.
 
@@ -141,25 +140,16 @@ The Dockerfile's `EXPOSE` line lists `15000`, `15000/udp`, `8090`, `15050`, `150
 
 ---
 
-### 11. gETH gRPC (internal)
-- **Port**: `15054` (`ports.geth`, flag `-geth`; bind `binds.geth`, default `127.0.0.1`)
-- **Protocol**: gRPC
-- **Code Reference**: `gETH/Server.go`
-- **Purpose**: Internal gRPC used by the Smart Contract service. Not part of the public RPC surface.
-- **Recommendation**: Keep on `127.0.0.1`. Set `ports.geth: 0` to disable.
-
----
-
-### 12. Smart Contract gRPC (internal)
+### 11. Smart Contract gRPC (internal)
 - **Port**: `15056` (`ports.smart`, flag `-smart`; bind `binds.smart`, default `127.0.0.1`)
 - **Protocol**: gRPC
 - **Code Reference**: `SmartContract/internal/router/server.go`
-- **Purpose**: Contract compile, deploy and call service used by the Facade JSON-RPC and WebSocket servers.
-- **Recommendation**: Keep on `127.0.0.1`. Set `ports.smart: 0` to disable.
+- **Purpose**: Contract compile, call, gas-estimate, code and storage service used by the Facade JSON-RPC and WebSocket servers (`eth_call`, `eth_estimateGas`, `eth_getCode`, `eth_getStorageAt`). Its `DeployContract` RPC is retired: deploy with a signed transaction through `eth_sendRawTransaction`.
+- **Recommendation**: Keep on `127.0.0.1`, and keep it enabled on every node that serves JSON-RPC. With `ports.smart: 0` the Facade cannot reach it: `eth_call`, `eth_getStorageAt` and contract-creation `eth_estimateGas` fail, and `eth_getCode` answers `0x` for every address, so a contract call is estimated as a plain transfer.
 
 ---
 
-### 13. Thebe debug HTTP
+### 12. Thebe debug HTTP
 - **Port**: `19090` (`ports.thebe_debug`; bind `binds.thebe_debug`, default `127.0.0.1`). Started alongside the Facade, only when `ports.facade` is also above 0.
 - **Protocol**: HTTP: read-only ThebeDB routes under `/debug/thebe/` (status, blocks, transactions, accounts, snapshots).
 - **Code Reference**: `gETH/Facade/rpc/debug_server.go`, `gETH/Facade/rpc/thebe_read_routes.go`

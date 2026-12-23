@@ -1,60 +1,23 @@
 package Block
 
-import (
-	"net"
-	"strings"
-)
-
 // TxOrigin identifies the transport and network peer of a SubmitRawTransaction
-// caller. Trust for the unsigned internal-deployment bypass is decided from
-// this — WHO called — not from the transaction's shape. Before this, any remote
-// peer could submit an unsigned {To:nil, V:nil} deployment attributed to an
-// arbitrary `from` and skip all signature checks (audit SEC-02).
+// caller, for logs and traces. It grants no privilege: every transaction,
+// whoever sends it, must pass Security.AllChecks (the former unsigned
+// same-host contract-creation bypass, audit SEC-02, is removed).
 type TxOrigin struct {
-	Transport  string // "http", "grpc", "internal"
-	RemoteAddr string // peer host or host:port; "" when unknown / in-process
-	trusted    bool   // same-host / in-process, computed at the boundary
+	Transport  string // "http", "grpc"
+	RemoteAddr string // peer host or host:port; "" when unknown
 }
 
 // OriginHTTP builds an origin from an HTTP caller's SOCKET peer address
 // (request.RemoteAddr). Do NOT pass X-Forwarded-For / ClientIP here — those are
-// client-spoofable (audit SEC-05) and must never feed a trust decision.
+// client-spoofable (audit SEC-05).
 func OriginHTTP(remoteAddr string) TxOrigin {
-	return TxOrigin{Transport: "http", RemoteAddr: remoteAddr, trusted: IsLoopbackAddr(remoteAddr)}
+	return TxOrigin{Transport: "http", RemoteAddr: remoteAddr}
 }
 
-// OriginGRPC builds an origin from a gRPC caller's peer address.
-func OriginGRPC(remoteAddr string) TxOrigin {
-	return TxOrigin{Transport: "grpc", RemoteAddr: remoteAddr, trusted: IsLoopbackAddr(remoteAddr)}
-}
-
-// OriginUntrusted is the fail-closed default for a caller that cannot prove its
-// peer (e.g. a public JSON-RPC facade with no socket peer in context).
+// OriginUntrusted is the origin for a caller with no socket peer in context
+// (e.g. the public JSON-RPC facade).
 func OriginUntrusted(transport string) TxOrigin {
-	return TxOrigin{Transport: transport, trusted: false}
-}
-
-// Trusted reports whether the caller is same-host / in-process and therefore
-// eligible for the internal-deployment signature bypass.
-func (o TxOrigin) Trusted() bool { return o.trusted }
-
-// IsLoopbackAddr reports whether addr (host or host:port) is a loopback /
-// localhost / unix-socket peer. Unknown or empty → false (fail closed).
-// Mirrors SmartContract/internal/router.loopbackOnlyInterceptor's acceptance set.
-func IsLoopbackAddr(addr string) bool {
-	if addr == "" {
-		return false
-	}
-	host := addr
-	if h, _, err := net.SplitHostPort(addr); err == nil {
-		host = h
-	}
-	switch host {
-	case "localhost", "::1":
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return strings.HasPrefix(host, "127.")
+	return TxOrigin{Transport: transport}
 }

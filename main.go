@@ -68,7 +68,6 @@ import (
 	"gossipnode/config/version"
 	"gossipnode/consensushash"
 	"gossipnode/explorer"
-	"gossipnode/gETH"
 	"gossipnode/gETH/Facade/Service"
 	"gossipnode/gETH/Facade/rpc"
 	"gossipnode/helper"
@@ -802,7 +801,9 @@ func main() {
 	mempoolgRPC := flag.String("mempool", "localhost:15051", "Mempool gRPC server address")
 	cliGRPC := flag.Int("cli", 15053, "CLI gRPC server address")
 	DIDPort := flag.Int("did", 15052, "DID gRPC server port")
-	gETHgRPC := flag.Int("geth", 15054, "gETH gRPC server address")
+	// -geth is kept only so an existing command line that passes it still
+	// starts: the gETH gRPC server it configured was removed.
+	_ = flag.Int("geth", 0, "Deprecated and ignored: the gETH gRPC server was removed")
 	gETHFacade := flag.Int("facade", 8545, "gETH Facade server address")
 	gETHWSServer := flag.Int("ws", 8546, "gETH WSServer address")
 	smartRPC := flag.Int("smart", 15056, "Smart Contract gRPC server address")
@@ -865,7 +866,7 @@ func main() {
 		case "did":
 			cfg.Ports.DID = *DIDPort
 		case "geth":
-			cfg.Ports.Geth = *gETHgRPC
+			fmt.Fprintln(os.Stderr, "WARNING: -geth is deprecated and ignored: the gETH gRPC server was removed; drop the flag from the command line") //nolint:forbidigo // CLI output: flag warning printed while flags are parsed, before the logger is up.
 		case "facade":
 			cfg.Ports.Facade = *gETHFacade
 		case "ws":
@@ -2707,25 +2708,12 @@ func main() {
 		}
 	}
 
-	// Start internal gETH server if port > 0
-	if cfg.Ports.Geth > 0 {
-		if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.GETHgRPCThread, func(ctx context.Context) error {
-			mainLogger().Info(context.Background(), "Starting internal gETH gRPC server", ion.Int("port", cfg.Ports.Geth))
-			if err := gETH.StartGRPC(cfg.Ports.Geth, cfg.Network.ChainID); err != nil {
-				mainLogger().Error(context.Background(), "Failed to start gETH gRPC server", err)
-			}
-			return nil
-		}); err != nil {
-			mainLogger().Error(context.Background(), "Failed to start GRO goroutine", err, ion.String("thread", GRO.GETHgRPCThread))
-		}
-	}
-
 	// Start integrated Smart Contract server if port > 0
 	if cfg.Ports.Smart > 0 {
 		if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.SmartContractThread, func(ctx context.Context) error {
 			mainLogger().Info(context.Background(), "Starting integrated Smart Contract gRPC server", ion.Int("port", cfg.Ports.Smart))
 			didAddr := fmt.Sprintf("%s:%d", cfg.Binds.DID, cfg.Ports.DID)
-			if err := SmartContract.StartIntegratedServer(ctx, cfg.Ports.Smart, cfg.Network.ChainID, cfg.Ports.Geth, didAddr, cfg.Ports.BlockGen, cas); err != nil {
+			if err := SmartContract.StartIntegratedServer(ctx, cfg.Ports.Smart, cfg.Network.ChainID, didAddr, cfg.Ports.BlockGen, cas); err != nil {
 				mainLogger().Error(context.Background(), "Failed to start Smart Contract integrated server", err)
 			}
 			return nil

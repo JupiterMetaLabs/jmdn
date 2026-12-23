@@ -5,7 +5,6 @@ import (
 	"gossipnode/SmartContract/internal/contract_registry"
 	"gossipnode/SmartContract/internal/evm"
 	"gossipnode/config"
-	pb "gossipnode/gETH/proto"
 
 	"github.com/ethereum/go-ethereum/core/vm"
 )
@@ -16,7 +15,6 @@ type Router struct {
 	stateDB           contractDB.StateDB
 	contract_registry contract_registry.RegistryDB
 	dbConn            *config.PooledConnection
-	chainClient       pb.ChainClient
 	chainID           int
 	// newState builds a fresh StateDB over the shared state backend for one
 	// read. nil: contractDB.InitializeStateDB. A seam for tests.
@@ -36,13 +34,12 @@ func (r *Router) readState() (contractDB.StateDB, error) {
 }
 
 // NewRouter creates a new Smart Contract Router
-func NewRouter(chainID int, stateDB contractDB.StateDB, reg contract_registry.RegistryDB, dbConn *config.PooledConnection, chainClient pb.ChainClient) *Router {
+func NewRouter(chainID int, stateDB contractDB.StateDB, reg contract_registry.RegistryDB, dbConn *config.PooledConnection) *Router {
 	return &Router{
 		executor:          evm.NewEVMExecutor(chainID),
 		stateDB:           stateDB,
 		contract_registry: reg,
 		dbConn:            dbConn,
-		chainClient:       chainClient,
 		chainID:           chainID,
 	}
 }
