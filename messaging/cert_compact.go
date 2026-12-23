@@ -21,12 +21,17 @@ package messaging
 // PrevAggCert from those parents' individual signatures; see
 // CertificateForBlockAssembly).
 //
-// DETERMINISM: every node derives the stored form from the same vote list with
-// no local configuration (no block_buddy blocklist, fleet-agreed pool and
-// committee), so the sequencer and every receiver store byte-identical
-// certificates and derive identical reward splits from them. If the v2 form
-// would not reach quorum on its own (for example, some YES votes do not verify),
-// the full list is stored instead, as before.
+// DETERMINISM: the stored form is derived from the vote list with no local
+// configuration (no block_buddy blocklist, fleet-agreed pool and committee), so
+// nodes that derive it from the same vote list store byte-identical
+// certificates. That does not make the stored certificate agreed: it is in
+// neither hash, and a node that synced the block stores whatever quorum-valid
+// certificate (either form, any quorum-sized subset of the votes) its peer
+// served. Nodes can therefore hold different certificates for the same block,
+// which is why the reward split, which pays from it, cannot be activated yet
+// (reward_split_wiring.go). If the v2 form would not reach quorum on its own
+// (for example, some YES votes do not verify), the full list is stored
+// instead, as before.
 
 import (
 	"context"

@@ -268,6 +268,15 @@ func BeginBlockApply(n uint64) (end func()) {
 	}
 }
 
+// BlockApplyState reports whether an apply of the block at height n is
+// running (BeginBlockApply) and how many applies of that height have started
+// in this process. A memory read under the tracker's mutex, no database
+// access. A caller that reads it before and after some work can tell whether
+// an apply of n ran in between (running at either read, or started changed).
+func BlockApplyState(n uint64) (running bool, started uint64) {
+	return blockApplyState(n)
+}
+
 // blockApplyState reports whether an apply of height n is running and how
 // many have started.
 func blockApplyState(n uint64) (running bool, started uint64) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"gossipnode/DB_OPs"
 	"gossipnode/Security"
 	"gossipnode/config"
 	"gossipnode/config/settings"
@@ -168,13 +169,29 @@ func TestRewardSplitActive_Boundary(t *testing.T) {
 	}
 }
 
-func TestRewardSplitActive_ReadsTheSetting(t *testing.T) {
+// Activation is not available: with consensus.reward_split_from_height set
+// (from the YAML or JMDN_CONSENSUS_REWARD_SPLIT_FROM_HEIGHT, both land in this
+// setting), the production seams still read 0 on every path, and the boot
+// check refuses the value.
+func TestRewardSplitActive_ProductionSeamStaysOffWhenConfigured(t *testing.T) {
 	cfg := settings.Get()
 	prev := cfg.Consensus.RewardSplitFromHeight
 	cfg.Consensus.RewardSplitFromHeight = 500
 	t.Cleanup(func() { cfg.Consensus.RewardSplitFromHeight = prev })
-	if RewardSplitActive(499) || !RewardSplitActive(500) {
-		t.Fatal("the production seam must read consensus.reward_split_from_height")
+	if got := configuredRewardSplitFromHeightFn(); got != 500 {
+		t.Fatalf("the boot check must read consensus.reward_split_from_height, got %d", got)
+	}
+	for _, h := range []uint64{0, 499, 500, 501, ^uint64(0)} {
+		if RewardSplitActive(h) {
+			t.Fatalf("height %d: the split must not activate while activation is not available", h)
+		}
+	}
+	if fr, err := ProposalFeeRecipients(500); err != nil || fr != nil {
+		t.Fatalf("build at the configured height: want no split, got %+v, %v", fr, err)
+	}
+	if err := ValidateRewardSplitConfig(); err == nil || !strings.Contains(err.Error(), "consensus.reward_split_from_height 500") ||
+		!strings.Contains(err.Error(), "cannot be set in this release") {
+		t.Fatalf("boot check: want a refusal naming the value, got %v", err)
 	}
 }
 
@@ -332,22 +349,32 @@ func TestValidateRemoteBlock_RewardSplitAtHeight(t *testing.T) {
 	}
 }
 
-// Live receive: a split recomputed while this node's own state moved (another
-// copy of the block was admitted and its apply moved the balances and the
-// tip) is refused as a local fault, never blamed on the sender. With the
-// inputs unchanged, a mismatch is still the block's fault.
+// Live receive: a split recomputed while this node's own state moved (an apply
+// of the same height ran, live or catch-up sync; another copy of the block was
+// admitted; or the tip moved) is refused as a local fault, never blamed on the
+// sender. With the inputs unchanged, a mismatch is still the block's fault.
 func TestValidateRemoteBlock_RewardSplitRecomputeOvertakenByApply(t *testing.T) {
 	cases := []struct {
 		name string
-		move func(env *splitEnv, b *config.ZKBlock)
+		move func(t *testing.T, env *splitEnv, b *config.ZKBlock)
 	}{
-		{"tip advanced to N", func(env *splitEnv, _ *config.ZKBlock) { env.tip = 100 }},
-		{"another copy admitted, tip not raised yet", func(_ *splitEnv, b *config.ZKBlock) { markMessageProcessed(zkBlockDedupID(b)) }},
-		{"tip unreadable", func(env *splitEnv, _ *config.ZKBlock) { env.tip, env.tipErr = 99, errors.New("marker unreadable") }},
+		{"tip advanced to N", func(_ *testing.T, env *splitEnv, _ *config.ZKBlock) { env.tip = 100 }},
+		{"another copy admitted, tip not raised yet", func(_ *testing.T, _ *splitEnv, b *config.ZKBlock) { markMessageProcessed(zkBlockDedupID(b)) }},
+		{"tip unreadable", func(_ *testing.T, env *splitEnv, _ *config.ZKBlock) {
+			env.tip, env.tipErr = 99, errors.New("marker unreadable")
+		}},
+		// Catch-up sync (or any other apply of height N) runs: no dedup entry,
+		// the tip stays N-1 until that apply finishes.
+		{"apply of N running, no dedup entry, tip N-1", func(t *testing.T, _ *splitEnv, _ *config.ZKBlock) {
+			t.Cleanup(DB_OPs.BeginBlockApply(100))
+		}},
+		{"apply of N started and finished during the check", func(_ *testing.T, _ *splitEnv, _ *config.ZKBlock) {
+			DB_OPs.BeginBlockApply(100)()
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			key := genKey(t) // a fresh block per case: dedup entries cannot be removed
+			key := genKey(t) // a fresh block per case: dedup entries persist across cases
 			env := withRewardSplit(t, 100, boundAB)
 			b := splitBlock(t, key, 100, expectedAB(t, env, 100))
 			env.tip = 99
@@ -356,7 +383,7 @@ func TestValidateRemoteBlock_RewardSplitRecomputeOvertakenByApply(t *testing.T) 
 			env.onBalanceRead = func() {
 				env.onBalanceRead = nil
 				env.balances[common.HexToAddress(addrA)] = wei(50)
-				tc.move(env, b)
+				tc.move(t, env, b)
 			}
 			rej := receive(t, b)
 			if rej == nil || rej.reason != "feerecipients_mismatch" || !rej.localFault {
@@ -371,6 +398,11 @@ func TestValidateRemoteBlock_RewardSplitRecomputeOvertakenByApply(t *testing.T) 
 		b := splitBlock(t, key, 100, expectedAB(t, env, 100))
 		env.tip = 99
 		env.balances[common.HexToAddress(addrA)] = wei(50)
+		// An apply of another height running meanwhile does not excuse it.
+		env.onBalanceRead = func() {
+			env.onBalanceRead = nil
+			t.Cleanup(DB_OPs.BeginBlockApply(99))
+		}
 		rej := receive(t, b)
 		if rej == nil || rej.reason != "feerecipients_mismatch" || rej.localFault {
 			t.Fatalf("want feerecipients_mismatch blamed on the block, got %v", rej)
@@ -524,39 +556,74 @@ func withCompactCertFrom(t *testing.T, from uint64) {
 	t.Cleanup(func() { compactCertFromHeight = prev })
 }
 
+// withConfiguredRewardSplitFrom sets the configured height the boot check reads.
+func withConfiguredRewardSplitFrom(t *testing.T, from uint64) {
+	t.Helper()
+	prev := configuredRewardSplitFromHeightFn
+	configuredRewardSplitFromHeightFn = func() uint64 { return from }
+	t.Cleanup(func() { configuredRewardSplitFromHeightFn = prev })
+}
+
+// The boot check: 0 passes; any other value is refused while activation is not
+// available, even when every activation precondition holds.
 func TestValidateRewardSplitConfig(t *testing.T) {
-	// A configuration every rule accepts for H = 1000.
-	setValid := func(t *testing.T) {
-		t.Helper()
-		t.Cleanup(SetRewardSplitFromHeightForTest(1000))
-		withHeaderBindingFrom(t, 900)
-		withAnchorSchedule(t, 860)
-		withCompactCertFrom(t, 900)
-		prevV2, prevThebe := CommitteeV2Enabled, thebeEnabledFn
-		CommitteeV2Enabled = true
-		thebeEnabledFn = func() bool { return true }
-		t.Cleanup(func() { CommitteeV2Enabled, thebeEnabledFn = prevV2, prevThebe })
-	}
+	setAllPreconditions(t)
 
 	t.Run("off always passes", func(t *testing.T) {
-		t.Cleanup(SetRewardSplitFromHeightForTest(0))
+		withConfiguredRewardSplitFrom(t, 0)
 		withHeaderBindingFrom(t, 0)
 		if err := ValidateRewardSplitConfig(); err != nil {
 			t.Fatalf("0 must pass with nothing else configured: %v", err)
 		}
 	})
+	for _, from := range []uint64{1, 881, 1000, ^uint64(0)} {
+		t.Run(fmt.Sprintf("refused at %d", from), func(t *testing.T) {
+			withConfiguredRewardSplitFrom(t, from)
+			err := ValidateRewardSplitConfig()
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("consensus.reward_split_from_height %d", from)) ||
+				!strings.Contains(err.Error(), "JMDN_CONSENSUS_REWARD_SPLIT_FROM_HEIGHT") ||
+				!strings.Contains(err.Error(), "bound into consensus") {
+				t.Fatalf("want a refusal naming the key, the env and the missing binding, got %v", err)
+			}
+		})
+	}
+	t.Run("the test seam does not reach the boot check", func(t *testing.T) {
+		withConfiguredRewardSplitFrom(t, 1000)
+		t.Cleanup(SetRewardSplitFromHeightForTest(0))
+		if err := ValidateRewardSplitConfig(); err == nil {
+			t.Fatal("the configured height must be refused whatever the effective seam says")
+		}
+	})
+}
+
+// setAllPreconditions configures everything validateRewardSplitPreconditions
+// needs for H = 1000.
+func setAllPreconditions(t *testing.T) {
+	t.Helper()
+	withHeaderBindingFrom(t, 900)
+	withAnchorSchedule(t, 860)
+	withCompactCertFrom(t, 900)
+	prevV2, prevThebe, prevLinkage := CommitteeV2Enabled, thebeEnabledFn, EnforceBlockLinkage
+	CommitteeV2Enabled = true
+	thebeEnabledFn = func() bool { return true }
+	EnforceBlockLinkage = true
+	t.Cleanup(func() { CommitteeV2Enabled, thebeEnabledFn, EnforceBlockLinkage = prevV2, prevThebe, prevLinkage })
+}
+
+// The activation preconditions, checked by the boot check once activation is
+// available (and by the PR that makes it available).
+func TestValidateRewardSplitPreconditions(t *testing.T) {
 	t.Run("all preconditions met", func(t *testing.T) {
-		setValid(t)
-		if err := ValidateRewardSplitConfig(); err != nil {
+		setAllPreconditions(t)
+		if err := validateRewardSplitPreconditions(1000); err != nil {
 			t.Fatalf("want pass, got %v", err)
 		}
 	})
 	t.Run("lowest accepted height is one above every other height", func(t *testing.T) {
-		setValid(t)
+		setAllPreconditions(t)
 		withHeaderBindingFrom(t, 881)
 		withCompactCertFrom(t, 880)
-		t.Cleanup(SetRewardSplitFromHeightForTest(881)) // 880 is the first anchored height
-		if err := ValidateRewardSplitConfig(); err != nil {
+		if err := validateRewardSplitPreconditions(881); err != nil { // 880 is the first anchored height
 			t.Fatalf("H = 881 must pass, got %v", err)
 		}
 	})
@@ -565,6 +632,11 @@ func TestValidateRewardSplitConfig(t *testing.T) {
 		name, want string
 		mutate     func(t *testing.T)
 	}{
+		{"block linkage off", "needs block linkage", func(t *testing.T) {
+			prev := EnforceBlockLinkage
+			EnforceBlockLinkage = false
+			t.Cleanup(func() { EnforceBlockLinkage = prev })
+		}},
 		{"header binding off", "header_binding_from_height is 0", func(t *testing.T) { withHeaderBindingFrom(t, 0) }},
 		{"below header binding", "below consensus.header_binding_from_height", func(t *testing.T) { withHeaderBindingFrom(t, 1001) }},
 		{"anchoring off", "not chain-anchored", func(t *testing.T) { withAnchorSchedule(t, 0) }},
@@ -587,9 +659,9 @@ func TestValidateRewardSplitConfig(t *testing.T) {
 	}
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
-			setValid(t)
+			setAllPreconditions(t)
 			tc.mutate(t)
-			err := ValidateRewardSplitConfig()
+			err := validateRewardSplitPreconditions(1000)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want refusal containing %q, got %v", tc.want, err)
 			}

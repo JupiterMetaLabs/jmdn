@@ -59,8 +59,14 @@ func ValidateSyncedBlockContents(ctx context.Context, b *config.ZKBlock) error {
 // non-empty split (validateBlockContents → checkNoFeeRecipients) and nothing is
 // recomputed, so replaying history never compares old blocks with reward
 // addresses bound later; from it FinalizeSyncedBlockChecks recomputes the split.
-// Sync applies blocks strictly in order, so the recompute reads the same
-// parent-state balances and stored parent certificate as a live node did.
+// Sync applies blocks strictly in order, so the recompute reads block N-1's
+// stored certificate and the committed state after N-1, unless an apply of N
+// on the live path runs at the same time. Then the balances can move under the
+// recompute, the check fails and so does the sync apply of the block (fail
+// closed; there is no sender to blame). The live path tells such an overtaken
+// recompute from a wrong split (checkReceivedFeeRecipients). Like the live
+// path, sync reads the certificate this node stored for N-1, which is not
+// consensus-bound (fee_recipients.go).
 
 // FinalizeSyncedBlockChecks runs the checks that follow certificate
 // verification on the live path: FeeRecipients recomputation (from

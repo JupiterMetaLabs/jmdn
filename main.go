@@ -941,12 +941,13 @@ func main() {
 	// record when this node registers with the seed. Empty = no reward claim.
 	seednode.SetRewardAddress(cfg.Consensus.RewardAddress)
 	// The reward split itself starts at consensus.reward_split_from_height
-	// (0 = off), checked below by messaging.ValidateRewardSplitConfig. From that
-	// height every node recomputes FeeRecipients on the live receive path and on
-	// catch-up sync (checkFeeRecipients) and rejects a mismatch, and the
-	// required header binding puts FeeRecipients in the ConsensusHash preimage
-	// the committee signs. (D-40: the former JMDN_M2B_HASH gate checked nothing
-	// and was removed.)
+	// (0 = off), checked below by messaging.ValidateRewardSplitConfig, which
+	// refuses any other value in this release (the paid signer set is not yet
+	// bound into consensus). From that height every node recomputes
+	// FeeRecipients on the live receive path and on catch-up sync
+	// (checkFeeRecipients) and rejects a mismatch, and header binding puts
+	// FeeRecipients in the ConsensusHash preimage the committee signs. (D-40:
+	// the former JMDN_M2B_HASH gate checked nothing and was removed.)
 
 	// SEC-03 (consensus extension): in a production posture, REFUSE to boot if
 	// any fail-open consensus hardening flag has been disabled. "Production" here
@@ -971,9 +972,9 @@ func main() {
 		fmt.Printf("Refusing to start: %v\n", err)
 		os.Exit(1)
 	}
-	// Reward split preconditions (messaging/reward_split_wiring.go): header
-	// binding, an anchored period at the height, compact certificates, committee
-	// v2 and thebe.
+	// Reward split (messaging/reward_split_wiring.go): any non-zero
+	// consensus.reward_split_from_height is refused until the paid signer set
+	// is bound into consensus.
 	if err := messaging.ValidateRewardSplitConfig(); err != nil {
 		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusal above.
 		os.Exit(1)
@@ -2374,9 +2375,10 @@ func main() {
 			// distribution (R4/R5) derives from the identical authenticated snapshot
 			// as vote eligibility. The reward source is read only for a split
 			// block (from consensus.reward_split_from_height) whose previous
-			// block's selection period is not chain-anchored; the boot check
-			// requires that period to be anchored, so a split block reads the
-			// anchored map instead. Left unset, such a read fails closed.
+			// block's selection period is not chain-anchored; the activation
+			// preconditions require that period to be anchored, so a split block
+			// reads the anchored map instead (and this release refuses any split
+			// height at boot). Left unset, such a read fails closed.
 			elFn, rewardFn := elCli.CommitteeSourcesAuto(
 				cfg.Consensus.SeedAuthorityBLSPub,
 				cfg.Consensus.CommitteeEpochSeconds,

@@ -197,9 +197,10 @@ func LockingFromHeight() uint64 {
 	return Get().Consensus.LockingFromHeight
 }
 
-// RewardSplitFromHeight returns consensus.reward_split_from_height, or 0
-// before config is loaded. The single read behind messaging.RewardSplitActive
-// and its boot check, like LockingFromHeight.
+// RewardSplitFromHeight returns consensus.reward_split_from_height as
+// configured, or 0 before config is loaded. Read by the boot check
+// (messaging.ValidateRewardSplitConfig), which refuses any non-zero value in
+// this release.
 func RewardSplitFromHeight() uint64 {
 	if !IsLoaded() {
 		return 0
@@ -220,7 +221,7 @@ var removedKeys = []removedKey{
 	{
 		key: "consensus.reward_split_enabled",
 		env: "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
-		use: "consensus.reward_split_from_height (0 = off; otherwise the activation height agreed for the network, identical on every node)",
+		use: "consensus.reward_split_from_height: 0 (off; the only value this release accepts)",
 	},
 }
 

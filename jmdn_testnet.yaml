@@ -265,9 +265,10 @@ consensus:
   # checks that split; below it a block carries no split. Fleet-agreed: every
   # node that applies blocks (sequencer, validators, RPC and exchange nodes)
   # carries the same value, a height not yet reached, and it never changes
-  # once reached. Needs header binding, committee anchoring and compact
-  # certificates active before it (checked at start). 0 = off. Replaces the
-  # removed reward_split_enabled, which now stops jmdn at start.
+  # once reached. 0 = off, and the only value this release accepts: jmdn
+  # refuses to start with any other value until the paid signer set is bound
+  # into consensus (docs/STAKING-REWARDS-DESIGN.md, "Open before activation").
+  # Replaces the removed reward_split_enabled, which now stops jmdn at start.
   reward_split_from_height: 0
   # Migration only: follow the mainnet sequencer that still runs the main
   # branch. Legacy blocks (<= until_height; all while 0) are accepted only from

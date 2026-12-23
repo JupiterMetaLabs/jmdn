@@ -50,7 +50,7 @@ When building block N (sequencer only, from `consensus.reward_split_from_height`
 4. Aggregate by address (one address backing several signers sums their weights), sort canonically, set `block.FeeRecipients` = the address-having subset only.
 
 ### 5. Validation on receive (consensus-safe — non-forgeable)
-Every node, on the block-validation path (after the certificate check in `messaging/blockPropagation.go`, and on catch-up sync in `messaging/synced_block_validation.go`), **recomputes the expected `FeeRecipients`** from `(YES signers of block N-1's stored certificate (PrevBlockCertSigners, same verified-signer rule), the anchored reward-address map of N-1's selection period, parent-state balances, the §3 constants)` and rejects the block if it does not match the sequencer's `FeeRecipients` (fail-closed). This closes the redirect attack: a cheating sequencer that points fees at itself is rejected fleet-wide, because recipients are a pure function of already-agreed inputs, not the sequencer's free choice.
+Every node, on the block-validation path (after the certificate check in `messaging/blockPropagation.go`, and on catch-up sync in `messaging/synced_block_validation.go`), **recomputes the expected `FeeRecipients`** from `(YES signers of block N-1's stored certificate (PrevBlockCertSigners, same verified-signer rule), the anchored reward-address map of N-1's selection period, parent-state balances, the §3 constants)` and rejects the block if it does not match the sequencer's `FeeRecipients` (fail-closed). This closes the redirect attack: a sequencer that points fees at itself, pays anyone outside the certificate's signers or changes a weight is rejected. Two limits remain. First, the signer input is the certificate **as stored on each node**, which no hash covers: a node holding a different quorum-valid certificate for N-1 (for example one a sync peer served) derives a different split and refuses an honest block N. Second, the sequencer chooses which quorum-sized subset of the YES signers goes into N-1's certificate (it keeps the votes that arrived in time), so it can leave up to n minus quorum YES voters unpaid for a block. Both are listed under "Open before activation"; the first is why activation is refused today.
 
 ### 6b. Sync consistency — persist the FROZEN split (CONSENSUS-CRITICAL, R6)
 The weight is balance-derived, but a syncing node must NEVER recompute it from
@@ -97,15 +97,24 @@ Keep `internal/reputation`: faults → lower reputation → lower `SelectionWeig
 ```yaml
 consensus:
   reward_address: "0x…"         # this node's operator wallet (immutable once registered)
-  reward_split_from_height: 0   # first block that carries the split; 0 = off (default)
+  reward_split_from_height: 0   # first block that carries the split; 0 = off (default, and the only value accepted today)
 ```
 `reward_split_from_height` is a fleet-agreed activation height: every node that
 applies blocks carries the same value, set before the chain reaches it, and it
 never changes once reached. Below it a block must carry an empty split; from it
 the sequencer builds the split and every node recomputes and checks it on
-receive and on sync. A node refuses to start when it is set and any of these is
-missing (`messaging.ValidateRewardSplitConfig`): header binding active at or
-below it, the selection period of the block before it chain-anchored, compact
+receive and on sync.
+
+**Activation is not available in this release.** A node refuses to start with
+any non-zero value, from the YAML or from
+`JMDN_CONSENSUS_REWARD_SPLIT_FROM_HEIGHT` (`messaging.ValidateRewardSplitConfig`),
+and the height every path reads stays 0 whatever the configuration says
+(`rewardSplitActivationAvailable` in `messaging/reward_split_wiring.go`). See
+"Open before activation". Once activation is available, a node will also refuse
+to start when the height is set and any of these is missing
+(`validateRewardSplitPreconditions`): block linkage enforced
+(`consensus.flags.enforce_block_linkage`), header binding active at or below
+it, the selection period of the block before it chain-anchored, compact
 certificates active at or below that block, committee v2 and thebe. The old
 boolean `reward_split_enabled` (env `JMDN_CONSENSUS_REWARD_SPLIT_ENABLED`) was
 removed: a node with either still set refuses to start, because a switch that
@@ -129,26 +138,70 @@ Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `W
 - Registration validation: address format; identity signature already covers it.
 - Bump the committee-snapshot version if the canonical bytes change (coordinate with jmdn's mirror + a fresh interop vector).
 
-## Enablement preconditions (enforced / to verify before choosing the height)
+## Open before activation
+Any non-zero `reward_split_from_height` is refused at boot until all of these
+are done, each as its own reviewed change:
+- **Bind the paid signer set into consensus.** The split pays the YES signers of
+  block N-1's certificate as stored on each node. `CommitteeCertificate` is in
+  neither `BlockHash` nor `ConsensusHash` (`config/ZKBlock.go`), catch-up sync
+  stores whatever certificate a peer serves once it reaches quorum, and every
+  node receives the individual YES signatures, so any peer can build another
+  quorum-valid subset (full list or compact). A node holding a different
+  certificate for N-1 derives a different split: it refuses the honest block N
+  on sync and on live receive and stays at N-1. If that node is the sequencer
+  (after a restart catch-up or a standby takeover), its own split differs from
+  the fleet's and the chain halts (next item). Options: block N carries N-1's
+  compact signer set (bitmap over N-1's anchored pool plus aggregate
+  signature) in its `ConsensusHash` preimage and every node pays from that
+  verified field, requiring the signers to be seated in N-1's committee and to
+  reach quorum; or pay N-1's seated committee instead of its signers. The
+  choice also decides the sequencer's discretion over which YES signers are
+  paid (it chooses which quorum-sized subset the certificate holds).
+- **A certified wrong split must not be committed on the sequencer.** The
+  committee signs the split without checking it, and the sequencer's own commit
+  (`ProcessBlockLocally`, `messaging/broadcast.go`) verifies only the
+  certificate before it applies and stores the block. A certified block whose
+  split the fleet rejects is therefore committed on the sequencer and refused by
+  every other node: the chain halts, and recovery needs an operator rollback on
+  the sequencer (at a locked height the locking rule re-proposes the same
+  block). A voter-side check of the split from the height, or a recompute in
+  `ProcessBlockLocally` before apply, is required.
+- **Turn the gate off in the same change.** Activation is a code change, not a
+  configuration change: the PR that completes the items above sets
+  `rewardSplitActivationAvailable` (`messaging/reward_split_wiring.go`), which
+  makes `ValidateRewardSplitConfig` check the activation preconditions
+  (`validateRewardSplitPreconditions`) instead of refusing every height, and
+  lets the configured height reach the build, receive and sync paths. Until
+  then those paths always read 0.
+
+## Enablement preconditions (enforced once activation is available / to verify before choosing the height)
+- **Block linkage.** The live recompute reads block N-1's stored certificate and
+  the state after it, which holds only when linkage admits block N on top of
+  N-1. The activation preconditions require
+  `consensus.flags.enforce_block_linkage` (`JMDN_ENFORCE_BLOCK_LINKAGE`).
 - **Hash binding and recompute (D-40).** From `consensus.header_binding_from_height`
   `FeeRecipients` is in the `ConsensusHash` preimage the committee signs, and the
-  boot check requires `reward_split_from_height` at or above that height. From
+  activation preconditions require `reward_split_from_height` at or above that height. From
   `reward_split_from_height` R5 (`checkFeeRecipients`) recomputes the split from
   the STORED parent block's certifiers and rejects a mismatch on the gossip
   receive path and on catch-up sync. The former `JMDN_M2B_HASH` boot gate
   checked nothing and was removed.
 - **The committee signs the split without checking it.** No check runs on the
-  vote path, so a wrong split can still be certified; every node then rejects
-  the block at admission (liveness, not safety). A voter-side check from the
-  height is an open item.
+  vote path, so a wrong split can still be certified. Every other node then
+  rejects the block at admission, but the sequencer has already committed it
+  (`ProcessBlockLocally` does not recompute the split): its state diverges,
+  the chain halts, and the sequencer needs an operator rollback. A voter-side
+  check or a recompute in `ProcessBlockLocally` is required before activation
+  (see "Open before activation").
 - **Reward coverage follows the parent block's persisted certificate.** The
   signer source is `PrevBlockCertSigners` (the stored parent's
   `CommitteeCertificate`), which exists on every certified block — not
   `block.PrevAggCert`, which is populated only on fold-window blocks. From
   `compact_certificate_from_height`, in anchored periods, only signers verified
-  against the anchored pool are paid (`strictRewardSigners`); the boot check
-  requires the block before `reward_split_from_height` to be at or above that
-  height. A node that cannot read that pool (anchor record missing, or a read
+  against the anchored pool are paid (`strictRewardSigners`); the activation
+  preconditions require the block before `reward_split_from_height` to be at or
+  above that height. The stored certificate itself is not consensus-bound (see
+  "Open before activation"). A node that cannot read that pool (anchor record missing, or a read
   error) refuses the split instead of paying signers it has not checked: the
   sequencer refuses the proposal, live receive rejects the block
   (`feerecipients_prevcert`) and catch-up sync stops at it, naming the cause.
@@ -158,13 +211,18 @@ Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `W
 - **Catch-up threading:** ThebeSync catch-up routes through the same
   `ProcessBlockTransactionsAndStore` → `SplitFee` as live apply, crediting the
   `FeeRecipients` carried by the synced block, so a synced node ends with the
-  same balances as one that applied the block live. It runs the same
+  same balances as one that applied the block live. The recompute reads the
+  committed state when it runs: block N-1's, unless an apply of N on the live
+  path runs at the same time, in which case the check and the sync apply of
+  the block fail (fail closed). On the live path a mismatch while any apply of
+  N ran, or after the tip moved, is refused as a local fault and not blamed on
+  the sender (`checkReceivedFeeRecipients`). It runs the same
   per-height rule as the receive path: an empty split below
   `reward_split_from_height` (no recompute, so history is never re-checked
   against addresses bound later) and `checkFeeRecipients` from it. Confirm on a
   devnet catch-up across the height before setting it on mainnet.
-- **Reward addresses come from the chain.** The boot check requires the
-  selection period of the block before `reward_split_from_height` to be
+- **Reward addresses come from the chain.** The activation preconditions
+  require the selection period of the block before `reward_split_from_height` to be
   chain-anchored, so every split block reads its reward map from an anchored
   snapshot (`AnchoredRewardAddressesForHeight`), identical on every node
   whenever it applies the block. An address bound at the seed reaches the split
