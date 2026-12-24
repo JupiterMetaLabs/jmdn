@@ -29,6 +29,7 @@ package DB_OPs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -37,6 +38,7 @@ import (
 	"time"
 
 	"gossipnode/config"
+	"gossipnode/execbridge"
 	"gossipnode/pkg/diskguard"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -179,6 +181,13 @@ func applyDeltaToAccount(existing *Account, addr common.Address, d *BlockAccount
 	return doc, nil
 }
 
+// ErrReconContractTx marks a block reconciliation refused because a contract
+// transaction in it is not applied yet. Reconciliation only knows value
+// transfers: it would move the wrong amounts, write no contract state, and mark
+// the transaction applied, so the apply path would then skip it for good. The
+// entry stays queued and becomes a no-op once the apply path has applied it.
+var ErrReconContractTx = errors.New("block holds an unapplied contract transaction; only block apply can execute it")
+
 // ApplyBlockRecon applies one block's outstanding balance effects exactly
 // once. It is the reconciliation counterpart of the live path's
 // ProcessBlockTransactions, sharing its arithmetic and its marker namespace.
@@ -214,6 +223,12 @@ func ApplyBlockRecon(accountsConn *config.PooledConnection, blockNumber uint64, 
 		return false, fmt.Errorf("recon block %d: stored hash %s != enqueued hash %s (block replaced?)",
 			blockNumber, blk.BlockHash.Hex(), expectHash)
 	}
+	return applyLoadedBlockRecon(accountsConn, blk)
+}
+
+// applyLoadedBlockRecon is ApplyBlockRecon on the block it loaded.
+func applyLoadedBlockRecon(accountsConn *config.PooledConnection, blk *config.ZKBlock) (bool, error) {
+	blockNumber := blk.BlockNumber
 	if len(blk.Transactions) == 0 {
 		return true, nil // nothing to apply
 	}
@@ -232,6 +247,13 @@ func ApplyBlockRecon(accountsConn *config.PooledConnection, blockNumber uint64, 
 	// form one critical section, so a tx cannot be applied by both paths.
 	LockStateApply()
 	defer UnlockStateApply()
+
+	// A contract transaction whose writes failed holds recorded account values.
+	// Finish it before reading a base: completing it later would write those
+	// values over this reconciliation's.
+	if _, cerr := CompletePendingContractApply(); cerr != nil {
+		return false, fmt.Errorf("recon block %d: %w", blockNumber, cerr)
+	}
 
 	// CRASH-WINDOW GUARD: commitReconGroup writes accounts first, markers
 	// last (no cross-store atomicity until the ThebeDB builder-2PC task
@@ -272,6 +294,19 @@ func ApplyBlockRecon(accountsConn *config.PooledConnection, blockNumber uint64, 
 	}
 	if len(pendingTx) == 0 {
 		return true, nil // fully live-applied or replayed message — no-op
+	}
+	// Before anything is written, the intent record included. A deployment is
+	// refused even while contract execution is off: block apply refuses it then
+	// too (it has no recipient), so charging it here would move value and mark
+	// applied what the apply path never applied.
+	for i := range blk.Transactions {
+		tx := &blk.Transactions[i]
+		if applied[tx.Hash.String()] {
+			continue
+		}
+		if tx.To == nil || (execbridge.Enabled() && execbridge.Get().IsContractTx(tx)) {
+			return false, fmt.Errorf("recon block %d: tx %s: %w", blockNumber, tx.Hash.Hex(), ErrReconContractTx)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

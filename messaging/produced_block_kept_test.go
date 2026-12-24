@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"gossipnode/DB_OPs"
 	"gossipnode/config"
 	"gossipnode/messaging/BlockProcessing"
 	"gossipnode/pkg/diskguard"
@@ -93,6 +94,27 @@ func TestApplyProducedBlock_KeptBlockThenOtherErrorHalts(t *testing.T) {
 	err := applyProducedBlock(context.Background(), producedBlock())
 	if !errors.Is(err, BlockProcessing.ErrApplyHalted) || len(h.halted) != 1 {
 		t.Fatalf("err = %v, halts = %v; want one halt", err, h.halted)
+	}
+}
+
+// A contract transaction recorded but not fully written is going to be applied,
+// so no peer may be left without the block: the producer applies it again, which
+// completes the transaction from its record.
+func TestApplyProducedBlock_PendingContractTxCompletedOnRetry(t *testing.T) {
+	pending := fmt.Errorf("block processing failed at transaction 1/1: %w", DB_OPs.ErrContractApplyPending)
+	h := installProducedBlockHarness(t, pending, nil)
+	if err := applyProducedBlock(context.Background(), producedBlock()); err != nil {
+		t.Fatalf("applyProducedBlock: %v", err)
+	}
+	if h.calls != 2 || len(h.halted) != 0 {
+		t.Fatalf("calls=%d halts=%v; want 2 calls, no halt", h.calls, h.halted)
+	}
+	h = installProducedBlockHarness(t, pending)
+	if err := applyProducedBlock(context.Background(), producedBlock()); !errors.Is(err, BlockProcessing.ErrApplyHalted) || len(h.halted) != 1 {
+		t.Fatalf("err = %v, halts = %v; want one halt when it cannot complete", err, h.halted)
+	}
+	if !strings.Contains(h.halted[0], "recorded contract transaction") || strings.Contains(h.halted[0], "could not be stored") {
+		t.Fatalf("the halt reason must name the pending transaction: %s", h.halted[0])
 	}
 }
 

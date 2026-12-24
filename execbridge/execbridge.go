@@ -101,14 +101,24 @@ type ExecResult struct {
 	StateReads  []StateKey
 	StateWrites []StateKey
 
-	// CommitState durably commits the contract-state changes produced by this
-	// execution and returns the deterministic post-commit root. It is set only on a
-	// successful, non-reverted execution (nil otherwise). NEW-2 (commit-after-fold):
-	// the caller MUST invoke it only AFTER the account fold + atomic apply commit, so
-	// a downstream failure (non-conservation, missing ART identity, atomic-commit I/O)
-	// leaves NO orphaned contract state from a rejected block. Idempotency is the
-	// caller's responsibility — invoke exactly once, on the committed path.
+	// StageState returns the contract-state writes this execution produced, in
+	// order and as absolute values, and writes nothing. Set only on a successful
+	// execution. The apply path calls it once, after every deterministic check
+	// has passed, and hands the writes to DB_OPs.ApplyContractTx, which commits
+	// them with the account documents and the tx marker under one recovery record.
+	StageState func() ([]StateWrite, error)
+
+	// CommitState writes the same contract state directly, with no recovery
+	// record: a crash part-way leaves some of it written. NOT for block apply;
+	// it is for callers that own a scratch store (tests, tools). Use either
+	// StageState or CommitState, once.
 	CommitState func() (common.Hash, error)
+}
+
+// StateWrite is one contract-state write: a store key and its new value.
+type StateWrite struct {
+	Key   []byte
+	Value []byte
 }
 
 // ContractExecutor executes one contract transaction against durable state,

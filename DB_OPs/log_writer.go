@@ -6,7 +6,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
+
+	"gossipnode/DB_OPs/store"
 )
 
 // ----------------------------------------------------------------------------
@@ -104,4 +107,32 @@ func (lw *LogWriter) Unsubscribe(ch <-chan *ethtypes.Log) {
 			return
 		}
 	}
+}
+
+// StoredBlockLogs reads event logs straight from the log store.
+func StoredBlockLogs(ctx context.Context, filter store.LogFilter) ([]*ethtypes.Log, error) {
+	h, err := getHandle(nil)
+	if err != nil {
+		return nil, err
+	}
+	return h.GetLogs(ctx, filter)
+}
+
+// NextStoredLogIndex returns the block-wide index that follows the logs already
+// stored for the txs before beforeTx in the block (0 when there are none). An
+// index is only presentation, so a read error counts as none.
+func NextStoredLogIndex(blockHash common.Hash, blockNumber uint64, beforeTx uint) uint {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	logs, err := StoredBlockLogs(ctx, store.LogFilter{FromBlock: blockNumber, ToBlock: blockNumber})
+	if err != nil {
+		return 0
+	}
+	next := uint(0)
+	for _, l := range logs {
+		if l != nil && l.BlockHash == blockHash && l.TxIndex < beforeTx && l.Index+1 > next {
+			next = l.Index + 1
+		}
+	}
+	return next
 }

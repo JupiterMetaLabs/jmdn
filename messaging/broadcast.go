@@ -1431,9 +1431,13 @@ var (
 // marked transactions are skipped, the fingerprint is recomputed and the block
 // is stored. If that still fails, block apply halts, so the next round is not
 // built on state no other node holds.
+//
+// The same holds when a contract transaction of the block was recorded but could
+// not be fully written (DB_OPs.ErrContractApplyPending): applying the block again
+// first completes that transaction from its record, then the rest of the block.
 func applyProducedBlock(ctx context.Context, block *config.ZKBlock) error {
 	err := applyAndStoreBlock(ctx, block)
-	if err == nil || !errors.Is(err, BlockProcessing.ErrBlockKeptApplied) {
+	if err == nil || !(errors.Is(err, BlockProcessing.ErrBlockKeptApplied) || errors.Is(err, DB_OPs.ErrContractApplyPending)) {
 		return err
 	}
 	delay := keptBlockRetryDelay
@@ -1464,6 +1468,10 @@ retry:
 	}
 	reason := fmt.Sprintf("producer: block %d (%s) is applied with its contract state but could not be stored after %d further attempts; this node holds state no peer has: %v",
 		block.BlockNumber, block.BlockHash.Hex(), keptBlockAttempts, err)
+	if errors.Is(err, DB_OPs.ErrContractApplyPending) {
+		reason = fmt.Sprintf("producer: block %d (%s) is partly applied: a recorded contract transaction could not be completed after %d further attempts; this node holds state no peer has: %v",
+			block.BlockNumber, block.BlockHash.Hex(), keptBlockAttempts, err)
+	}
 	haltBlockApply(ctx, reason)
 	return fmt.Errorf("%w: %s", BlockProcessing.ErrApplyHalted, reason)
 }

@@ -12,9 +12,13 @@ A block that fails during apply is rolled back to the state before the block. Th
 
 4. **The node's store diverged** (ThebeDB `ErrDiverged`): a KV commit failed after its SQL commit, so the store's canonical log and its SQL projection disagree, and ThebeDB refuses every later write. See "Store diverged" below.
 
-In each case, the node's state is neither the state before the block nor the state after it. Applying another block on top would build on state no other node has. So the node stops applying blocks, and its state must be rebuilt.
+5. **A recorded contract transaction could not be completed** for two minutes and at least three attempts (see "Not a halt either" below). The record is intact, so a validator does not need a rebuild: see "How to recover", step 4.
+
+In each case, the node's state is neither the state before the block nor the state after it. Applying another block on top would build on state no other node has. So the node stops applying blocks, and its state must be rebuilt (cause 5 on a validator: completed by a restart).
 
 Not a halt on a validator: when storing the block, or computing its fingerprint, fails after every transaction of a block with a successful contract transaction was applied, the node keeps the block applied and marked (its state is the complete post-block state) and returns an error. The block is completed when it arrives again.
+
+Not a halt either: a crash, or a failed write, while a contract transaction is being saved. Everything the transaction writes (contract state, accounts, its marker, event logs, receipt) is first saved as one record in the node's store, under the fixed sync KV key `tx_apply_redo` (a large one is split over `tx_apply_redo_part:<n>`). The next block apply, or the next start, finishes the transaction from that record without executing the contract again. The record is emptied afterwards, so it does not grow with the chain. A start that cannot finish it logs `interrupted tx apply could not be completed; refusing to start` and exits. A binary that predates this record cannot read it and also refuses to start: start the newer binary once, so it finishes the record, before going back to an older one.
 
 On the sequencer the same failure is completed or halted at once. The sequencer withholds a block it could not store, so the block never arrives again: it applies the same certified block up to three more times, which skips the marked transactions and stores it. If that still fails, it halts with a reason that starts `producer: block N (...) is applied with its contract state but could not be stored`, and no new round starts on top of it.
 
@@ -111,6 +115,7 @@ ThebeDB latches the store when a KV commit fails after its SQL commit (a full di
 
    The wipe and the halt file's removal together remove the halt record. The same applies to a restore from a snapshot. A sequencer can be rebuilt from a validator: the validators never applied the failed block.
 4. **Cause 3 on a validator: a restart may be enough.** If the reason ends with `the rollback could not run (discard apply: ...)`, the pending-apply record could not be dropped: restart the node once its store is healthy. Boot recovery completes an interrupted apply whose record is still there, and logs `thebedb: completed tx apply interrupted by previous shutdown` with the transaction hash. If that hash is the one in the halt reason, the validator's state is consistent again: the failed block is certified, and when it arrives again the node applies the transactions after that one. Clear the halt (next step). If the line does not appear, or this is the sequencer (it will not see the withheld block again), rebuild as in step 3.
+   The same applies to cause 5 (the reason starts with `a recorded contract transaction could not be completed`), on a validator: fix the store, restart, look for the same log line with the transaction hash in the reason, then clear the halt. On the sequencer (its reason starts with `producer: block N (...) is partly applied`) rebuild as in step 3: it holds part of a block no peer has, and nothing guarantees that the same block is proposed again.
 5. **If the state was repaired another way**, first check that it matches a healthy node. With contracts enabled, the state fingerprint of the next certified block refuses a state that differs. Then lift the halt:
 
    ```

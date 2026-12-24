@@ -1322,7 +1322,8 @@ func main() {
 		// in this order (the order block apply takes them; keep it):
 		//   1. the block-apply gate, held by every block apply for its whole
 		//      duration (rollback and apply-halt record included);
-		//   2. the state-apply lock (reconciliation, each block-apply commit);
+		//   2. the state-apply lock (reconciliation, each block-apply commit,
+		//      each account the sync worker restores);
 		//   3. ThebeDB's single append slot (every 2PC append).
 		// It keeps all three until exit, so nothing can start after the
 		// close. If any of them cannot be taken it leaves the database open,
@@ -1332,12 +1333,15 @@ func main() {
 		// Producers are stopped first: the libp2p host and the RPC servers
 		// close in the early phase, before GRO (RegisterEarly / stopEarly);
 		// the outbox worker is waited for (StopAndWait, registered later so it
-		// closes first). Not covered by the gate: the account sync worker's
-		// BatchRestoreAccounts (it does not take the state-apply lock;
-		// LWW-merged, replayed from Redis) and direct KV writes. A Badger call
-		// of theirs that is already running when Close runs can panic (exit 2,
-		// last log lines possibly lost); no committed data is lost, since
-		// SyncWrites is on and Badger recovers on the next start.
+		// closes first). The account sync worker's BatchRestoreAccounts takes
+		// the state-apply lock for each account, so after the close it waits
+		// there until exit; its unacknowledged batch is replayed from Redis.
+		// Single-account writes outside block apply (CreateAccount,
+		// UpdateAccountBalance) do not take that lock, but their append waits
+		// for the append slot. Not covered by the gate: direct KV writes. One
+		// that is already running when Close runs can panic (exit 2, last log
+		// lines possibly lost); no committed data is lost, since SyncWrites is
+		// on and Badger recovers on the next start.
 		// After ThebeDB's close, the outbox store (created below) gets its WAL
 		// checkpointed but stays OPEN: a gateway write that fails after the
 		// close (from a writer the gate does not cover) is still enqueued
@@ -1490,20 +1494,6 @@ func main() {
 		}
 		gw := thebegateway.NewThebeGateway(builder.New(db), db.KV, nil, outbox)
 
-		// Drain the outbox: any 2PC write failure is enqueued as a WAL row and
-		// MUST be retried by this worker — without it, failed writes are
-		// recorded and then never replayed (silent permanent write loss under
-		// DB pressure; review finding R2).
-		outboxWorker := thebegateway.NewOutboxWorker(outbox, gw, 5*time.Second)
-		outboxWorker.Start()
-		// StopAndWait, not Stop: Stop returns before the worker does, and the
-		// next closer (ThebeDB) must not close Badger and the write pool under
-		// an in-flight retry. Stop cancels an in-flight dispatch's context and
-		// the drain stops between entries, so this returns as soon as the
-		// write notices the cancellation. 2s is a backstop for a write that
-		// ignores its context.
-		shutdown.RegisterFunc("outbox worker", 2*time.Second, outboxWorker.StopAndWait)
-
 		// Wire the outbox requeue hook for ReprojectRange (F / JMDN_REPROJECT_RANGE):
 		// writing a missing snapshot does not un-skip tx rows that already exhausted
 		// their retries, so reproject resets those exhausted entries and this worker
@@ -1559,12 +1549,30 @@ func main() {
 		fmt.Fprintln(os.Stderr, "thebedb: gateway + handle factory enabled")
 
 		// Finish any tx apply that was interrupted by the previous shutdown
-		// before anything can process blocks against that state.
+		// before anything can process blocks against that state, and before the
+		// outbox worker (below) or the account-sync worker writes an account.
+		// The contract-state writer is installed whether or not contracts are
+		// enabled now: the interrupted apply may be a contract transaction.
+		DB_OPs.SetContractStateWriter(DB_OPs.ContractStateWriterFor(db.KV.PutDerived))
 		if recovered, rerr := DB_OPs.RecoverPendingTxApply(); rerr != nil {
 			log.Fatal().Err(rerr).Msg("thebedb: interrupted tx apply could not be completed; refusing to start")
 		} else if recovered != "" {
 			log.Warn().Str("tx_hash", recovered).Msg("thebedb: completed tx apply interrupted by previous shutdown")
 		}
+
+		// Drain the outbox: any 2PC write failure is enqueued as a WAL row and
+		// MUST be retried by this worker — without it, failed writes are
+		// recorded and then never replayed (silent permanent write loss under
+		// DB pressure; review finding R2).
+		outboxWorker := thebegateway.NewOutboxWorker(outbox, gw, 5*time.Second)
+		outboxWorker.Start()
+		// StopAndWait, not Stop: Stop returns before the worker does, and the
+		// next closer (ThebeDB) must not close Badger and the write pool under
+		// an in-flight retry. Stop cancels an in-flight dispatch's context and
+		// the drain stops between entries, so this returns as soon as the
+		// write notices the cancellation. 2s is a backstop for a write that
+		// ignores its context.
+		shutdown.RegisterFunc("outbox worker", 2*time.Second, outboxWorker.StopAndWait)
 
 		// Node-status metrics: seed the stored tip and the block-apply halt
 		// once, so a scrape before the first block reads the real state.

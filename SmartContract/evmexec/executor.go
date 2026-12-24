@@ -289,7 +289,8 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 	// later step fails (non-conservation, missing block-carried ART identity,
 	// atomic-commit I/O): the rejected block's contract writes stay durably applied.
 	// GetBalanceChanges reads the in-memory dirty objects, so it is valid BEFORE the
-	// commit; CommitToDB is invoked by the caller only after ApplyTxAtomic succeeds.
+	// commit. The caller stages the contract writes (StageState) and commits them
+	// together with the accounts and the tx marker (DB_OPs.ApplyContractTx).
 	changes := make(map[common.Address]*big.Int)
 	for addr, bal := range cdb.GetBalanceChanges() {
 		if bal != nil {
@@ -307,6 +308,17 @@ func (e *Executor) ExecuteTx(_ context.Context, tx *config.Transaction, bctx exe
 	// deleteEmptyObjects stays false: committed state must not depend on the
 	// stateObject deleted flag, whose revert behaviour changed in beta.8 without
 	// an activation height (TestRevertedSelfDestruct_ApplyCommitMatchesBeta7).
+	res.StageState = func() ([]execbridge.StateWrite, error) {
+		writes, _, err := cdb.StageCommit(false)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]execbridge.StateWrite, len(writes))
+		for i, w := range writes {
+			out[i] = execbridge.StateWrite{Key: w.Key, Value: w.Value}
+		}
+		return out, nil
+	}
 	res.CommitState = func() (common.Hash, error) { return cdb.CommitToDB(false) }
 	if isCreate {
 		res.ContractAddress = exec.ContractAddr
