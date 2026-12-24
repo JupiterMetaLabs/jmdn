@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	// serverAddr is the standalone SmartContract/cmd binary; a jmdn node opens
+	// no port for this service, so the integration test skips without it.
 	serverAddr = "localhost:15056"
 	sourceCode = `
 // SPDX-License-Identifier: MIT

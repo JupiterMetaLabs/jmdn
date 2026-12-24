@@ -2,7 +2,8 @@
 GRPCURL COMMANDS FOR SMARTCONTRACT SERVICE
 ================================================================================
 
-Server: localhost:15056
+Server: localhost:15056 (the standalone SmartContract/cmd binary only; a jmdn
+node runs this service in-process and opens no port, so use its JSON-RPC methods)
 Note: Replace placeholder values (YOUR_XXX) with actual values from compile response
 
 Reflection: the server registers gRPC reflection only outside production
