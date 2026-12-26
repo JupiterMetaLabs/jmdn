@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -237,20 +238,23 @@ func ClearProducedBlock() error {
 
 // BeginBlockRollback prepares the store for undoing a block. Call it before
 // revoking any of the block's markers or restoring a balance; on an error the
-// rollback must not run. It drops the pending apply record
-// (DiscardPendingTxApply) and, when the block is the recorded produced one, notes
-// that its rollback started: a death part-way through leaves revoked markers over
-// balances that are not all restored, which boot must not take for "nothing was
-// applied".
+// rollback must not run. It completes a contract transaction another block left
+// recorded, drops the pending apply record (DiscardPendingTxApply) and, when the
+// block is the recorded produced one, notes that its rollback started: a death
+// part-way through leaves revoked markers over balances that are not all
+// restored, which boot must not take for "nothing was applied".
 //
 // Caller must hold LockStateApply.
 func BeginBlockRollback(blockHash common.Hash) error {
-	if err := DiscardPendingTxApply(); err != nil {
-		return err
-	}
 	h, err := getHandle(nil)
 	if err != nil {
 		return fmt.Errorf("begin rollback: %w", err)
+	}
+	if err := completeOtherBlockContractTx(h, blockHash); err != nil {
+		return err
+	}
+	if err := DiscardPendingTxApply(); err != nil {
+		return err
 	}
 	hdr, err := readProducedBlockHeader(h)
 	if err != nil {
@@ -261,6 +265,29 @@ func BeginBlockRollback(blockHash common.Hash) error {
 	}
 	hdr.RollingBack = true
 	if err := writeProducedBlockHeader(h, hdr); err != nil {
+		return fmt.Errorf("begin rollback: %w", err)
+	}
+	return nil
+}
+
+// completeOtherBlockContractTx completes a contract transaction that a block
+// other than blockHash left recorded. Blocks with different hashes apply in
+// parallel, so another block's write can fail while this one is being applied.
+// That record must not stop this block's rollback, and completing it is what the
+// other block's next attempt would do. A record of this block itself is left
+// alone: completing it would write a marker this rollback does not revoke, and
+// DiscardPendingTxApply refuses it.
+//
+// Caller must hold LockStateApply.
+func completeOtherBlockContractTx(h redoStore, blockHash common.Hash) error {
+	pending, err := pendingContractTx(h)
+	if err != nil {
+		return fmt.Errorf("begin rollback: %w", err)
+	}
+	if pending == nil || strings.EqualFold(pending.Hash, blockHash.Hex()) {
+		return nil
+	}
+	if _, err := CompletePendingContractApply(); err != nil {
 		return fmt.Errorf("begin rollback: %w", err)
 	}
 	return nil

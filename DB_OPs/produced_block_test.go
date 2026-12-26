@@ -3,6 +3,7 @@ package DB_OPs
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"reflect"
 	"strings"
@@ -174,5 +175,52 @@ func TestBlockCommittedContractState(t *testing.T) {
 	h.kv[contractStateBlocksKey] = []byte("{")
 	if _, err := BlockCommittedContractState("0xb0"); err == nil {
 		t.Fatal("an unreadable list must be an error")
+	}
+}
+
+// Blocks with different hashes apply in parallel. A contract transaction another
+// block left recorded must not stop this block's rollback: it is completed
+// first. A record of this block itself is never completed by its own rollback.
+func TestBeginBlockRollback_CompletesAnotherBlocksContractTx(t *testing.T) {
+	this, other := common.HexToHash("0xa1"), common.HexToHash("0xb2")
+	for _, tc := range []struct {
+		name     string
+		recordOf common.Hash
+		failAt   int
+		wantErr  bool
+	}{
+		{"another block's record", other, 0, false},
+		{"this block's own record", this, 0, true},
+		{"another block's record that cannot be completed", other, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRecordHandle(t, 512<<10)
+			a := counterApply()
+			a.BlockHash, a.Success = tc.recordOf.Hex(), true
+			if saved, err := saveContractRecord(h, a); err != nil || !saved {
+				t.Fatalf("save: %v, %v", saved, err)
+			}
+			h.n, h.failAt = 0, tc.failAt
+			err := BeginBlockRollback(this)
+			pending, perr := pendingContractTx(h)
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			if tc.wantErr {
+				if !errors.Is(err, ErrContractApplyPending) || pending == nil {
+					t.Fatalf("err=%v pending=%v; want ErrContractApplyPending and the record kept", err, pending != nil)
+				}
+				return
+			}
+			if err != nil || pending != nil {
+				t.Fatalf("err=%v pending=%v; want the record completed and the rollback free to run", err, pending != nil)
+			}
+			if got := string(h.kv["contract:storage:c:0"]); got != "6" {
+				t.Fatalf("contract state %q, want the recorded 6", got)
+			}
+			if done, _ := BlockCommittedContractState(other.Hex()); !done {
+				t.Fatal("the other block is not listed as having committed contract state")
+			}
+		})
 	}
 }
