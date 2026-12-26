@@ -15,6 +15,7 @@ import (
 	"github.com/JupiterMetaLabs/ThebeDB/pkg/kv"
 
 	"gossipnode/DB_OPs"
+	"gossipnode/DB_OPs/logstore"
 	"gossipnode/DB_OPs/store"
 	"gossipnode/config"
 	"gossipnode/execbridge"
@@ -72,6 +73,54 @@ func TestContractApply_LogIndexesAfterFailedWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(logs) != 2 || logs[0].TxIndex != 0 || logs[0].Index != 0 || logs[1].TxIndex != 1 || logs[1].Index != 1 {
+			for _, l := range logs {
+				t.Errorf("write %d (%s): tx %d has log index %d", at, ks.point, l.TxIndex, l.Index)
+			}
+		}
+	}
+}
+
+// The same with three transactions and an eth_getLogs result cap of 1: after a
+// failed write the index is read back from the block's stored logs, which are
+// more than the cap. The read must not be capped, or the next log would repeat
+// index 0.
+func TestContractApply_LogIndexesPastTheResultCap(t *testing.T) {
+	t.Cleanup(func() { logstore.SetLimits(2_000, 10_000, 2_000) })
+	logstore.SetLimits(0, 1, 0)
+	for at := 1; ; at++ {
+		ks := &killSwitch{at: at, fail: 1}
+		b1, counter := openCounterNode(t, ks)
+		b2 := makeBlock(t, 2, b1.BlockHash, []config.Transaction{
+			callTx(acctA, counter, 1, nil, big.NewInt(0)),
+			callTx(acctB, counter, 0, nil, big.NewInt(0)),
+			callTx(acctA, counter, 2, nil, big.NewInt(0)),
+		})
+		ks.armed = true
+		_, err := applyBlock(copyBlock(b2, ""))
+		for i := 0; i < 3 && err != nil; i++ {
+			_, err = applyBlock(copyBlock(b2, ""))
+		}
+		if ks.point == "" {
+			break
+		}
+		if reason, _ := BlockProcessing.ApplyHaltReason(); reason != "" {
+			continue // the store diverged: covered elsewhere
+		}
+		if err != nil {
+			t.Fatalf("write %d (%s): %v", at, ks.point, err)
+		}
+		if strings.HasPrefix(ks.point, "put evmlog") {
+			continue // the failed write was a log itself (best-effort)
+		}
+		logs, err := DB_OPs.StoredBlockLogs(context.Background(), store.LogFilter{FromBlock: 2, ToBlock: 2, Uncapped: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok := len(logs) == 3
+		for i := 0; ok && i < 3; i++ {
+			ok = logs[i].TxIndex == uint(i) && logs[i].Index == uint(i)
+		}
+		if !ok {
 			for _, l := range logs {
 				t.Errorf("write %d (%s): tx %d has log index %d", at, ks.point, l.TxIndex, l.Index)
 			}

@@ -119,14 +119,16 @@ func StoredBlockLogs(ctx context.Context, filter store.LogFilter) ([]*ethtypes.L
 }
 
 // NextStoredLogIndex returns the block-wide index that follows the logs already
-// stored for the txs before beforeTx in the block (0 when there are none). An
-// index is only presentation, so a read error counts as none.
-func NextStoredLogIndex(blockHash common.Hash, blockNumber uint64, beforeTx uint) uint {
+// stored for the txs before beforeTx in the block (0 when there are none). It
+// reads every log of the block, without the eth_getLogs result cap. On an error
+// the index is unknown: guessing 0 would give a log the index of an earlier
+// one, so the caller must not stamp logs.
+func NextStoredLogIndex(blockHash common.Hash, blockNumber uint64, beforeTx uint) (uint, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	logs, err := StoredBlockLogs(ctx, store.LogFilter{FromBlock: blockNumber, ToBlock: blockNumber})
+	logs, err := StoredBlockLogs(ctx, store.LogFilter{FromBlock: blockNumber, ToBlock: blockNumber, Uncapped: true})
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("read the stored logs of block %d: %w", blockNumber, err)
 	}
 	next := uint(0)
 	for _, l := range logs {
@@ -134,5 +136,5 @@ func NextStoredLogIndex(blockHash common.Hash, blockNumber uint64, beforeTx uint
 			next = l.Index + 1
 		}
 	}
-	return next
+	return next, nil
 }

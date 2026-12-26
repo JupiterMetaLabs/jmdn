@@ -443,7 +443,11 @@ func applyContractTx(
 			state[i] = DB_OPs.ContractStateOp{Key: w.Key, Value: w.Value}
 		}
 	}
-	logs := stampContractLogs(res, tx.Hash, blockNumber, blockHash, txIndex)
+	logs, lErr := stampContractLogs(res, tx.Hash, blockNumber, blockHash, txIndex)
+	if lErr != nil {
+		// Nothing of this tx is written yet.
+		return fail("contract tx %s: %w", tx.Hash.Hex(), lErr)
+	}
 	applied, aErr := DB_OPs.ApplyContractTx(&DB_OPs.ContractTxApply{
 		TxHash:      tx.Hash.String(),
 		AppliedAt:   time.Now().UTC().Unix(),
@@ -518,11 +522,14 @@ func applyContractTx(
 // transactionHash / logIndex and clients could not key events. logIndex is
 // BLOCK-wide (geth semantics), so it continues from the previous contract tx in
 // the same block.
-func stampContractLogs(res *execbridge.ExecResult, txHash common.Hash, blockNumber uint64, blockHash common.Hash, txIndex int) []*gethtypes.Log {
+func stampContractLogs(res *execbridge.ExecResult, txHash common.Hash, blockNumber uint64, blockHash common.Hash, txIndex int) ([]*gethtypes.Log, error) {
 	if !res.Success || len(res.Logs) == 0 {
-		return nil
+		return nil, nil
 	}
-	first := firstLogIndex(blockHash, blockNumber, uint(txIndex))
+	first, err := firstLogIndex(blockHash, blockNumber, uint(txIndex))
+	if err != nil {
+		return nil, err
+	}
 	for i, l := range res.Logs {
 		if l == nil {
 			continue
@@ -533,7 +540,7 @@ func stampContractLogs(res *execbridge.ExecResult, txHash common.Hash, blockNumb
 		l.TxIndex = uint(txIndex)
 		l.Index = first + uint(i)
 	}
-	return res.Logs
+	return res.Logs, nil
 }
 
 // contractReceipt builds the contract_receipts row of an executed contract tx.
@@ -582,17 +589,21 @@ var logIdx struct {
 // has not counted the block yet (its first contract tx, a restart in the
 // middle of the block, or a failed commit) it continues after the logs the block's earlier txs
 // already stored.
-func firstLogIndex(blockHash common.Hash, blockNumber uint64, txIndex uint) uint {
+func firstLogIndex(blockHash common.Hash, blockNumber uint64, txIndex uint) (uint, error) {
 	logIdx.mu.Lock()
 	defer logIdx.mu.Unlock()
 	if logIdx.block != blockHash {
-		logIdx.block = blockHash
-		logIdx.next = 0
+		next := uint(0)
 		if txIndex > 0 {
-			logIdx.next = DB_OPs.NextStoredLogIndex(blockHash, blockNumber, txIndex)
+			var err error
+			// On an error the counter stays unset, so the next attempt reads again.
+			if next, err = DB_OPs.NextStoredLogIndex(blockHash, blockNumber, txIndex); err != nil {
+				return 0, err
+			}
 		}
+		logIdx.block, logIdx.next = blockHash, next
 	}
-	return logIdx.next
+	return logIdx.next, nil
 }
 
 // forgetLogIndex drops the counter after a failed commit, so the next contract tx
