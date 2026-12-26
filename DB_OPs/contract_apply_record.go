@@ -10,7 +10,7 @@ package DB_OPs
 // the record (boot recovery, or the next block apply in this process) writes the
 // recorded values again and never executes the contract a second time.
 //
-//	save record → contract state → account documents → tx marker →
+//	save record → list block (BlockCommittedContractState) → contract state → account documents → tx marker →
 //	event logs, receipt → clear record
 //
 // The record is never dropped to undo the transaction. Contract state has no
@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -78,6 +79,9 @@ type ContractTxApply struct {
 	// logs and errors. Completing a record does not depend on it.
 	BlockNumber uint64 `json:"block_number"`
 	BlockHash   string `json:"block_hash"`
+	// Success: the transaction did not revert, so its block cannot be rolled
+	// back any more (BlockCommittedContractState).
+	Success bool `json:"success,omitempty"`
 
 	State []ContractStateOp `json:"state,omitempty"`
 	Docs  []*Account        `json:"docs"`
@@ -266,6 +270,11 @@ func clearContractRecord(h redoStore, parts int) error {
 // running it again after any interruption gives the same state.
 func writeContractTx(h redoStore, a *ContractTxApply) (ContractApplyResult, error) {
 	var res ContractApplyResult
+	if a.Success {
+		if err := noteContractStateBlock(h, a.BlockHash); err != nil {
+			return res, err
+		}
+	}
 	if err := writeContractState(a.State); err != nil {
 		return res, fmt.Errorf("contract state: %w", err)
 	}
@@ -385,4 +394,61 @@ func CompletePendingContractApply() (string, error) {
 		return "", fmt.Errorf("complete contract apply of %s: %w: %w", pending.label(), ErrContractApplyPending, err)
 	}
 	return pending.Contract, nil
+}
+
+// contractStateBlocksKey holds the hashes of the latest blocks that committed
+// contract state, newest first. Contract state has no undo, so a block listed
+// here must never be rolled back, also when a later attempt at it, in this
+// process or after a restart, skips the transaction that committed it. An entry
+// stays true, so none is removed; the list is short because only blocks still
+// being applied are ever looked up.
+const contractStateBlocksKey = "contract_state_blocks"
+
+const contractStateBlocksKept = 16
+
+func contractStateBlocks(h redoStore) ([]string, error) {
+	raw, err := h.GetSyncKV(contractStateBlocksKey)
+	if err != nil {
+		return nil, fmt.Errorf("read contract-state blocks: %w", err)
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var blocks []string
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return nil, fmt.Errorf("decode contract-state blocks: %w", err)
+	}
+	return blocks, nil
+}
+
+// noteContractStateBlock lists the block. It is part of writing a recorded
+// transaction, so a recovery repeats it.
+func noteContractStateBlock(h redoStore, blockHash string) error {
+	blocks, err := contractStateBlocks(h)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(blocks, blockHash) {
+		return nil
+	}
+	blocks = append([]string{blockHash}, blocks...)
+	raw, err := json.Marshal(blocks[:min(len(blocks), contractStateBlocksKept)])
+	if err != nil {
+		return fmt.Errorf("encode contract-state blocks: %w", err)
+	}
+	if err := h.PutSyncKV(contractStateBlocksKey, raw); err != nil {
+		return fmt.Errorf("write contract-state blocks: %w", err)
+	}
+	return nil
+}
+
+// BlockCommittedContractState reports whether a contract transaction of the block
+// that did not revert is applied on this store.
+func BlockCommittedContractState(blockHash string) (bool, error) {
+	h, err := getHandle(nil)
+	if err != nil {
+		return false, fmt.Errorf("contract-state blocks: %w", err)
+	}
+	blocks, err := contractStateBlocks(h)
+	return slices.Contains(blocks, blockHash), err
 }

@@ -449,6 +449,7 @@ func applyContractTx(
 		AppliedAt:   time.Now().UTC().Unix(),
 		BlockNumber: blockNumber,
 		BlockHash:   blockHash.Hex(),
+		Success:     res.Success,
 		State:       state,
 		Docs:        stage.staged(),
 		Logs:        logs,

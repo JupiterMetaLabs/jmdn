@@ -1260,17 +1260,7 @@ func ProcessBlockLocally(block *config.ZKBlock, blsResults []BLS_Signer.BLSrespo
 	// Full block stored + processed → advance the tip marker.
 	// Monotonic: a replayed/out-of-order block can never regress it.
 	// StoreZKBlock no longer writes the marker itself (skeleton safety).
-	// W1: the sequencer's own committed anchor block fixes the next selection
-	// period's pool on this node too (receivers record it in admitZKBlock).
-	if aerr := RecordCommitteeAnchor(block); aerr != nil {
-		broadcastLogger().Error(context.Background(), "committee anchor: could not record the pool defined by this anchor block", aerr,
-			ion.Uint64("block_number", block.BlockNumber))
-	}
-	if _, _, err := DB_OPs.UpdateLatestBlockMonotonic(block.BlockNumber); err != nil {
-		broadcastLogger().Warn(context.Background(), "latest_block monotonic update failed (non-fatal: the next data-complete tip read repairs it)",
-			ion.String("error", err.Error()),
-			ion.Uint64("block_number", block.BlockNumber))
-	}
+	commitProducedTip(context.Background(), block)
 
 	// Producer-side commit hook: record the committed height (slot store and
 	// per-round signing ledgers). The receiver-side twin is in
@@ -1411,6 +1401,10 @@ var (
 		})
 	}
 	haltBlockApply = BlockProcessing.HaltApply
+	haltRecorded   = func() bool {
+		reason, recorded, err := BlockProcessing.ApplyHaltStatus()
+		return err == nil && reason != "" && recorded
+	}
 )
 
 // keptBlockAttempts is how many more times the producer applies a block it
@@ -1435,15 +1429,46 @@ var (
 // The same holds when a contract transaction of the block was recorded but could
 // not be fully written (DB_OPs.ErrContractApplyPending): applying the block again
 // first completes that transaction from its record, then the rest of the block.
+// And it holds for any other failure whose rollback did not run or did not undo
+// everything (DB_OPs.ProducedBlockInState).
+//
+// The block is recorded before its first write, so a process that dies here
+// finishes the same block at its next start (ResumeProducedBlock). The caller
+// ends the record once the tip is advanced (commitProducedTip).
 func applyProducedBlock(ctx context.Context, block *config.ZKBlock) error {
-	err := applyAndStoreBlock(ctx, block)
-	if err == nil || !(errors.Is(err, BlockProcessing.ErrBlockKeptApplied) || errors.Is(err, DB_OPs.ErrContractApplyPending)) {
+	if err := recordProducedBlock(block); err != nil {
 		return err
+	}
+	return finishProducedBlock(ctx, block)
+}
+
+// finishProducedBlock applies and stores the recorded block; see
+// applyProducedBlock.
+func finishProducedBlock(ctx context.Context, block *config.ZKBlock) error {
+	err := applyAndStoreBlock(ctx, block)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, BlockProcessing.ErrApplyHalted) {
+		if haltRecorded() {
+			forgetProducedBlock(ctx, block)
+		}
+		return err
+	}
+	if !errors.Is(err, BlockProcessing.ErrBlockKeptApplied) && !errors.Is(err, DB_OPs.ErrContractApplyPending) {
+		in, serr := producedRecord.inState(block)
+		if serr == nil && !in {
+			forgetProducedBlock(ctx, block)
+			return err
+		}
+		if serr != nil {
+			err = fmt.Errorf("%w (and whether the state still holds part of the block is unknown: %w)", err, serr)
+		}
 	}
 	delay := keptBlockRetryDelay
 retry:
 	for attempt := 1; attempt <= keptBlockAttempts; attempt++ {
-		broadcastLogger().Warn(ctx, "Certified block kept applied after its store failed; applying it again to complete it",
+		broadcastLogger().Warn(ctx, "Certified block is applied, wholly or partly, but not stored; applying it again to complete it",
 			ion.Uint64("block_number", block.BlockNumber),
 			ion.String("block_hash", block.BlockHash.Hex()),
 			ion.Int("attempt", attempt),
@@ -1459,19 +1484,18 @@ retry:
 		// The disk guard is bypassed: this completes a block already applied,
 		// and refusing it would end in the halt below.
 		if err = applyAndStoreBlock(diskguard.WithBypass(ctx), block); err == nil {
-			broadcastLogger().Info(ctx, "Certified block completed on the producer after its store failed",
+			broadcastLogger().Info(ctx, "Certified block completed on the producer after an earlier attempt failed",
 				ion.Uint64("block_number", block.BlockNumber),
 				ion.String("block_hash", block.BlockHash.Hex()),
 				ion.Int("attempt", attempt))
 			return nil
 		}
 	}
-	reason := fmt.Sprintf("producer: block %d (%s) is applied with its contract state but could not be stored after %d further attempts; this node holds state no peer has: %v",
+	reason := fmt.Sprintf("producer: block %d (%s) is applied, wholly or partly, but could not be completed and stored after %d further attempts; this node holds state no peer has: %v",
 		block.BlockNumber, block.BlockHash.Hex(), keptBlockAttempts, err)
 	if errors.Is(err, DB_OPs.ErrContractApplyPending) {
 		reason = fmt.Sprintf("producer: block %d (%s) is partly applied: a recorded contract transaction could not be completed after %d further attempts; this node holds state no peer has: %v",
 			block.BlockNumber, block.BlockHash.Hex(), keptBlockAttempts, err)
 	}
-	haltBlockApply(ctx, reason)
-	return fmt.Errorf("%w: %s", BlockProcessing.ErrApplyHalted, reason)
+	return haltOnProducedBlock(ctx, block, reason)
 }

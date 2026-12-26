@@ -69,11 +69,17 @@ type killSwitch struct {
 	// fail > 0: from write number at on, that many writes return an error
 	// and the node keeps running, instead of dying.
 	fail int
+
+	trace *[]string               // collects the name of every write
+	wrote func(key, value []byte) // runs after every derived write
 }
 
 func (k *killSwitch) write(name string, fn func() error) error {
 	if k.dead {
 		return errKilled
+	}
+	if k.trace != nil {
+		*k.trace = append(*k.trace, name)
 	}
 	if !k.armed {
 		return fn()
@@ -111,7 +117,11 @@ func keyName(key []byte) string {
 }
 
 func (k *killSwitch) PutDerived(key, value []byte) error {
-	return k.write("put "+keyName(key), func() error { return k.Store.PutDerived(key, value) })
+	err := k.write("put "+keyName(key), func() error { return k.Store.PutDerived(key, value) })
+	if err == nil && k.wrote != nil {
+		k.wrote(key, value)
+	}
+	return err
 }
 
 func (k *killSwitch) PutWorm(key, value []byte) error {

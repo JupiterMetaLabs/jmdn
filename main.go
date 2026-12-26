@@ -1574,6 +1574,18 @@ func main() {
 		// ignores its context.
 		shutdown.RegisterFunc("outbox worker", 2*time.Second, outboxWorker.StopAndWait)
 
+		// On the producer: finish the certified block it was applying when it
+		// stopped. No peer has that block, so a different one proposed at its
+		// height would carry state no other node holds. The executor and the
+		// apply recovery above must come first; everything that reads the tip,
+		// applies blocks or accepts proposals comes later.
+		if perr := messaging.ResumeProducedBlock(context.Background()); perr != nil {
+			if l := mainLogger(); l != nil {
+				l.Error(context.Background(), "thebedb: the block this node was producing could not be read; refusing to start", perr)
+			}
+			os.Exit(1)
+		}
+
 		// Node-status metrics: seed the stored tip and the block-apply halt
 		// once, so a scrape before the first block reads the real state.
 		_ = nodeboot.SeedNodeStatusMetrics(context.Background())

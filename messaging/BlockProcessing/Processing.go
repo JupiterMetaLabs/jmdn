@@ -616,6 +616,19 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 		span.SetAttributes(attribute.String("status", "marker_prefilter_failed"))
 		return fmt.Errorf("block %d: tx_processed marker prefilter failed (fail closed): %w", block.BlockNumber, err)
 	}
+	// Transactions of an earlier attempt at this block are skipped below, so
+	// they cannot flag the block again. If one of them committed contract state,
+	// a failure of this attempt must still refuse the rollback and halt.
+	if len(liveApplied) > 0 {
+		committed, cerr := DB_OPs.BlockCommittedContractState(block.BlockHash.Hex())
+		if cerr != nil {
+			span.RecordError(cerr)
+			return fmt.Errorf("block %d: %w (fail closed)", block.BlockNumber, cerr)
+		}
+		if committed {
+			markContractStateCommitted(block.BlockHash)
+		}
+	}
 	phases.mark(phasePrefilter)
 
 	// Track successfully processed transactions for rollback bookkeeping (their
@@ -858,7 +871,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 				return fmt.Errorf("block processing failed at transaction %d/%d (hash: %s): %w (rollback reads failed: %v — prefix left applied+marked)",
 					i+1, len(block.Transactions), tx.Hash.Hex(), Process_err, planErr)
 			}
-			if discardErr := DB_OPs.DiscardPendingTxApply(); discardErr != nil {
+			if discardErr := DB_OPs.BeginBlockRollback(block.BlockHash); discardErr != nil {
 				DB_OPs.UnlockStateApply()
 				span.RecordError(discardErr)
 				span.SetAttributes(attribute.String("status", "apply_record_discard_failed"))
@@ -978,7 +991,7 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 			return fmt.Errorf("rollback skipped, prefix left applied+marked: %w", planErr)
 		}
 		// Drop the pending apply record before revoking (see the in-loop path).
-		if discardErr := DB_OPs.DiscardPendingTxApply(); discardErr != nil {
+		if discardErr := DB_OPs.BeginBlockRollback(block.BlockHash); discardErr != nil {
 			DB_OPs.UnlockStateApply()
 			span.RecordError(discardErr)
 			if herr := rollbackAbandoned(span_ctx, block.BlockHash, block.BlockNumber, cause, discardErr); herr != nil {
@@ -1030,6 +1043,15 @@ func processBlockTransactions(logger_ctx context.Context, block *config.ZKBlock,
 	if ferr := flushGroup(); ferr != nil {
 		span.RecordError(ferr)
 		span.SetAttributes(attribute.String("status", "group_commit_failed"))
+		// Refused before any write: another block's contract transaction is
+		// recorded but not fully written. As in the loop above, this block's
+		// applied prefix is kept, and applying it again completes both.
+		if errors.Is(ferr, DB_OPs.ErrContractApplyPending) {
+			for _, txHash := range successfullyProcessedTxs {
+				cleanupProcessingMarkers(span_ctx, accountsClient, txHash)
+			}
+			return fmt.Errorf("block %d: %w", block.BlockNumber, ferr)
+		}
 		if rerr := refuseIncompleteRollback(span_ctx, block.BlockHash, block.BlockNumber, ferr); rerr != nil {
 			logger().Error(span_ctx, "Group commit failed after this block committed contract state — REFUSING incomplete rollback and halting block apply; this node must be resynced",
 				rerr, ion.Int64("block_number", int64(block.BlockNumber)),

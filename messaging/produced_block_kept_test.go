@@ -22,6 +22,13 @@ type producedBlockHarness struct {
 	calls   int
 	results []error
 	halted  []string
+
+	// The block record, held in memory.
+	record  *DB_OPs.ProducedBlock
+	block   *config.ZKBlock
+	inState bool
+	tip     uint64
+	recErr  error // returned by save and clear
 }
 
 func installProducedBlockHarness(t *testing.T, results ...error) *producedBlockHarness {
@@ -29,6 +36,26 @@ func installProducedBlockHarness(t *testing.T, results ...error) *producedBlockH
 	h := &producedBlockHarness{results: results}
 	prevApply, prevHalt := applyAndStoreBlock, haltBlockApply
 	prevAttempts, prevDelay := keptBlockAttempts, keptBlockRetryDelay
+	prevRecord, prevRecorded := producedRecord, haltRecorded
+	haltRecorded = func() bool { return len(h.halted) > 0 }
+	producedRecord = producedBlockRecord{
+		save: func(b *config.ZKBlock) error {
+			if h.recErr == nil {
+				h.record, h.block = &DB_OPs.ProducedBlock{Number: b.BlockNumber, Hash: b.BlockHash}, b
+			}
+			return h.recErr
+		},
+		recorded: func() (*DB_OPs.ProducedBlock, error) { return h.record, nil },
+		load:     func() (*config.ZKBlock, error) { return h.block, nil },
+		inState:  func(*config.ZKBlock) (bool, error) { return h.inState, nil },
+		clear: func() error {
+			if h.recErr == nil {
+				h.record = nil
+			}
+			return h.recErr
+		},
+		latestTip: func() (uint64, error) { return h.tip, nil },
+	}
 	applyAndStoreBlock = func(context.Context, *config.ZKBlock) error {
 		i := h.calls
 		h.calls++
@@ -41,6 +68,8 @@ func installProducedBlockHarness(t *testing.T, results ...error) *producedBlockH
 	keptBlockAttempts, keptBlockRetryDelay = 3, time.Millisecond
 	t.Cleanup(func() {
 		applyAndStoreBlock, haltBlockApply = prevApply, prevHalt
+		producedRecord, haltRecorded = prevRecord, prevRecorded
+		unclearedProducedBlock.Store(nil)
 		keptBlockAttempts, keptBlockRetryDelay = prevAttempts, prevDelay
 	})
 	return h
@@ -150,5 +179,99 @@ func TestApplyProducedBlock_RetriesBypassDiskGuard(t *testing.T) {
 	}
 	if h.calls != 2 || len(bypassed) != 2 || bypassed[0] || !bypassed[1] {
 		t.Fatalf("calls %d, bypassed %v; want first attempt guarded, retry bypassed", h.calls, bypassed)
+	}
+}
+
+// A failure that leaves part of the block in the state (its rollback did not run)
+// is completed or halted like a kept block: the producer must not go on proposing.
+func TestApplyProducedBlock_PartLeftInStateIsCompletedOrHalts(t *testing.T) {
+	plain := errors.New("block 3: marker revocation failed, prefix left applied")
+	h := installProducedBlockHarness(t, plain, nil)
+	h.inState = true
+	if err := applyProducedBlock(context.Background(), producedBlock()); err != nil || h.calls != 2 || len(h.halted) != 0 {
+		t.Fatalf("err=%v calls=%d halts=%v; want it completed on the second attempt", err, h.calls, h.halted)
+	}
+	h = installProducedBlockHarness(t, plain)
+	h.inState = true
+	err := applyProducedBlock(context.Background(), producedBlock())
+	if !errors.Is(err, BlockProcessing.ErrApplyHalted) || len(h.halted) != 1 {
+		t.Fatalf("err=%v halts=%v; want one halt", err, h.halted)
+	}
+	if h.record != nil {
+		t.Fatal("the record outlived a recorded halt: after a repair the block would be applied again")
+	}
+}
+
+// The record exists while the block is applied, and not after a rolled-back
+// failure. A block that cannot be recorded is not applied at all.
+func TestApplyProducedBlock_RecordsTheBlockFirst(t *testing.T) {
+	plain := errors.New("rolled back")
+	h := installProducedBlockHarness(t, plain)
+	inner := applyAndStoreBlock
+	applyAndStoreBlock = func(ctx context.Context, b *config.ZKBlock) error {
+		if h.record == nil || h.record.Hash != b.BlockHash {
+			t.Error("applied without a record of the block")
+		}
+		return inner(ctx, b)
+	}
+	if err := applyProducedBlock(context.Background(), producedBlock()); !errors.Is(err, plain) || h.record != nil {
+		t.Fatalf("err=%v record=%v; want the apply error and no record", err, h.record)
+	}
+	h.recErr = errors.New("disk full")
+	h.calls = 0
+	if err := applyProducedBlock(context.Background(), producedBlock()); !errors.Is(err, h.recErr) || h.calls != 0 {
+		t.Fatalf("err=%v calls=%d; want the write error and nothing applied", err, h.calls)
+	}
+}
+
+// A record an earlier block left decides whether the next one may be applied.
+func TestApplyProducedBlock_EarlierRecord(t *testing.T) {
+	earlier := DB_OPs.ProducedBlock{Number: 3, Hash: common.HexToHash("0xee")}
+	rolling := earlier
+	rolling.RollingBack = true
+	same := DB_OPs.ProducedBlock{Number: 3, Hash: producedBlock().BlockHash}
+	for name, tc := range map[string]struct {
+		rec     DB_OPs.ProducedBlock
+		inState bool
+		tip     uint64
+		applied bool
+	}{
+		"nothing of it in the state":      {earlier, false, 2, true},
+		"part of it in the state":         {earlier, true, 2, false},
+		"its height is committed":         {earlier, true, 3, true},
+		"stopped while rolling back":      {rolling, false, 2, false},
+		"the same block, partly in state": {same, true, 2, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := installProducedBlockHarness(t, nil)
+			rec := tc.rec
+			h.record, h.block, h.inState, h.tip = &rec, &config.ZKBlock{}, tc.inState, tc.tip
+			err := applyProducedBlock(context.Background(), producedBlock())
+			if (h.calls == 1) != tc.applied || (err == nil) != tc.applied {
+				t.Fatalf("calls=%d err=%v; want applied=%v", h.calls, err, tc.applied)
+			}
+		})
+	}
+}
+
+// A completed rollback whose record could not be cleared does not block the
+// producer: the same process knows the block is settled.
+func TestApplyProducedBlock_ClearFailsAfterRollback(t *testing.T) {
+	h := installProducedBlockHarness(t, errors.New("rolled back"), nil)
+	inner := applyAndStoreBlock
+	applyAndStoreBlock = func(ctx context.Context, b *config.ZKBlock) error {
+		if h.calls == 0 {
+			h.record.RollingBack = true
+			h.recErr = errors.New("write failed")
+		}
+		return inner(ctx, b)
+	}
+	if err := applyProducedBlock(context.Background(), producedBlock()); err == nil || h.record == nil {
+		t.Fatalf("premise: err=%v record=%v", err, h.record)
+	}
+	h.recErr = nil
+	next := &config.ZKBlock{BlockNumber: 3, BlockHash: common.HexToHash("0x33")}
+	if err := applyProducedBlock(context.Background(), next); err != nil {
+		t.Fatalf("the next block: %v", err)
 	}
 }
