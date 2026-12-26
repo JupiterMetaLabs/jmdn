@@ -29,6 +29,8 @@ type producedBlockHarness struct {
 	inState bool
 	tip     uint64
 	recErr  error // returned by save and clear
+	markErr error // returned by marking the record unapplied
+	haltRec string
 }
 
 func installProducedBlockHarness(t *testing.T, results ...error) *producedBlockHarness {
@@ -36,7 +38,8 @@ func installProducedBlockHarness(t *testing.T, results ...error) *producedBlockH
 	h := &producedBlockHarness{results: results}
 	prevApply, prevHalt := applyAndStoreBlock, haltBlockApply
 	prevAttempts, prevDelay := keptBlockAttempts, keptBlockRetryDelay
-	prevRecord, prevRecorded := producedRecord, haltRecorded
+	prevRecord, prevRecorded, prevHaltReason := producedRecord, haltRecorded, applyHaltReason
+	applyHaltReason = func() (string, error) { return h.haltRec, nil }
 	haltRecorded = func() bool { return len(h.halted) > 0 }
 	producedRecord = producedBlockRecord{
 		save: func(b *config.ZKBlock) error {
@@ -54,6 +57,12 @@ func installProducedBlockHarness(t *testing.T, results ...error) *producedBlockH
 			}
 			return h.recErr
 		},
+		unapplied: func(hash common.Hash) error {
+			if h.markErr == nil && h.record != nil && h.record.Hash == hash {
+				h.record.Unapplied = true
+			}
+			return h.markErr
+		},
 		latestTip: func() (uint64, error) { return h.tip, nil },
 	}
 	applyAndStoreBlock = func(context.Context, *config.ZKBlock) error {
@@ -68,7 +77,7 @@ func installProducedBlockHarness(t *testing.T, results ...error) *producedBlockH
 	keptBlockAttempts, keptBlockRetryDelay = 3, time.Millisecond
 	t.Cleanup(func() {
 		applyAndStoreBlock, haltBlockApply = prevApply, prevHalt
-		producedRecord, haltRecorded = prevRecord, prevRecorded
+		producedRecord, haltRecorded, applyHaltReason = prevRecord, prevRecorded, prevHaltReason
 		unclearedProducedBlock.Store(nil)
 		keptBlockAttempts, keptBlockRetryDelay = prevAttempts, prevDelay
 	})
@@ -273,5 +282,75 @@ func TestApplyProducedBlock_ClearFailsAfterRollback(t *testing.T) {
 	next := &config.ZKBlock{BlockNumber: 3, BlockHash: common.HexToHash("0x33")}
 	if err := applyProducedBlock(context.Background(), next); err != nil {
 		t.Fatalf("the next block: %v", err)
+	}
+}
+
+// restart forgets what the process knew, as a restart does.
+func (h *producedBlockHarness) restart() {
+	unclearedProducedBlock.Store(nil)
+	h.calls, h.halted = 0, nil
+}
+
+// A rollback completed but its record could not be cleared: the record is marked
+// unapplied, and the next start drops it instead of halting a node whose state
+// is fine.
+func TestResumeProducedBlock_RollbackCompletedButNotCleared(t *testing.T) {
+	h := installProducedBlockHarness(t, errors.New("rolled back"))
+	h.tip = 2
+	inner := applyAndStoreBlock
+	applyAndStoreBlock = func(ctx context.Context, b *config.ZKBlock) error {
+		h.record.RollingBack = true
+		h.recErr = errors.New("write failed") // the clear after the rollback fails
+		return inner(ctx, b)
+	}
+	if err := applyProducedBlock(context.Background(), producedBlock()); err == nil || h.record == nil || !h.record.Unapplied {
+		t.Fatalf("err=%v record=%+v; want the error and the record marked unapplied", err, h.record)
+	}
+	h.recErr = nil
+	h.restart()
+	if err := ResumeProducedBlock(context.Background()); err != nil || len(h.halted) != 0 || h.record != nil || h.calls != 0 {
+		t.Fatalf("err=%v halts=%v record=%+v calls=%d; want the record dropped, no halt, nothing applied", err, h.halted, h.record, h.calls)
+	}
+}
+
+// If the record can be neither cleared nor marked, a restart still halts: the
+// record alone cannot tell a completed rollback from one that stopped part-way.
+func TestResumeProducedBlock_RollbackNotMarkedStillHalts(t *testing.T) {
+	h := installProducedBlockHarness(t, errors.New("rolled back"))
+	h.tip = 2
+	inner := applyAndStoreBlock
+	applyAndStoreBlock = func(ctx context.Context, b *config.ZKBlock) error {
+		h.record.RollingBack = true
+		h.recErr, h.markErr = errors.New("write failed"), errors.New("write failed")
+		return inner(ctx, b)
+	}
+	_ = applyProducedBlock(context.Background(), producedBlock())
+	h.recErr, h.markErr = nil, nil
+	h.restart()
+	if err := ResumeProducedBlock(context.Background()); err != nil || len(h.halted) != 1 {
+		t.Fatalf("err=%v halts=%v; want one halt", err, h.halted)
+	}
+}
+
+// A recorded block the state holds nothing of is dropped at start, not stored:
+// another block may have been certified at that height since. One the state
+// holds part of is finished.
+func TestResumeProducedBlock_NothingAppliedIsDropped(t *testing.T) {
+	for _, partly := range []bool{false, true} {
+		h := installProducedBlockHarness(t, nil)
+		h.tip = 2
+		if err := recordProducedBlock(producedBlock()); err != nil {
+			t.Fatal(err)
+		}
+		h.inState = partly
+		h.restart()
+		if err := ResumeProducedBlock(context.Background()); err != nil || len(h.halted) != 0 {
+			t.Fatalf("partly=%v: err=%v halts=%v", partly, err, h.halted)
+		}
+		// When finished, the record stays until the tip is written, which this
+		// harness has no store for.
+		if want := map[bool]int{false: 0, true: 1}[partly]; h.calls != want || (!partly && h.record != nil) {
+			t.Fatalf("partly=%v: applied %d times, record %+v; want %d (and no record when nothing was applied)", partly, h.calls, h.record, want)
+		}
 	}
 }

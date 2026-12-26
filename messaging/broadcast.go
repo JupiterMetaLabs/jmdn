@@ -1458,7 +1458,7 @@ func finishProducedBlock(ctx context.Context, block *config.ZKBlock) error {
 	if !errors.Is(err, BlockProcessing.ErrBlockKeptApplied) && !errors.Is(err, DB_OPs.ErrContractApplyPending) {
 		in, serr := producedRecord.inState(block)
 		if serr == nil && !in {
-			forgetProducedBlock(ctx, block)
+			forgetUnappliedBlock(ctx, block)
 			return err
 		}
 		if serr != nil {

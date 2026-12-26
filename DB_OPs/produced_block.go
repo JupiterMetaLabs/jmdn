@@ -52,6 +52,10 @@ type producedBlockHeader struct {
 	// RollingBack is set before a rollback of the block revokes its first
 	// marker. The markers no longer tell what the state holds from there on.
 	RollingBack bool `json:"rolling_back,omitempty"`
+	// Unapplied is set when the state is known to hold nothing of the block (its
+	// rollback completed) but the record could not be cleared. The next start
+	// drops such a record.
+	Unapplied bool `json:"unapplied,omitempty"`
 }
 
 // ProducedBlock identifies a recorded block. Load reads the block itself.
@@ -59,6 +63,7 @@ type ProducedBlock struct {
 	Number      uint64
 	Hash        common.Hash
 	RollingBack bool
+	Unapplied   bool
 }
 
 func producedBlockPartKey(i int) string { return fmt.Sprintf("%s%d", producedBlockPartPrefix, i) }
@@ -159,7 +164,29 @@ func RecordedProducedBlock() (*ProducedBlock, error) {
 	if err != nil || hdr == nil {
 		return nil, err
 	}
-	return &ProducedBlock{Number: hdr.Number, Hash: hdr.Hash, RollingBack: hdr.RollingBack}, nil
+	return &ProducedBlock{Number: hdr.Number, Hash: hdr.Hash, RollingBack: hdr.RollingBack, Unapplied: hdr.Unapplied}, nil
+}
+
+// MarkProducedBlockUnapplied notes that the state holds nothing of the recorded
+// block blockHash, for when the record cannot be cleared. One write, like the
+// clear it stands in for. Nothing is written when another block is recorded.
+func MarkProducedBlockUnapplied(blockHash common.Hash) error {
+	h, err := getHandle(nil)
+	if err != nil {
+		return fmt.Errorf("mark produced block unapplied: %w", err)
+	}
+	hdr, err := readProducedBlockHeader(h)
+	if err != nil {
+		return fmt.Errorf("mark produced block unapplied: %w", err)
+	}
+	if hdr == nil || hdr.Hash != blockHash || hdr.Unapplied {
+		return nil
+	}
+	hdr.Unapplied = true
+	if err := writeProducedBlockHeader(h, hdr); err != nil {
+		return fmt.Errorf("mark produced block unapplied: %w", err)
+	}
+	return nil
 }
 
 // LoadProducedBlock reads the recorded block. There must be one.

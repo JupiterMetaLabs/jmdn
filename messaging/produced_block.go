@@ -15,6 +15,7 @@ import (
 	"gossipnode/pkg/diskguard"
 
 	"github.com/JupiterMetaLabs/ion"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // producedBlockRecord is the durable record of the block being produced; a seam
@@ -25,6 +26,7 @@ type producedBlockRecord struct {
 	load      func() (*config.ZKBlock, error)
 	inState   func(*config.ZKBlock) (bool, error)
 	clear     func() error
+	unapplied func(common.Hash) error
 	latestTip func() (uint64, error)
 }
 
@@ -34,8 +36,12 @@ var producedRecord = producedBlockRecord{
 	load:      DB_OPs.LoadProducedBlock,
 	inState:   DB_OPs.ProducedBlockInState,
 	clear:     DB_OPs.ClearProducedBlock,
+	unapplied: DB_OPs.MarkProducedBlockUnapplied,
 	latestTip: DB_OPs.GetLatestDataCompleteBlock,
 }
+
+// applyHaltReason reads the block-apply halt; a seam for tests.
+var applyHaltReason = BlockProcessing.ApplyHaltReason
 
 // recordProducedBlock saves block before it is applied. A record an earlier
 // block left is settled first: a certified block is finished at boot, never
@@ -76,7 +82,7 @@ func producedBlockSettled(rec *DB_OPs.ProducedBlock) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if tip >= rec.Number {
+	if tip >= rec.Number || rec.Unapplied {
 		return true, nil
 	}
 	if rec.RollingBack {
@@ -91,8 +97,10 @@ func producedBlockSettled(rec *DB_OPs.ProducedBlock) (bool, error) {
 }
 
 // forgetProducedBlock ends the record of a block that is finished one way or the
-// other. A failure is not one: the next block, or the next start, finds the block
-// settled and drops the record then.
+// other: committed, or halted with the halt recorded. A failure to clear is not
+// one: the next block in this process finds the block settled, and the next start
+// finds its height committed or the node halted, and drops the record then. For a
+// block the state holds nothing of, use forgetUnappliedBlock.
 func forgetProducedBlock(ctx context.Context, block *config.ZKBlock) {
 	if err := producedRecord.clear(); err != nil {
 		if rec, rerr := producedRecord.recorded(); rerr == nil {
@@ -101,6 +109,29 @@ func forgetProducedBlock(ctx context.Context, block *config.ZKBlock) {
 		broadcastLogger().Warn(ctx, "The record of a produced block could not be cleared; the next block or start clears it",
 			ion.Uint64("block_number", block.BlockNumber), ion.Err(err))
 	}
+}
+
+// forgetUnappliedBlock ends the record of a block the state holds nothing of (its
+// rollback completed, or nothing of it was applied). Its record alone cannot tell
+// that once a rollback has started, so when it cannot be cleared it is marked
+// unapplied, and the next start drops it instead of halting. Only if that write
+// fails too does a restart halt.
+func forgetUnappliedBlock(ctx context.Context, block *config.ZKBlock) {
+	err := producedRecord.clear()
+	if err == nil {
+		return
+	}
+	merr := producedRecord.unapplied(block.BlockHash)
+	if rec, rerr := producedRecord.recorded(); rerr == nil {
+		unclearedProducedBlock.Store(rec)
+	}
+	if merr == nil {
+		broadcastLogger().Warn(ctx, "The record of a rolled-back produced block could not be cleared; it is marked so that the next block or start clears it",
+			ion.Uint64("block_number", block.BlockNumber), ion.Err(err))
+		return
+	}
+	broadcastLogger().Error(ctx, "The record of a rolled-back produced block could neither be cleared nor marked; the next block in this process clears it, but a restart before that halts block apply",
+		fmt.Errorf("%w; mark: %w", err, merr), ion.Uint64("block_number", block.BlockNumber))
 }
 
 // unclearedProducedBlock is a finished block whose record could not be cleared.
@@ -138,10 +169,13 @@ func commitProducedTip(ctx context.Context, block *config.ZKBlock) {
 }
 
 // ResumeProducedBlock finishes the certified block this node was applying as its
-// producer when it last stopped. No other node has that block, so nothing would
-// deliver it again: it is applied and stored here, and peers get it by catch-up.
-// If it cannot be finished while the state holds part of it, block apply halts,
-// and this node proposes nothing on top of it.
+// producer when it last stopped, if its state holds part of that block. No other
+// node has the block, so nothing would deliver it again: it is applied and stored
+// here, and peers get it by catch-up. If it cannot be finished, block apply halts,
+// and this node proposes nothing on top of it. A block the state holds nothing of
+// is dropped, and its height is proposed again: storing it would give this node a
+// block no other node has, while another block may have been certified at that
+// height since (a node that took over as sequencer).
 //
 // Call it at boot after RecoverPendingTxApply and the contract executor's
 // registration, before anything can apply or propose a block. An error means the
@@ -154,7 +188,7 @@ func ResumeProducedBlock(ctx context.Context) error {
 	if rec == nil {
 		return nil
 	}
-	if reason, herr := BlockProcessing.ApplyHaltReason(); herr != nil {
+	if reason, herr := applyHaltReason(); herr != nil {
 		return herr
 	} else if reason != "" {
 		return nil // halted: the state is rebuilt, not finished
@@ -164,6 +198,9 @@ func ResumeProducedBlock(ctx context.Context) error {
 		return err
 	}
 	if tip >= rec.Number { // stopped after the block was committed
+		return producedRecord.clear()
+	}
+	if rec.Unapplied { // its rollback completed
 		return producedRecord.clear()
 	}
 	block, err := producedRecord.load()
@@ -178,22 +215,22 @@ func ResumeProducedBlock(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if tip+1 != block.BlockNumber {
-		if partly {
-			return ignoreHalt(haltOnProducedBlock(ctx, block, fmt.Sprintf(
-				"producer: block %d (%s) is partly applied but the stored chain ends at block %d", block.BlockNumber, block.BlockHash.Hex(), tip)))
-		}
+	if !partly {
+		broadcastLogger().Info(ctx, "This node stopped before applying the certified block it produced; dropping it, the height is proposed again",
+			ion.Uint64("block_number", block.BlockNumber),
+			ion.String("block_hash", block.BlockHash.Hex()))
 		return producedRecord.clear()
+	}
+	if tip+1 != block.BlockNumber {
+		return ignoreHalt(haltOnProducedBlock(ctx, block, fmt.Sprintf(
+			"producer: block %d (%s) is partly applied but the stored chain ends at block %d", block.BlockNumber, block.BlockHash.Hex(), tip)))
 	}
 
 	broadcastLogger().Warn(ctx, "This node stopped while it was applying a certified block it produced; finishing the same block",
 		ion.Uint64("block_number", block.BlockNumber),
-		ion.String("block_hash", block.BlockHash.Hex()),
-		ion.Bool("partly_applied", partly))
-	if partly {
-		// Refusing to complete it would end in a halt (see applyProducedBlock).
-		ctx = diskguard.WithBypass(ctx)
-	}
+		ion.String("block_hash", block.BlockHash.Hex()))
+	// Refusing to complete it would end in a halt (see applyProducedBlock).
+	ctx = diskguard.WithBypass(ctx)
 	if err := finishProducedBlock(ctx, block); err != nil {
 		if errors.Is(err, BlockProcessing.ErrApplyHalted) {
 			return nil

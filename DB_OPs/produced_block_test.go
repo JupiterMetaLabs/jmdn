@@ -224,3 +224,33 @@ func TestBeginBlockRollback_CompletesAnotherBlocksContractTx(t *testing.T) {
 		})
 	}
 }
+
+// A block whose rollback completed but whose record could not be cleared is
+// marked unapplied, so the next start can drop it. Another block's record is
+// left alone.
+func TestMarkProducedBlockUnapplied(t *testing.T) {
+	newRecordHandle(t, 700)
+	b := testProducedBlock(0)
+	if err := SaveProducedBlock(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginBlockRollback(b.BlockHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkProducedBlockUnapplied(common.HexToHash("0x99")); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := RecordedProducedBlock(); rec.Unapplied {
+		t.Fatal("marking another block changed this record")
+	}
+	if err := MarkProducedBlockUnapplied(b.BlockHash); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := RecordedProducedBlock()
+	if err != nil || !rec.Unapplied || !rec.RollingBack || rec.Hash != b.BlockHash {
+		t.Fatalf("record %+v, %v; want it marked unapplied, the rest kept", rec, err)
+	}
+	if got, err := LoadProducedBlock(); err != nil || got.BlockHash != b.BlockHash {
+		t.Fatalf("load after marking: %v", err)
+	}
+}

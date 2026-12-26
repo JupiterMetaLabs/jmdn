@@ -311,7 +311,8 @@ func TestResumeProducedBlock_NotFinished(t *testing.T) {
 }
 
 // The producer dies again while it finishes the block at boot, at every write of
-// that. The next start still finishes it.
+// that. The next start still finishes it, or, when the first crash came before
+// any of the block was applied, drops it.
 func TestProducerCrash_AgainWhileFinishing(t *testing.T) {
 	counter := contractAddr(acctA, 0)
 	for _, first := range []string{"after put sync-state:produced_block", "after put contract:", "before put sync-state:block_processed"} {
@@ -369,6 +370,23 @@ func TestProducerCrash_AgainWhileFinishing(t *testing.T) {
 					if err := boot(); err != nil {
 						t.Fatalf("second crash at write %d (%s): boot: %v", at, point, err)
 					}
+				}
+				if rec, err := DB_OPs.RecordedProducedBlock(); err != nil || rec != nil {
+					t.Errorf("second crash at write %d (%s): record after boot: %+v, %v", at, point, rec, err)
+				}
+				if first == "after put sync-state:produced_block" {
+					// Nothing of the block was applied: boot drops it, and the
+					// height is proposed again with other transactions.
+					if r := haltReason(t); r != "" || tip(t) != 1 {
+						t.Errorf("second crash at write %d (%s): tip %d, halt %q; want the block dropped", at, point, tip(t), r)
+					}
+					other := makeBlock(t, 2, b1.BlockHash, otherTxs())
+					mustProduce(t, other)
+					n.stop()
+					if err := acceptedByCleanNode(t, b1, other); err != nil {
+						t.Errorf("second crash at write %d (%s): %v", at, point, err)
+					}
+					continue
 				}
 				if r := haltReason(t); r != "" || tip(t) != 2 {
 					t.Errorf("second crash at write %d (%s): tip %d, halt %q; want the block finished", at, point, tip(t), r)
