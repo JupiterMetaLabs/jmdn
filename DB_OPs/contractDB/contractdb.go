@@ -150,7 +150,10 @@ func (c *ContractDB) SetTxContext(thash common.Hash, ti int, blockAccessIndex ui
 // Persistence
 // ============================================================================
 
-// CommitToDB writes all dirty state to PebbleDB atomically.
+// CommitToDB writes all dirty state to the store, key by key. It is NOT atomic: a
+// crash or an error part-way leaves some keys written. Block apply does not use
+// it; it stages the writes (StageCommit) so they are covered by the
+// transaction's recovery record (DB_OPs.ApplyContractTx).
 func (c *ContractDB) CommitToDB(deleteEmptyObjects bool) (common.Hash, error) {
 	c.lock.Lock()
 	defer c.lock.Unlock()
@@ -158,6 +161,48 @@ func (c *ContractDB) CommitToDB(deleteEmptyObjects bool) (common.Hash, error) {
 	batch := c.repo.NewBatch()
 	defer batch.Close()
 
+	digest, err := c.stageDirty(batch, deleteEmptyObjects)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	if err := batch.Commit(); err != nil {
+		return common.Hash{}, err
+	}
+
+	c.journal = newJournal()
+	return digest, nil // deterministic state-change digest (P4: full MPT root)
+}
+
+// StageCommit returns the writes CommitToDB would perform, in the same order,
+// and the same digest. It writes nothing. Like CommitToDB it ends this
+// ContractDB's use: its state is considered committed.
+func (c *ContractDB) StageCommit(deleteEmptyObjects bool) ([]KVWrite, common.Hash, error) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+
+	batch := c.repo.NewBatch()
+	defer batch.Close()
+
+	stager, ok := batch.(interface{ KVWrites() ([]KVWrite, error) })
+	if !ok {
+		return nil, common.Hash{}, fmt.Errorf("StageCommit: %T cannot list its writes", batch)
+	}
+	digest, err := c.stageDirty(batch, deleteEmptyObjects)
+	if err != nil {
+		return nil, common.Hash{}, err
+	}
+	writes, err := stager.KVWrites()
+	if err != nil {
+		return nil, common.Hash{}, fmt.Errorf("StageCommit: %w", err)
+	}
+
+	c.journal = newJournal()
+	return writes, digest, nil
+}
+
+// stageDirty adds every dirty object's writes to batch and returns their digest.
+// Caller holds c.lock.
+func (c *ContractDB) stageDirty(batch StateBatch, deleteEmptyObjects bool) (common.Hash, error) {
 	// Deterministic order (audit EVM-09): collect dirty addresses and iterate
 	// them sorted, so the batch WRITE order and the returned state digest are
 	// identical on every node regardless of Go's random map iteration.
@@ -239,13 +284,7 @@ func (c *ContractDB) CommitToDB(deleteEmptyObjects bool) (common.Hash, error) {
 
 		obj.commitState()
 	}
-
-	if err := batch.Commit(); err != nil {
-		return common.Hash{}, err
-	}
-
-	c.journal = newJournal()
-	return hasher.sum(), nil // deterministic state-change digest (P4: full MPT root)
+	return hasher.sum(), nil
 }
 
 // GetBalanceChanges returns addresses whose balance changed and their new values.

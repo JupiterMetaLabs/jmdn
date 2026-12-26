@@ -11,8 +11,17 @@ import (
 	"gossipnode/DB_OPs/cassata"
 )
 
-// kvBatchOperation holds a single staged write for KVStateBatch.
+// KVWrite is one staged contract-state write: a store key and its absolute new
+// value (kvTombstone for a delete).
+type KVWrite struct {
+	Key   []byte
+	Value []byte
+}
+
+// kvBatchOperation holds a single staged write for KVStateBatch: a KV write, or
+// fn for a write that goes elsewhere (receipts, to SQL).
 type kvBatchOperation struct {
+	KVWrite
 	fn func() error
 }
 
@@ -26,18 +35,36 @@ type KVStateBatch struct {
 
 var _ StateBatch = (*KVStateBatch)(nil)
 
-func (b *KVStateBatch) stage(fn func() error) {
-	b.ops = append(b.ops, kvBatchOperation{fn: fn})
+func (b *KVStateBatch) put(key, value []byte) {
+	b.ops = append(b.ops, kvBatchOperation{KVWrite: KVWrite{Key: key, Value: value}})
 }
 
-// Commit flushes all staged writes to BadgerDB in order.
+// Commit writes the staged operations to BadgerDB in order, one store commit
+// each: an error or a crash part-way leaves the earlier ones written.
 func (b *KVStateBatch) Commit() error {
 	for _, op := range b.ops {
-		if err := op.fn(); err != nil {
+		write := op.fn
+		if write == nil {
+			write = func() error { return b.repo.kv.PutDerived(op.Key, op.Value) }
+		}
+		if err := write(); err != nil {
 			return fmt.Errorf("KVStateBatch.Commit: %w", err)
 		}
 	}
 	return nil
+}
+
+// KVWrites lists the staged writes in order, for a caller that performs them
+// itself. It fails if the batch holds a write that is not a KV write.
+func (b *KVStateBatch) KVWrites() ([]KVWrite, error) {
+	out := make([]KVWrite, 0, len(b.ops))
+	for _, op := range b.ops {
+		if op.fn != nil {
+			return nil, fmt.Errorf("batch holds a write outside the KV store")
+		}
+		out = append(out, op.KVWrite)
+	}
+	return out, nil
 }
 
 func (b *KVStateBatch) Close() error {
@@ -51,34 +78,26 @@ func (b *KVStateBatch) SaveCode(addr common.Address, code []byte) error {
 	key := kvKeyCode(addr)
 	val := make([]byte, len(code))
 	copy(val, code)
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(key, val)
-	})
+	b.put(key, val)
 	return nil
 }
 
 func (b *KVStateBatch) DeleteCode(addr common.Address) error {
 	key := kvKeyCode(addr)
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(key, kvTombstone)
-	})
+	b.put(key, kvTombstone)
 	return nil
 }
 
 func (b *KVStateBatch) SaveStorage(addr common.Address, key common.Hash, value common.Hash) error {
 	kvKey := kvKeyStorage(addr, key)
 	val := []byte(value.Hex())
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(kvKey, val)
-	})
+	b.put(kvKey, val)
 	return nil
 }
 
 func (b *KVStateBatch) DeleteStorage(addr common.Address, key common.Hash) error {
 	kvKey := kvKeyStorage(addr, key)
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(kvKey, kvTombstone)
-	})
+	b.put(kvKey, kvTombstone)
 	return nil
 }
 
@@ -90,34 +109,26 @@ func (b *KVStateBatch) SaveStorageMetadata(addr common.Address, key common.Hash,
 	}
 	valCopy := make([]byte, len(val))
 	copy(valCopy, val)
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(kvKey, valCopy)
-	})
+	b.put(kvKey, valCopy)
 	return nil
 }
 
 func (b *KVStateBatch) DeleteStorageMetadata(addr common.Address, key common.Hash) error {
 	kvKey := kvKeyStorageMeta(addr, key)
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(kvKey, kvTombstone)
-	})
+	b.put(kvKey, kvTombstone)
 	return nil
 }
 
 func (b *KVStateBatch) SaveNonce(addr common.Address, nonce uint64) error {
 	key := kvKeyNonce(addr)
 	val := []byte(strconv.FormatUint(nonce, 10))
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(key, val)
-	})
+	b.put(key, val)
 	return nil
 }
 
 func (b *KVStateBatch) DeleteNonce(addr common.Address) error {
 	key := kvKeyNonce(addr)
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(key, kvTombstone)
-	})
+	b.put(key, kvTombstone)
 	return nil
 }
 
@@ -125,9 +136,7 @@ func (b *KVStateBatch) SaveContractMetadata(addr common.Address, data []byte) er
 	key := kvKeyMeta(addr)
 	val := make([]byte, len(data))
 	copy(val, data)
-	b.stage(func() error {
-		return b.repo.kv.PutDerived(key, val)
-	})
+	b.put(key, val)
 	return nil
 }
 
@@ -148,8 +157,8 @@ func (b *KVStateBatch) SaveReceipt(txHash common.Hash, data []byte) error {
 		RevertReason:    receipt.RevertReason,
 		Raw:             data,
 	}
-	b.stage(func() error {
+	b.ops = append(b.ops, kvBatchOperation{fn: func() error {
 		return b.repo.cas.IngestContractReceipt(context.Background(), r)
-	})
+	}})
 	return nil
 }

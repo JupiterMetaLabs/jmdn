@@ -250,7 +250,7 @@ func (s *Store) GetLogs(ctx context.Context, filter store.LogFilter) ([]*ethtype
 		}
 		seen[string(pk)] = struct{}{}
 		out = append(out, &l)
-		if len(out) > int(limResults.Load()) {
+		if !filter.Uncapped && len(out) > int(limResults.Load()) {
 			return errTooMany
 		}
 		return nil

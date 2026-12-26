@@ -48,4 +48,8 @@ type LogFilter struct {
 	ToBlock   uint64
 	Addresses []common.Address
 	Topics    [][]common.Hash
+	// Uncapped lifts the result cap (rpc.logs.max_results) for the node's own
+	// reads, which must see every log of the range. Never set it from a client
+	// query: the cap bounds response memory for eth_getLogs.
+	Uncapped bool
 }

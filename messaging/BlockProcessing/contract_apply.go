@@ -15,6 +15,7 @@ import (
 
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/common"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
 
 	"gossipnode/DB_OPs"
 	"gossipnode/DB_OPs/thebegateway"
@@ -218,8 +219,8 @@ func loadContractTouched(stage *txStage, touched []common.Address, accountNonces
 // block-derived context — EVM-A16/EVM-29/EVM-30), then folds the resulting native
 // value movements + the protocol gas fee through config.FoldContractExecution
 // (the ONE fee formula, with conservation + solvency fail-closed guards), and
-// commits the absolute account docs together with the tx_processed marker via
-// DB_OPs.ApplyTxAtomic — the SAME atomic primitive the value-transfer path uses.
+// commits the contract state, the absolute account docs and the tx_processed
+// marker under one recovery record (DB_OPs.ApplyContractTx).
 //
 // Preconditions: the caller (processTransaction) holds DB_OPs.LockStateApply, has
 // confirmed the tx is not already processed, and has set the processing marker.
@@ -363,8 +364,8 @@ func applyContractTx(
 	//    self-beneficiary SELFDESTRUCT is accounted for (the fold allows exactly
 	//    that amount to leave circulation), and a fold that still fails applies
 	//    the tx as a status-0 revert instead of failing the block: gas is
-	//    charged, nothing else moves, and no contract state is committed (the
-	//    commit below runs only for a successful tx). Below the height, both
+	//    charged, nothing else moves, and no contract state is committed (it is
+	//    staged below only for a successful tx). Below the height, both
 	//    fail the whole block, as before. noteSettlementRevert logs and counts
 	//    each such revert by class; it does not change which txs revert.
 	valueRules := contractValueRulesActive(blockNumber)
@@ -421,39 +422,56 @@ func applyContractTx(
 	}
 	adoptCarriedNonce(span_ctx, stage, &sender, accountNonces)
 
-	// 7.5 Commit contract state AFTER the fold + all deterministic checks (fold
-	//     conservation/solvency, block-carried ART identity, stale nonce) have
-	//     passed, but BEFORE the account atomic apply (NEW-2: commit-after-fold).
-	//     The executor deferred this commit; running it here means a rejected block
-	//     never leaves orphaned contract writes (the old order committed inside
-	//     ExecuteTx, so any later failure orphaned a rejected block's contract
-	//     state). A commit I/O failure is non-deterministic → fail the block; no
-	//     account state has been committed yet, so nothing is left inconsistent.
-	// D-858 review B2 + B2-a: flag the block whenever a contract tx SUCCEEDED, not
-	// only when CommitState ran. A successful tx credits res.BalanceChanges (arbitrary
-	// third parties) and, on deploy, res.ContractAddress (above) — both gated on
-	// res.Success ALONE and both OUTSIDE affectedAccountsForBlock. So the store-failure
-	// rollback is incomplete for ANY successful contract tx, even one that wrote no
-	// storage (nil CommitState). Gating the flag on res.Success (not CommitState != nil)
-	// closes the "Success with nil CommitState" hole that would otherwise let the
-	// original B2 defect return silently. A reverted tx (res.Success == false) moves no
-	// value and pays gas only — fully covered by affectedAccountsForBlock — so no flag.
-	//
-	// The flag is set BEFORE CommitState: the storage commit writes key by key, so
-	// one that fails part-way has already changed storage that no rollback undoes.
+	// 8. Commit. Every deterministic check has passed (fold conservation and
+	//    solvency, block-carried ART identity, stale nonce), so a rejected block
+	//    never reaches this point with this tx's writes. The contract state, the
+	//    account docs, the tx_processed marker, the event logs and the receipt are
+	//    committed under ONE recovery record (DB_OPs.ApplyContractTx): a crash
+	//    before the record is saved leaves nothing applied, a crash after it is
+	//    completed from the record at boot. The contract is never executed twice.
+	var state []DB_OPs.ContractStateOp
 	if res.Success {
-		markContractStateCommitted(blockHash)
-	}
-	if res.Success && res.CommitState != nil {
-		if _, cErr := res.CommitState(); cErr != nil {
-			return fail("contract tx %s: commit contract state: %w", tx.Hash.Hex(), cErr)
+		if res.StageState == nil {
+			return fail("contract tx %s: executor returned no staged contract state", tx.Hash.Hex())
+		}
+		writes, sErr := res.StageState()
+		if sErr != nil {
+			return fail("contract tx %s: stage contract state: %w", tx.Hash.Hex(), sErr)
+		}
+		state = make([]DB_OPs.ContractStateOp, len(writes))
+		for i, w := range writes {
+			state[i] = DB_OPs.ContractStateOp{Key: w.Key, Value: w.Value}
 		}
 	}
-
-	// 8. Commit: accounts + tx_processed marker via the atomic primitive.
-	if err := DB_OPs.ApplyTxAtomic(accountsClient, stage.staged(), tx.Hash.String(), time.Now().UTC().Unix()); err != nil {
-		return fail("contract tx %s atomic commit failed: %w", tx.Hash.Hex(), err)
+	logs, lErr := stampContractLogs(res, tx.Hash, blockNumber, blockHash, txIndex)
+	if lErr != nil {
+		// Nothing of this tx is written yet.
+		return fail("contract tx %s: %w", tx.Hash.Hex(), lErr)
 	}
+	applied, aErr := DB_OPs.ApplyContractTx(&DB_OPs.ContractTxApply{
+		TxHash:      tx.Hash.String(),
+		AppliedAt:   time.Now().UTC().Unix(),
+		BlockNumber: blockNumber,
+		BlockHash:   blockHash.Hex(),
+		Success:     res.Success,
+		State:       state,
+		Docs:        stage.staged(),
+		Logs:        logs,
+		Receipt:     contractReceipt(res, &tx, isDeploy, logs, blockNumber, txIndex, blockTimestamp),
+	})
+	// Flag the block once a SUCCESSFUL contract tx is applied or bound to be:
+	// neither its contract state nor the accounts it credited (arbitrary third
+	// parties, a deployed contract: outside affectedAccountsForBlock) can be rolled
+	// back (D-858 review B2). A reverted tx only pays gas, which the rollback
+	// covers. On any other error nothing was written, so there is no flag.
+	if res.Success && (aErr == nil || errors.Is(aErr, DB_OPs.ErrContractApplyPending)) {
+		markContractStateCommitted(blockHash)
+	}
+	if aErr != nil {
+		forgetLogIndex()
+		return fail("contract tx %s atomic commit failed: %w", tx.Hash.Hex(), aErr)
+	}
+	noteLogIndexUsed(blockHash, uint(len(logs)))
 	cleanupProcessingMarkers(span_ctx, accountsClient, tx.Hash.String())
 	// Counted only once the reverted tx is committed, so a block that fails
 	// before this point does not count a revert that never landed. A block
@@ -462,79 +480,26 @@ func applyContractTx(
 		metrics.ContractFoldRevertsTotal.WithLabelValues(settlementRevert).Inc()
 	}
 
-	// 9. Persist the contract receipt through the gateway 2PC path (→ SQL
-	//    contract_receipts) — the same synchronous path WriteTransaction uses, so it
-	//    works without a projector Runner. Best-effort: a derived-index write must
-	//    not fail an already-committed block; eth_getTransactionReceipt falls back to
-	//    reconstruction if the row is absent.
-	{
-		status := int16(0)
-		if res.Success {
-			status = 1
-		}
-		var caddr *string
-		if res.Success && isDeploy && res.ContractAddress != (common.Address{}) {
-			s := res.ContractAddress.Hex()
-			caddr = &s
-		}
-		var logsJSON []byte
-		if res.Success && len(res.Logs) > 0 {
-			// Stamp block/tx context onto the raw EVM logs. The StateDB only fills
-			// address/topics/data; without this every receipt log carried zeroed
-			// blockHash / transactionHash / logIndex and clients could not key
-			// events. logIndex is BLOCK-wide (geth semantics), so it continues
-			// from the previous contract tx in the same block.
-			first := nextLogIndex(blockHash, uint(len(res.Logs)))
-			for i, l := range res.Logs {
-				if l == nil {
-					continue
-				}
-				l.BlockNumber = blockNumber
-				l.BlockHash = blockHash
-				l.TxHash = tx.Hash
-				l.TxIndex = uint(txIndex)
-				l.Index = first + uint(i)
-			}
-			if b, mErr := json.Marshal(res.Logs); mErr == nil {
-				logsJSON = b
-			}
-			// Index the logs for eth_getLogs (KV log store) and fan out to
-			// eth_subscribe("logs") listeners. Best-effort like the receipt row:
-			// the block is already committed, a derived-index failure must not
-			// fail it — eth_getTransactionReceipt still serves the logs.
-			if wErr := DB_OPs.GlobalLogWriter.Write(res.Logs); wErr != nil {
-				logger().Warn(span_ctx, "persist event logs failed",
-					ion.String("tx", tx.Hash.Hex()), ion.String("err", wErr.Error()))
-			}
-		}
-		revertReason := ""
-		if !res.Success && res.Err != nil {
-			revertReason = res.Err.Error()
-		}
-		rec := &thebegateway.ContractReceiptRecord{
-			TxHash:          tx.Hash.Hex(),
-			BlockNumber:     blockNumber,
-			TxIndex:         int16(txIndex),
-			Status:          status,
-			GasUsed:         strconv.FormatUint(res.GasUsed, 10),
-			ContractAddress: caddr,
-			Logs:            logsJSON,
-			RevertReason:    revertReason,
-			CreatedAt:       time.Unix(blockTimestamp, 0).UTC(),
-		}
-		if rErr := DB_OPs.WriteContractReceipt(accountsClient, rec); rErr != nil {
-			// The block row is stored only AFTER all txs are applied (broadcast.go:
-			// "process transactions BEFORE storing the block"), so this write's
-			// FK on blocks fails on the first attempt by construction and lands
-			// via the outbox once StoreZKBlock has run. That is expected; only an
-			// error that was NOT enqueued is worth a warning.
-			if strings.Contains(rErr.Error(), "enqueued to outbox") {
-				logger().Info(span_ctx, "contract receipt deferred to outbox (block row not yet stored)",
-					ion.String("tx", tx.Hash.Hex()))
-			} else {
-				logger().Warn(span_ctx, "persist contract receipt failed",
-					ion.String("tx", tx.Hash.Hex()), ion.String("err", rErr.Error()))
-			}
+	// 9. The event logs (eth_getLogs, eth_subscribe) and the receipt row are
+	//    best-effort: derived indexes must not fail a committed tx.
+	//    eth_getTransactionReceipt falls back to reconstruction if the row is
+	//    absent.
+	if wErr := applied.LogsErr; wErr != nil {
+		logger().Warn(span_ctx, "persist event logs failed",
+			ion.String("tx", tx.Hash.Hex()), ion.String("err", wErr.Error()))
+	}
+	if rErr := applied.ReceiptErr; rErr != nil {
+		// The block row is stored only AFTER all txs are applied (broadcast.go:
+		// "process transactions BEFORE storing the block"), so this write's
+		// FK on blocks fails on the first attempt by construction and lands
+		// via the outbox once StoreZKBlock has run. That is expected; only an
+		// error that was NOT enqueued is worth a warning.
+		if strings.Contains(rErr.Error(), "enqueued to outbox") {
+			logger().Info(span_ctx, "contract receipt deferred to outbox (block row not yet stored)",
+				ion.String("tx", tx.Hash.Hex()))
+		} else {
+			logger().Warn(span_ctx, "persist contract receipt failed",
+				ion.String("tx", tx.Hash.Hex()), ion.String("err", rErr.Error()))
 		}
 	}
 
@@ -551,6 +516,61 @@ func applyContractTx(
 	return nil
 }
 
+// stampContractLogs fills the block and tx context into a successful execution's
+// raw EVM logs and returns them (nil for a revert). The StateDB only fills
+// address/topics/data; without this every receipt log carried zeroed blockHash /
+// transactionHash / logIndex and clients could not key events. logIndex is
+// BLOCK-wide (geth semantics), so it continues from the previous contract tx in
+// the same block.
+func stampContractLogs(res *execbridge.ExecResult, txHash common.Hash, blockNumber uint64, blockHash common.Hash, txIndex int) ([]*gethtypes.Log, error) {
+	if !res.Success || len(res.Logs) == 0 {
+		return nil, nil
+	}
+	first, err := firstLogIndex(blockHash, blockNumber, uint(txIndex))
+	if err != nil {
+		return nil, err
+	}
+	for i, l := range res.Logs {
+		if l == nil {
+			continue
+		}
+		l.BlockNumber = blockNumber
+		l.BlockHash = blockHash
+		l.TxHash = txHash
+		l.TxIndex = uint(txIndex)
+		l.Index = first + uint(i)
+	}
+	return res.Logs, nil
+}
+
+// contractReceipt builds the contract_receipts row of an executed contract tx.
+func contractReceipt(res *execbridge.ExecResult, tx *config.Transaction, isDeploy bool, logs []*gethtypes.Log, blockNumber uint64, txIndex int, blockTimestamp int64) *thebegateway.ContractReceiptRecord {
+	rec := &thebegateway.ContractReceiptRecord{
+		TxHash:      tx.Hash.Hex(),
+		BlockNumber: blockNumber,
+		TxIndex:     int16(txIndex),
+		GasUsed:     strconv.FormatUint(res.GasUsed, 10),
+		CreatedAt:   time.Unix(blockTimestamp, 0).UTC(),
+	}
+	if !res.Success {
+		if res.Err != nil {
+			rec.RevertReason = res.Err.Error()
+		}
+		return rec
+	}
+	rec.Status = 1
+	if isDeploy && res.ContractAddress != (common.Address{}) {
+		a := res.ContractAddress.Hex()
+		rec.ContractAddress = &a
+	}
+	if len(logs) > 0 {
+		if b, err := json.Marshal(logs); err == nil {
+			rec.Logs = b
+		}
+	}
+	return rec
+}
+
 // ── block-wide log index ─────────────────────────────────────────────────────
 //
 // eth_getTransactionReceipt.logs[].logIndex and eth_getLogs are defined as the
@@ -564,16 +584,42 @@ var logIdx struct {
 	next  uint
 }
 
-// nextLogIndex reserves n consecutive block-wide log indices for a tx in
-// blockHash and returns the first one.
-func nextLogIndex(blockHash common.Hash, n uint) uint {
+// firstLogIndex returns the block-wide index of the first log of the tx at
+// txIndex in blockHash. The counter only lives in memory, so when this process
+// has not counted the block yet (its first contract tx, a restart in the
+// middle of the block, or a failed commit) it continues after the logs the block's earlier txs
+// already stored.
+func firstLogIndex(blockHash common.Hash, blockNumber uint64, txIndex uint) (uint, error) {
 	logIdx.mu.Lock()
 	defer logIdx.mu.Unlock()
 	if logIdx.block != blockHash {
-		logIdx.block = blockHash
-		logIdx.next = 0
+		next := uint(0)
+		if txIndex > 0 {
+			var err error
+			// On an error the counter stays unset, so the next attempt reads again.
+			if next, err = DB_OPs.NextStoredLogIndex(blockHash, blockNumber, txIndex); err != nil {
+				return 0, err
+			}
+		}
+		logIdx.block, logIdx.next = blockHash, next
 	}
-	first := logIdx.next
-	logIdx.next += n
-	return first
+	return logIdx.next, nil
+}
+
+// forgetLogIndex drops the counter after a failed commit, so the next contract tx
+// counts from the stored logs. The failed tx may still be completed from its
+// record, with the indexes stamped in it, and this counter would not know.
+func forgetLogIndex() {
+	logIdx.mu.Lock()
+	logIdx.block, logIdx.next = common.Hash{}, 0
+	logIdx.mu.Unlock()
+}
+
+// noteLogIndexUsed counts the n logs of a committed tx of blockHash.
+func noteLogIndexUsed(blockHash common.Hash, n uint) {
+	logIdx.mu.Lock()
+	defer logIdx.mu.Unlock()
+	if logIdx.block == blockHash {
+		logIdx.next += n
+	}
 }

@@ -230,19 +230,40 @@ func BatchRestoreAccounts(_ context.Context, _ *config.PooledConnection, entries
 			continue // skip malformed entries
 		}
 
-		// Read existing state for the merge (nil = new account).
-		var existing *Account
-		if cur, err := GetAccount(nil, incoming.Address); err == nil && cur != nil {
-			existing = cur
+		if err := restoreAccountMerged(incoming); err != nil {
+			return fmt.Errorf("BatchRestoreAccounts[%d] key=%s: %w", i, e.Key, err)
 		}
+	}
+	return nil
+}
 
-		merged, shouldWrite := mergeAccountForWrite(existing, incoming)
-		if !shouldWrite {
-			continue // existing state wins LWW — do not clobber
-		}
-		if err := storeAccount(nil, &merged); err != nil {
-			return fmt.Errorf("BatchRestoreAccounts[%d] key=%s: store: %w", i, e.Key, err)
-		}
+// restoreAccountMerged merges one synced account into the stored one, as one step
+// under the state-apply lock: read, merge and write cannot interleave with a
+// block apply of the same account. The lock is taken per account, so a large
+// batch never makes a block apply wait for more than one account write.
+//
+// A contract transaction still pending from a failed write is completed first:
+// it holds recorded account values, and completing it later would write them
+// over the synced ones. If it cannot be completed nothing is written and the
+// caller retries the batch.
+func restoreAccountMerged(incoming Account) error {
+	LockStateApply()
+	defer UnlockStateApply()
+	if _, err := CompletePendingContractApply(); err != nil {
+		return err
+	}
+
+	// Read existing state for the merge (nil = new account).
+	var existing *Account
+	if cur, err := GetAccount(nil, incoming.Address); err == nil && cur != nil {
+		existing = cur
+	}
+	merged, shouldWrite := mergeAccountForWrite(existing, incoming)
+	if !shouldWrite {
+		return nil // existing state wins LWW — do not clobber
+	}
+	if err := storeAccount(nil, &merged); err != nil {
+		return fmt.Errorf("store: %w", err)
 	}
 	return nil
 }
