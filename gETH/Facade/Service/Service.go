@@ -25,6 +25,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ServiceImpl implements the Service interface
@@ -46,6 +48,10 @@ func NewService(chainID int) Service {
 // in-process contract client is not registered (before start-up finishes,
 // when the contract service failed to start, or after shutdown).
 var errContractsUnavailable = errors.New("SmartContract client not initialized")
+
+// errContractCodeRead is returned when a contract-code read fails for a reason
+// other than "no code"; the cause is logged, not sent to the RPC caller.
+var errContractCodeRead = errors.New("contract code could not be read")
 
 // contracts returns the contract client, or nil while none is registered.
 func (s *ServiceImpl) contracts() *client.Client {
@@ -975,12 +981,12 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 	isContractCall := false
 	if !isCreate {
 		code, cerr := s.GetCode(opCtx, msg.To, nil)
-		if errors.Is(cerr, errContractsUnavailable) {
-			// Without the contract service a contract cannot be told from a
+		if cerr != nil {
+			// The code could not be read, so a contract cannot be told from a
 			// plain account; do not estimate a contract call as a transfer.
 			return 0, cerr
 		}
-		if cerr == nil && code != "" && code != "0x" {
+		if code != "" && code != "0x" {
 			isContractCall = true
 		}
 	}
@@ -1102,8 +1108,14 @@ func (s *ServiceImpl) GetCode(ctx context.Context, addr string, block *big.Int) 
 	contractAddr := common.FromHex(addr)
 	resp, err := sc.GetContractCode(opCtx, contractAddr)
 	if err != nil {
-		// Just return 0x for now if it fails
-		return "0x", nil
+		// NotFound is the service's answer for an address with no code. Any
+		// other error is a failed read: answering "0x" would tell the caller
+		// a contract address is a plain account.
+		if status.Code(err) == codes.NotFound {
+			return "0x", nil
+		}
+		logger().Error(opCtx, "GetCode: contract code read failed", err, ion.String("address", addr))
+		return "", errContractCodeRead
 	}
 
 	// Log success
