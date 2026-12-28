@@ -141,7 +141,7 @@ The Dockerfile's `EXPOSE` line lists `15000`, `15000/udp`, `8090`, `15050`, `150
 ---
 
 ### 11. Smart Contract service (in-process, no port)
-- **Port**: none. Until v3.0.0-rc.1 the node opened `15056` (`ports.smart`, flag `-smart`, bind `binds.smart`) and its JSON-RPC service called the Smart Contract service over that loopback gRPC port. The JSON-RPC service now calls it directly in the same process (`SmartContract/pkg/client.NewInProcess`). The node accepts and ignores `ports.smart`, `binds.smart` and `-smart`; only the standalone `SmartContract/cmd` binary still serves gRPC on that port.
+- **Port**: none. Up to and including v3.0.0-rc.1 the node opened `15056` (`ports.smart`, flag `-smart`, bind `binds.smart`) and its JSON-RPC service called the Smart Contract service over that loopback gRPC port. The JSON-RPC service now calls it directly in the same process (`SmartContract/pkg/client.NewInProcess`). The node accepts and ignores `ports.smart`, `binds.smart` and `-smart`; only the standalone `SmartContract/cmd` binary still serves gRPC on that port.
 - **Code Reference**: `SmartContract/server_integration.go` (`StartIntegrated`), `SmartContract/pkg/client/inprocess.go`
 - **Purpose**: contract compile, call, gas estimate, code and storage reads behind `solc_compile`, `eth_call`, `eth_estimateGas`, `eth_getCode` and `eth_getStorageAt`. Deploy with a signed transaction through `eth_sendRawTransaction` (`DeployContract` is retired). Block apply never used this service; it runs the EVM directly (`SmartContract/evmexec`).
 
