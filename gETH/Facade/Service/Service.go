@@ -53,6 +53,16 @@ var errContractsUnavailable = errors.New("SmartContract client not initialized")
 // other than "no code"; the cause is logged, not sent to the RPC caller.
 var errContractCodeRead = errors.New("contract code could not be read")
 
+// errCodeRequestEnded is returned when the caller cancelled, or ran out of its
+// own time, before the contract code was read. It does not carry the context
+// error's text: the RPC layer takes "context deadline exceeded" for a failure
+// of this node and logs it at ERROR (rpc.publicErrorMessage).
+var errCodeRequestEnded = errors.New("request ended before the contract code was read")
+
+// contractReadTimeout is this node's own limit on GetCode and EstimateGas; a
+// variable for tests.
+var contractReadTimeout = 10 * time.Second
+
 // contracts returns the contract client, or nil while none is registered.
 func (s *ServiceImpl) contracts() *client.Client {
 	if s.scClient != nil {
@@ -958,7 +968,7 @@ func callGasLimit(gas *big.Int) uint64 {
 // EstimateGas UNITS!! implements the Service interface - estimates gas needed for a transaction
 func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint64, error) {
 	// Create a new context with timeout for this operation
-	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	opCtx, cancel := context.WithTimeout(ctx, contractReadTimeout)
 	defer cancel()
 
 	const blockGasLimit = uint64(30_000_000)
@@ -980,7 +990,9 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 	isCreate := msg.To == ""
 	isContractCall := false
 	if !isCreate {
-		code, cerr := s.GetCode(opCtx, msg.To, nil)
+		// ctx, not opCtx: GetCode sets the same limit itself, and tells this
+		// node's limit from the caller's by the context it is given.
+		code, cerr := s.GetCode(ctx, msg.To, nil)
 		if cerr != nil {
 			// The code could not be read, so a contract cannot be told from a
 			// plain account; do not estimate a contract call as a transfer.
@@ -1092,7 +1104,7 @@ func (s *ServiceImpl) GasPrice(ctx context.Context) (*big.Int, error) {
 // GetCode implements the Service interface - retrieves contract code at a specific address and block
 func (s *ServiceImpl) GetCode(ctx context.Context, addr string, block *big.Int) (string, error) {
 	// Create a new context with timeout for this operation
-	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	opCtx, cancel := context.WithTimeout(ctx, contractReadTimeout)
 	defer cancel()
 
 	// Log the operation
@@ -1114,7 +1126,20 @@ func (s *ServiceImpl) GetCode(ctx context.Context, addr string, block *big.Int) 
 		if status.Code(err) == codes.NotFound {
 			return "0x", nil
 		}
-		logger().Error(opCtx, "GetCode: contract code read failed", err, ion.String("address", addr))
+		switch {
+		case ctx.Err() != nil:
+			// The caller's cancel or deadline, not a failure of this node.
+			logger().Debug(opCtx, "GetCode: request ended before the contract code was read", ion.Err(err), ion.String("address", addr))
+			return "", errCodeRequestEnded
+		case opCtx.Err() != nil:
+			// This node's own limit: the contract service is still reading
+			// and has logged nothing.
+			logger().Error(opCtx, "GetCode: contract code read timed out", err, ion.String("address", addr))
+		default:
+			// The contract service has logged the cause at ERROR. WARN, not
+			// silence: a response it could not encode is logged only here.
+			logger().Warn(opCtx, "GetCode: contract code read failed", ion.Err(err), ion.String("address", addr))
+		}
 		return "", errContractCodeRead
 	}
 
