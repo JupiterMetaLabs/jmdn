@@ -36,6 +36,8 @@ func (f *fakeServer) ExecuteContract(ctx context.Context, req *proto.ExecuteCont
 	case "0xwait":
 		<-ctx.Done()
 		return nil, ctx.Err()
+	case "0xslow":
+		time.Sleep(500 * time.Millisecond) // ignores ctx, like the EVM executor
 	}
 	req.Input = "mutated-by-server" // must not leak back to the caller
 	return &proto.ExecuteContractResponse{Result: &proto.ExecutionResult{Success: true, ReturnData: "0x", GasUsed: 21000}}, nil
@@ -139,5 +141,27 @@ func TestDefaultClient(t *testing.T) {
 	}
 	if err := c.CheckConnectivity(context.Background()); err != nil {
 		t.Fatalf("CheckConnectivity on an in-process client: %v", err)
+	}
+}
+
+// A handler that ignores ctx must not hold the caller past its deadline: the
+// gRPC client returned DeadlineExceeded at the deadline, and so must the
+// in-process client.
+func TestInProcessDeadlineWithSlowHandler(t *testing.T) {
+	for name, c := range map[string]proto.SmartContractServiceClient{
+		"grpc":       grpcClient(t, &fakeServer{}),
+		"in-process": inProcess{srv: &fakeServer{}},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		start := time.Now()
+		_, err := c.ExecuteContract(ctx, &proto.ExecuteContractRequest{Input: "0xslow"})
+		elapsed := time.Since(start)
+		cancel()
+		if status.Code(err) != codes.DeadlineExceeded {
+			t.Fatalf("%s: code %v, want DeadlineExceeded", name, status.Code(err))
+		}
+		if elapsed > 200*time.Millisecond {
+			t.Fatalf("%s: returned after %v, want about 50ms", name, elapsed)
+		}
 	}
 }

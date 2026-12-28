@@ -49,7 +49,28 @@ func call[Req, Resp gproto.Message](ctx context.Context, in Req, newReq func() R
 	if err := copyMessage(in, req); err != nil {
 		return zero, status.Errorf(codes.Internal, "in-process request encoding: %v", err)
 	}
-	out, err := fn(ctx, req)
+	// Run the handler so the caller is released at its deadline, as the gRPC
+	// client was: handlers do not all honour ctx (the EVM executor and solc
+	// run to completion), so a plain call could outlive the caller's
+	// deadline. A late handler finishes in the background and its result is
+	// dropped; the buffer lets it send without a receiver.
+	type result struct {
+		out Resp
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := fn(ctx, req)
+		done <- result{out, err}
+	}()
+	var out Resp
+	var err error
+	select {
+	case r := <-done:
+		out, err = r.out, r.err
+	case <-ctx.Done():
+		return zero, status.FromContextError(ctx.Err()).Err()
+	}
 	if err != nil {
 		if _, ok := status.FromError(err); ok {
 			return zero, err
