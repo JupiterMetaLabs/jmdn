@@ -81,8 +81,15 @@ jobs:
       # user is not root, which these tests require: install_services.sh's
       # test refuses real root, since a regressed script could then change
       # the host. Its exit codes (0/10/6/7/1) are what the fleet console uses.
+      # bootstrap_template_check_test.sh needs python3 with PyYAML, which the
+      # v3 bootstrap itself installs (python3-yaml); it is installed here when
+      # the runner image lacks it, and that test fails in CI without it rather
+      # than skipping.
       - name: Script tests (Scripts/tests)
         run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          fi
           shopt -s nullglob
           tests=(Scripts/tests/*_test.sh)
           if [ "${#tests[@]}" -eq 0 ]; then echo "::error::no Scripts/tests/*_test.sh found"; exit 1; fi

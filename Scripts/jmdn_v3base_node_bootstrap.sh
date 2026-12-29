@@ -275,10 +275,31 @@ def values(node, key):
                 out += values(val, key[len(name) + 1:])
     return out
 
+def case_dups(node, at=""):
+    # Keys, in any mapping, that differ only in letter case. jmdn's loader
+    # would keep only one of them and drop the other (a whole consensus
+    # section included, so its heights would run at 0), and jmdn refuses such
+    # a file (config/settings/loader.go checkKeyCase).
+    out = []
+    if isinstance(node, dict):
+        seen = {}
+        for name in sorted(k for k in node if isinstance(k, str)):
+            if name.lower() in seen:
+                where = f"under {at}" if at else "at the top level"
+                out.append(f"keys {seen[name.lower()]!r} and {name!r} {where} differ only in letter case; jmdn refuses such a config (it would keep only one of them): merge them into one")
+            else:
+                seen[name.lower()] = name
+        for name, val in node.items():
+            out += case_dups(val, f"{at}.{name}" if at else str(name))
+    elif isinstance(node, list):
+        for i, val in enumerate(node):
+            out += case_dups(val, f"{at}[{i}]")
+    return out
+
 doc = yaml.safe_load(open(sys.argv[1])) or {}
 if not isinstance(doc, dict):
     sys.exit("the template is not a yaml mapping")
-bad = []
+bad = case_dups(doc)
 for pair in os.environ["EXPECT"].split():
     key, want = pair.split("=", 1)
     # Absent means the code default, 0. Every occurrence must match: with

@@ -8,7 +8,8 @@
 # `python3 - "$CANARY_YAML" <<'PY'`) from the script, runs it on temp
 # templates, and touches nothing outside a temp directory. The bootstrap is not
 # run. Needs python3 with PyYAML, as the bootstrap does; without it the test
-# says so and exits 0.
+# fails in CI (CI set, as GitHub Actions sets it) and elsewhere says so and
+# exits 0.
 #
 # Usage: bash Scripts/tests/bootstrap_template_check_test.sh
 # Exit 0 when every case passes, 1 otherwise. KEEP_WORK=1 keeps the temp dir.
@@ -19,6 +20,10 @@ set -euo pipefail
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/jmdn_v3base_node_bootstrap.sh"
 [ -f "${SCRIPT}" ] || { echo "jmdn_v3base_node_bootstrap.sh not found at ${SCRIPT}" >&2; exit 1; }
 if ! python3 -c 'import yaml' 2>/dev/null; then
+    if [ -n "${CI:-}" ]; then
+        echo "FAIL: python3 with PyYAML is required in CI (the bootstrap installs python3-yaml)" >&2
+        exit 1
+    fi
     echo "SKIP: python3 with PyYAML is not available (the bootstrap needs it too)"
     exit 0
 fi
@@ -85,6 +90,17 @@ check "height dotted only" ok $'consensus.header_binding_from_height: 24800\n'
 check "height dotted wrong" "consensus.reward_split_from_height: template has 5, this release needs 0" "${BASE}consensus.reward_split_from_height: 5"$'\n'
 check "height mixed-case wrong" "consensus.reward_split_from_height: template has 5, this release needs 0" $'Consensus:\n  Reward_Split_From_Height: 5\n  header_binding_from_height: 24800\n'
 check "height nested right, dotted wrong" "consensus.header_binding_from_height: template has 1, this release needs 24800" "${BASE}consensus.header_binding_from_height: 1"$'\n'
+# Keys that differ only in letter case, in either order, at the top level and
+# nested: jmdn keeps only one (a whole section included) and refuses the file.
+CASE="differ only in letter case"
+check "case-variant section after, right value" "keys 'Consensus' and 'consensus' at the top level ${CASE}" "${BASE}Consensus:"$'\n'"  header_binding_from_height: 24800"$'\n'
+check "case-variant section after, other key" "keys 'Consensus' and 'consensus' at the top level ${CASE}" "${BASE}Consensus:"$'\n'"  max_validators: 7"$'\n'
+check "case-variant section first" "keys 'CONSENSUS' and 'consensus' at the top level ${CASE}" $'CONSENSUS:\n  max_validators: 7\n'"${BASE}"
+check "case-variant leaf, same value" "keys 'Tx_Gas_Rules_Height' and 'tx_gas_rules_height' under consensus ${CASE}" "${BASE}  Tx_Gas_Rules_Height: 0"$'\n'
+check "case-variant leaf first" "keys 'TX_GAS_RULES_HEIGHT' and 'tx_gas_rules_height' under consensus ${CASE}" $'consensus:\n  TX_GAS_RULES_HEIGHT: 0\n  tx_gas_rules_height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
+check "case-variant dotted keys" "keys 'Consensus.Tx_Gas_Rules_Height' and 'consensus.tx_gas_rules_height' at the top level ${CASE}" "${BASE}consensus.tx_gas_rules_height: 0"$'\n'"Consensus.Tx_Gas_Rules_Height: 0"$'\n'
+check "case-variant keys deeper" "keys 'Explorer_API' and 'explorer_api' under security.services ${CASE}" "${BASE}"$'security:\n  services:\n    explorer_api:\n      tls: true\n    Explorer_API:\n      tls: false\n'
+check "one mixed-case section only" ok $'Consensus:\n  Tx_Gas_Rules_Height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
 # Not a mapping: the check fails, so the bootstrap stops.
 check "template is a list" "EXIT!=0" $'- a\n- b\n'
 
