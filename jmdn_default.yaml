@@ -204,11 +204,15 @@ consensus:
   sync_certificate_required_from: 22464
   # REQUIRED: the seed authority dela/bls public key (hex), distributed out of
   # band. Pins the committee snapshot signer; the sequencer peer ID is learned
-  # from the same signed snapshot once the seed signs it. Operator-supplied:
-  # not shipped in this file.
-  seed_authority_bls_pub: ""
-  # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
+  # from the same signed snapshot once the seed signs it. jmdn refuses to start
+  # until it is set: committee v2 (flags.committee_v2, on) and committee
+  # anchoring (committee_anchor_activation_height) both need it.
   # Operator-supplied: not shipped in this file.
+  seed_authority_bls_pub: ""
+  # Optional: pin the sequencer peer ID explicitly (wins over the value the
+  # seed signs into the committee snapshot). With seed_authority_bls_pub set,
+  # the node learns the sequencer from that snapshot, and the mainnet posture
+  # check accepts an empty pin. Operator-supplied: not shipped in this file.
   sequencer_pinned_peer_id: ""
   # The activation heights below are mainnet's (chain_id 7000700). Every node
   # on this chain must carry them unchanged: a node with other values computes
