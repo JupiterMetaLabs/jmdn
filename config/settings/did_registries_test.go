@@ -151,3 +151,26 @@ func TestDIDRegistriesEnv_Load(t *testing.T) {
 		t.Fatalf("did_registries from the file: %v", got)
 	}
 }
+
+// A registry address the file quotes with surrounding spaces is used trimmed,
+// so the value the start-up check accepts is the value the lookup uses. The
+// check itself validates the value as given: a padded value that did not come
+// through Load is refused, not passed and then skipped by every lookup.
+func TestDIDRegistries_PaddedAddress(t *testing.T) {
+	const superj = "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8"
+	t.Setenv(didRegistriesEnv, "") // restored after the test
+	if err := os.Unsetenv(didRegistriesEnv); err != nil {
+		t.Fatal(err)
+	}
+	cfg := loadFromTempConfig(t, "rpc:\n  did_registries:\n    superj: \" "+superj+"\t\"\n")
+	if got := cfg.RPC.DIDRegistries["superj"]; got != superj {
+		t.Fatalf("loaded address %q, want %q", got, superj)
+	}
+	if err := cfg.ValidateDIDRegistries(); err != nil {
+		t.Fatalf("loaded padded address: %v", err)
+	}
+	c := &NodeConfig{RPC: RPCSettings{DIDRegistries: map[string]string{"superj": " " + superj + " "}}}
+	if err := c.ValidateDIDRegistries(); err == nil {
+		t.Fatal("a padded address that did not come through Load was accepted")
+	}
+}

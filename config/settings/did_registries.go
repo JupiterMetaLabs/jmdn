@@ -19,11 +19,21 @@ const didRegistriesEnv = "JMDN_RPC_DID_REGISTRIES"
 // zeroHexAddress is the 20-byte zero address in 0x form.
 const zeroHexAddress = "0x0000000000000000000000000000000000000000"
 
+// normalizeDIDRegistries trims the spaces around each registry address, as
+// the variable's parser does, so that a quoted, padded address in the file is
+// the one ValidateDIDRegistries checks and the lookup uses.
+func normalizeDIDRegistries(cfg *NodeConfig) {
+	for issuer, addr := range cfg.RPC.DIDRegistries {
+		cfg.RPC.DIDRegistries[issuer] = strings.TrimSpace(addr)
+	}
+}
+
 // ValidateDIDRegistries checks rpc.did_registries. Each issuer must match
 // [a-z0-9]+ and must not be metamask (block apply writes did:jmdt:metamask for
 // every new account, so the account row is its only source); each address must
 // be a non-zero 20-byte hex address. A bad entry stops the node rather than
-// being skipped, so a typo cannot silently turn the lookup off.
+// being skipped, so a typo cannot silently turn the lookup off. Each address
+// is checked exactly as the lookup will use it (Load has trimmed it).
 func (c *NodeConfig) ValidateDIDRegistries() error {
 	issuers := make([]string, 0, len(c.RPC.DIDRegistries))
 	for issuer := range c.RPC.DIDRegistries {
@@ -31,7 +41,7 @@ func (c *NodeConfig) ValidateDIDRegistries() error {
 	}
 	sort.Strings(issuers)
 	for _, issuer := range issuers {
-		addr := strings.TrimSpace(c.RPC.DIDRegistries[issuer])
+		addr := c.RPC.DIDRegistries[issuer]
 		if !didIssuerRe.MatchString(issuer) {
 			return fmt.Errorf("rpc.did_registries: issuer %q must be lower-case letters and digits ([a-z0-9]+)", issuer)
 		}

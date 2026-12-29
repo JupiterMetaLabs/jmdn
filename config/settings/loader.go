@@ -163,6 +163,7 @@ func Load() (*NodeConfig, error) {
 		// Replaces the file's entries rather than merging with them.
 		cfg.RPC.DIDRegistries = didRegistries
 	}
+	normalizeDIDRegistries(&cfg)
 
 	// 7. Generic Map Merge for Services
 	// Fix Viper's map unmarshaling bug: it replaces map values entirely instead of deep merging.
