@@ -267,12 +267,15 @@ consensus:
   sync_certificate_required_from: 22464
   # REQUIRED — the seed authority dela/bls public key (hex), distributed out of
   # band. Pins the committee snapshot signer; the sequencer peer ID is learned
-  # from the same signed snapshot once the seed signs it. Operator-supplied:
-  # not shipped in this file. jmdn refuses to start on mainnet unless this or
-  # sequencer_pinned_peer_id is set.
+  # from the same signed snapshot once the seed signs it. jmdn refuses to start
+  # until it is set: committee v2 (on by default) and committee anchoring
+  # (committee_anchor_activation_height) both need it. Operator-supplied: not
+  # shipped in this file.
   seed_authority_bls_pub: ""
-  # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
-  # Operator-supplied: not shipped in this file.
+  # Optional: pin the sequencer peer ID explicitly (wins over the value the
+  # seed signs into the committee snapshot). With seed_authority_bls_pub set,
+  # the node learns the sequencer from that snapshot, and the mainnet posture
+  # check accepts an empty pin. Operator-supplied: not shipped in this file.
   sequencer_pinned_peer_id: ""
   # Wall-clock divisor (unix seconds) that selects which committee snapshot the
   # seed serves. Must equal the seed's COMMITTEE_EPOCH_SECONDS: with another
