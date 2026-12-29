@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -45,21 +46,28 @@ func TestDefaultConfigHasNoDIDRegistries(t *testing.T) {
 }
 
 func TestDIDRegistriesEnv(t *testing.T) {
-	t.Setenv(didRegistriesEnv, " SuperJ=0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8 , other=0x0000000000000000000000000000000000000002,")
-	c := &NodeConfig{RPC: RPCSettings{DIDRegistries: map[string]string{"old": "0x0000000000000000000000000000000000000003"}}}
-	if err := applyDIDRegistriesEnv(c); err != nil {
+	t.Setenv(didRegistriesEnv, "") // restored after the test
+	if err := os.Unsetenv(didRegistriesEnv); err != nil {
 		t.Fatal(err)
 	}
-	if len(c.RPC.DIDRegistries) != 2 || c.RPC.DIDRegistries["superj"] != "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8" {
-		t.Fatalf("got %v", c.RPC.DIDRegistries)
+	if _, set, err := didRegistriesFromEnv(); set || err != nil {
+		t.Fatalf("unset variable: set=%v err=%v", set, err)
+	}
+	t.Setenv(didRegistriesEnv, " SuperJ=0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8 , other=0x0000000000000000000000000000000000000002,")
+	m, set, err := didRegistriesFromEnv()
+	if err != nil || !set {
+		t.Fatalf("set=%v err=%v", set, err)
+	}
+	if len(m) != 2 || m["superj"] != "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8" {
+		t.Fatalf("got %v", m)
 	}
 	t.Setenv(didRegistriesEnv, "")
-	if err := applyDIDRegistriesEnv(c); err != nil || len(c.RPC.DIDRegistries) != 0 {
-		t.Fatalf("empty env: %v, %v", c.RPC.DIDRegistries, err)
+	if m, set, err := didRegistriesFromEnv(); err != nil || !set || len(m) != 0 {
+		t.Fatalf("empty env: %v, set=%v, %v", m, set, err)
 	}
 	for _, bad := range []string{"superj", "superj=0x1,superj=0x2"} {
 		t.Setenv(didRegistriesEnv, bad)
-		if err := applyDIDRegistriesEnv(c); err == nil || !strings.Contains(err.Error(), didRegistriesEnv) {
+		if _, _, err := didRegistriesFromEnv(); err == nil || !strings.Contains(err.Error(), didRegistriesEnv) {
 			t.Fatalf("%q: err %v", bad, err)
 		}
 	}
@@ -95,5 +103,51 @@ func TestShippedYAMLDIDRegistries(t *testing.T) {
 		if err := cfg.ValidateDIDRegistries(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+	}
+}
+
+// JMDN_RPC_DID_REGISTRIES replaces rpc.did_registries through Load whatever the
+// file holds under the key: entries, an empty map, nothing, or no key at all.
+// An empty key (did_registries: with no entries) used to stop Load with an
+// unmarshal error that did not name the variable.
+func TestDIDRegistriesEnv_Load(t *testing.T) {
+	const superj = "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8"
+	const other = "0x0000000000000000000000000000000000000002"
+	files := map[string]string{
+		"empty key":   "rpc:\n  did_registries:\n",
+		"empty map":   "rpc:\n  did_registries: {}\n",
+		"entries":     "rpc:\n  did_registries:\n    old: \"0x0000000000000000000000000000000000000003\"\n    superj: \"0x0000000000000000000000000000000000000004\"\n",
+		"no key":      "rpc:\n  batch:\n    max_size: 10\n",
+		"no rpc keys": "node:\n  alias: test\n",
+	}
+	for name, body := range files {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(didRegistriesEnv, "SuperJ="+superj+",other="+other)
+			got := loadFromTempConfig(t, body).RPC.DIDRegistries
+			if len(got) != 2 || got["superj"] != superj || got["other"] != other {
+				t.Fatalf("did_registries %v, want superj=%s other=%s", got, superj, other)
+			}
+		})
+		t.Run(name+", empty variable", func(t *testing.T) {
+			t.Setenv(didRegistriesEnv, "")
+			if got := loadFromTempConfig(t, body).RPC.DIDRegistries; len(got) != 0 {
+				t.Fatalf("did_registries %v, want none", got)
+			}
+		})
+		t.Run(name+", malformed variable", func(t *testing.T) {
+			t.Setenv(didRegistriesEnv, "superj")
+			if err := loadErrFromTempConfig(t, body); err == nil || !strings.Contains(err.Error(), didRegistriesEnv) {
+				t.Fatalf("want an error naming %s, got %v", didRegistriesEnv, err)
+			}
+		})
+	}
+	// Without the variable, the file's entries load as written.
+	t.Setenv(didRegistriesEnv, "") // restored after the test
+	if err := os.Unsetenv(didRegistriesEnv); err != nil {
+		t.Fatal(err)
+	}
+	got := loadFromTempConfig(t, files["entries"]).RPC.DIDRegistries
+	if len(got) != 2 || got["old"] != "0x0000000000000000000000000000000000000003" {
+		t.Fatalf("did_registries from the file: %v", got)
 	}
 }

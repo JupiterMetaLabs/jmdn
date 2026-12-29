@@ -48,16 +48,16 @@ func (c *NodeConfig) ValidateDIDRegistries() error {
 	return nil
 }
 
-// applyDIDRegistriesEnv replaces cfg.RPC.DIDRegistries with
-// JMDN_RPC_DID_REGISTRIES when that variable is set. viper cannot bind a map to
-// one environment variable, so the list is parsed here. Issuer names are
-// lower-cased, as viper lower-cases YAML map keys.
-func applyDIDRegistriesEnv(cfg *NodeConfig) error {
+// didRegistriesFromEnv parses JMDN_RPC_DID_REGISTRIES; set is false when the
+// variable is not set. viper cannot bind a map to one environment variable, so
+// the list is parsed here. Issuer names are lower-cased, as viper lower-cases
+// YAML map keys.
+func didRegistriesFromEnv() (m map[string]string, set bool, err error) {
 	raw, ok := os.LookupEnv(didRegistriesEnv)
 	if !ok {
-		return nil
+		return nil, false, nil
 	}
-	m := map[string]string{}
+	m = map[string]string{}
 	for _, pair := range strings.Split(raw, ",") {
 		pair = strings.TrimSpace(pair)
 		if pair == "" {
@@ -65,14 +65,13 @@ func applyDIDRegistriesEnv(cfg *NodeConfig) error {
 		}
 		issuer, addr, found := strings.Cut(pair, "=")
 		if !found {
-			return fmt.Errorf("%s: %q is not issuer=address", didRegistriesEnv, pair)
+			return nil, true, fmt.Errorf("%s: %q is not issuer=address", didRegistriesEnv, pair)
 		}
 		issuer = strings.ToLower(strings.TrimSpace(issuer))
 		if _, dup := m[issuer]; dup {
-			return fmt.Errorf("%s: issuer %q is listed twice", didRegistriesEnv, issuer)
+			return nil, true, fmt.Errorf("%s: issuer %q is listed twice", didRegistriesEnv, issuer)
 		}
 		m[issuer] = strings.TrimSpace(addr)
 	}
-	cfg.RPC.DIDRegistries = m
-	return nil
+	return m, true, nil
 }
