@@ -872,7 +872,9 @@ func main() {
 		case "did":
 			cfg.Ports.DID = *DIDPort
 		case "geth":
-			fmt.Fprintln(os.Stderr, "WARNING: -geth is deprecated and ignored: the gETH gRPC server was removed; drop the flag from the command line") //nolint:forbidigo // CLI output: flag warning printed while flags are parsed, before the logger is up.
+			if l := mainLogger(); l != nil {
+				l.Warn(context.Background(), "-geth is ignored: the gETH gRPC server was removed; drop the flag from the command line")
+			}
 		case "facade":
 			cfg.Ports.Facade = *gETHFacade
 		case "ws":
