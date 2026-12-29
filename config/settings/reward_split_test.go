@@ -214,6 +214,7 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 	const (
 		refuseFile = "refuse file"
 		refuseEnv  = "refuse env"
+		refuseCase = "refuse case"
 		warnFile   = "warn file"
 		warnBoth   = "warn file and env"
 		none       = "no warning"
@@ -243,14 +244,14 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 		{"mixed leaf=true", "", "consensus:\n  Reward_Split_Enabled: true\n", refuseFile},
 		{"upper nested=false", "", "CONSENSUS:\n  REWARD_SPLIT_ENABLED: false\n", warnFile},
 		{"mixed dotted=null", "", "Consensus.Reward_Split_Enabled:\n", warnFile},
-		// Two case variants in one file: viper keeps only one of them (the
-		// upper-case one replaces the lower-case one as it lower-cases keys).
-		{"consensus=false,Consensus=true", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: true\n", refuseFile},
-		{"Consensus=true,consensus=false", "", "Consensus:\n  reward_split_enabled: true\nconsensus:\n  reward_split_enabled: false\n", refuseFile},
-		{"consensus=true,Consensus=false", "", "consensus:\n  reward_split_enabled: true\nConsensus:\n  reward_split_enabled: false\n", refuseFile},
-		{"leaf=false,LEAF=true", "", "consensus:\n  reward_split_enabled: false\n  REWARD_SPLIT_ENABLED: true\n", refuseFile},
-		{"leaf=true,LEAF=false", "", "consensus:\n  reward_split_enabled: true\n  REWARD_SPLIT_ENABLED: false\n", refuseFile},
-		{"consensus=false,Consensus=false", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: false\n", warnFile},
+		// Two case variants in one file: viper keeps only one of them, so the
+		// file is refused whatever they hold (TestLoad_RefusesKeysDifferingOnlyInCase).
+		{"consensus=false,Consensus=true", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: true\n", refuseCase},
+		{"Consensus=true,consensus=false", "", "Consensus:\n  reward_split_enabled: true\nconsensus:\n  reward_split_enabled: false\n", refuseCase},
+		{"consensus=true,Consensus=false", "", "consensus:\n  reward_split_enabled: true\nConsensus:\n  reward_split_enabled: false\n", refuseCase},
+		{"leaf=false,LEAF=true", "", "consensus:\n  reward_split_enabled: false\n  REWARD_SPLIT_ENABLED: true\n", refuseCase},
+		{"leaf=true,LEAF=false", "", "consensus:\n  reward_split_enabled: true\n  REWARD_SPLIT_ENABLED: false\n", refuseCase},
+		{"consensus=false,Consensus=false", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: false\n", refuseCase},
 		// A section that also has a non-string key decodes as map[any]any.
 		{"section with a numeric key, true", "", "consensus:\n  1: x\n  reward_split_enabled: true\n", refuseFile},
 		{"section with a numeric key, false", "", "consensus:\n  1: x\n  reward_split_enabled: false\n", warnFile},
@@ -274,6 +275,10 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 				t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", c.env)
 			}
 			switch c.want {
+			case refuseCase:
+				if err := loadErrFromTempConfig(t, c.body); err == nil || !strings.Contains(err.Error(), "differ only in letter case") {
+					t.Fatalf("want a refusal for keys differing only in case, got %v", err)
+				}
 			case refuseFile, refuseEnv:
 				err := loadErrFromTempConfig(t, c.body)
 				want := "consensus.reward_split_enabled in "
@@ -323,11 +328,14 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 	})
 }
 
-// TestConfigFileValues checks the occurrence collector directly: every form,
-// one value each, and nothing for no file.
-func TestConfigFileValues(t *testing.T) {
-	if vals, err := configFileValues("", "consensus.reward_split_enabled"); err != nil || vals != nil {
-		t.Fatalf("no file: got %v, %v", vals, err)
+// TestAppendKeyValues checks the occurrence collector directly on a file read
+// by readConfigFile: every form, one value each, and nothing for no file.
+func TestAppendKeyValues(t *testing.T) {
+	if raw, err := readConfigFile(""); err != nil || raw != nil {
+		t.Fatalf("no file: got %v, %v", raw, err)
+	}
+	if vals := appendKeyValues(nil, map[string]any(nil), "consensus.reward_split_enabled"); vals != nil {
+		t.Fatalf("no file: got values %v", vals)
 	}
 	path := filepath.Join(t.TempDir(), "jmdn.yaml")
 	body := "consensus:\n  reward_split_enabled: true\n  REWARD_SPLIT_ENABLED:\n" +
@@ -337,12 +345,12 @@ func TestConfigFileValues(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	vals, err := configFileValues(path, "consensus.reward_split_enabled")
+	raw, err := readConfigFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]int{}
-	for _, v := range vals {
+	for _, v := range appendKeyValues(nil, raw, "consensus.reward_split_enabled") {
 		got[fmt.Sprintf("%T:%v", v, v)]++
 	}
 	want := map[string]int{"bool:true": 1, "<nil>:<nil>": 1, "int:0": 1, "bool:false": 1, "string:": 1}

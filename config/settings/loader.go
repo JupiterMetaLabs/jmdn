@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -139,11 +140,24 @@ func Load() (*NodeConfig, error) {
 		}
 	}
 
+	// The file as written, read once for the two checks below (nil without a
+	// config file).
+	raw, err := readConfigFile(v.ConfigFileUsed())
+	if err != nil {
+		return nil, fmt.Errorf("reading config file %s: %w", v.ConfigFileUsed(), err)
+	}
+	// Two keys that differ only in letter case: viper keeps one of them and
+	// drops the other without a word, a whole section included, so settings
+	// in the dropped one (consensus heights among them) would run at their
+	// defaults on this node.
+	if err := checkKeyCase(raw, ""); err != nil {
+		return nil, fmt.Errorf("config file %s: %w", v.ConfigFileUsed(), err)
+	}
 	// A removed key must not be ignored silently: viper drops unknown keys, so
 	// without this a stale setting would quietly mean "off" on this node while
 	// the rest of the fleet runs it. Set to anything but its old off value, it
 	// stops the node; at that off value it is ignored with a warning.
-	warnings, err := checkRemovedKeys(v)
+	warnings, err := checkRemovedKeys(v.ConfigFileUsed(), raw)
 	if err != nil {
 		return nil, err
 	}
@@ -281,27 +295,24 @@ var removedKeys = []removedKey{
 }
 
 // checkRemovedKeys returns an error naming the replacement when a removed key
-// is set in the config file or its environment variable is present (even
-// empty), unless the key is offIgnored and every place that sets it holds its
-// off value; then it returns one warning per key instead. Neither IsSet nor
-// InConfig is used for the file: IsSet also reports defaults, and InConfig
-// misses a key written with no value and sees only one of several forms of the
-// key in one file (see configFileValues).
-func checkRemovedKeys(v *viper.Viper) ([]string, error) {
+// is set in the config file (file, read as raw) or its environment variable is
+// present (even empty), unless the key is offIgnored and every place that sets
+// it holds its off value; then it returns one warning per key instead. Neither
+// IsSet nor InConfig is used for the file: IsSet also reports defaults, and
+// InConfig misses a key written with no value and sees only one of several
+// forms of the key in one file (see readConfigFile).
+func checkRemovedKeys(file string, raw map[string]any) ([]string, error) {
 	var warnings []string
 	for _, r := range removedKeys {
 		var where []string
-		vals, err := configFileValues(v.ConfigFileUsed(), r.key)
-		if err != nil {
-			return nil, fmt.Errorf("reading %s from %s: %w", r.key, v.ConfigFileUsed(), err)
-		}
+		vals := appendKeyValues(nil, raw, strings.ToLower(r.key))
 		for _, val := range vals {
 			if !r.offIgnored || !switchOff(val) {
-				return nil, fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, v.ConfigFileUsed(), r.use)
+				return nil, fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, file, r.use)
 			}
 		}
 		if len(vals) > 0 {
-			where = append(where, v.ConfigFileUsed())
+			where = append(where, file)
 		}
 		if val, ok := os.LookupEnv(r.env); ok {
 			if !r.offIgnored || !switchOff(val) {
@@ -316,19 +327,16 @@ func checkRemovedKeys(v *viper.Viper) ([]string, error) {
 	return warnings, nil
 }
 
-// configFileValues returns every value the config file at path gives key, in
-// each form viper reads as that key: nested (consensus: {reward_split_enabled:
-// x}), dotted at a higher level (consensus.reward_split_enabled: x), and any
-// letter case of either. A key written with no value gives a nil value; no file
-// (path "") or no occurrence gives none.
-//
-// The file is decoded raw, with the yaml package and call viper's own yaml
-// codec uses, because viper's view keeps only one occurrence: it lower-cases
-// keys in place, so of two case variants one silently replaces the other, and
-// its longest-prefix Get returns the dotted form over a nested one. A caller
-// that must refuse when any occurrence is set therefore cannot use v.Get or
-// v.InConfig. v.Get also returns a non-empty environment variable first.
-func configFileValues(path, key string) ([]any, error) {
+// readConfigFile returns the config file at path as written, or nil for no
+// file (path ""). It decodes the file with the yaml package and call viper's
+// own yaml codec uses, but keeps what viper's view loses: viper lower-cases
+// keys in place, so of two keys that differ only in letter case one silently
+// replaces the other (checkKeyCase refuses that), and its longest-prefix Get
+// returns one form of a key written both nested (consensus: {k: v}) and dotted
+// (consensus.k: v). A check that must see every occurrence of a key
+// (appendKeyValues) therefore cannot use v.Get or v.InConfig; v.Get also
+// returns a non-empty environment variable first.
+func readConfigFile(path string) (map[string]any, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -340,7 +348,63 @@ func configFileValues(path, key string) ([]any, error) {
 	if err := yaml.Unmarshal(b, &raw); err != nil {
 		return nil, err
 	}
-	return appendKeyValues(nil, raw, strings.ToLower(key)), nil
+	return raw, nil
+}
+
+// checkKeyCase returns an error naming the first two keys, in any mapping of
+// node (at depth `at`, "" for the top level), that differ only in letter case.
+// It walks maps and lists as viper's key lower-casing does. A non-string key is
+// named with %v, as viper names it (through cast) for every key that can spell
+// a setting.
+func checkKeyCase(node any, at string) error {
+	type entry struct {
+		name string
+		val  any
+	}
+	var entries []entry
+	switch n := node.(type) {
+	case map[string]any:
+		for k, v := range n {
+			entries = append(entries, entry{k, v})
+		}
+	case map[any]any:
+		for k, v := range n {
+			entries = append(entries, entry{fmt.Sprintf("%v", k), v})
+		}
+	case []any:
+		for i, v := range n {
+			if err := checkKeyCase(v, fmt.Sprintf("%s[%d]", at, i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+	// Sorted, so the error names the same pair on every run.
+	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	seen := make(map[string]string, len(entries))
+	for _, e := range entries {
+		lower := strings.ToLower(e.name)
+		if other, ok := seen[lower]; ok {
+			where := "at the top level"
+			if at != "" {
+				where = "under " + at
+			}
+			return fmt.Errorf("keys %q and %q %s differ only in letter case; jmdn reads keys regardless of case and would keep only one of them, ignoring the other: merge them into one", other, e.name, where)
+		}
+		seen[lower] = e.name
+	}
+	for _, e := range entries {
+		path := e.name
+		if at != "" {
+			path = at + "." + e.name
+		}
+		if err := checkKeyCase(e.val, path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // appendKeyValues appends to out every value node holds for the lower-case,
