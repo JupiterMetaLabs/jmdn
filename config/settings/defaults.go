@@ -271,7 +271,7 @@ func DefaultConfig() NodeConfig {
 			// Boundary bridging: permissive, as today. See config.go.
 			CommitteeStrictBoundary: false,
 			MaxValidators:           7, // must match config.MaxMainPeers (the voting committee size); never 0
-			P2P:                     1, // 1 = direct p2p + gossip (default, resilient); set 0 for gossip-only
+			P2P:                     0, // 0 = gossip-only (default); 1 = also send every block directly to every peer
 			// Buddy staking rewards: OPTIONAL address (empty = no reward claim);
 			// the split is off until reward_split_from_height (0 = off, the only
 			// value this release accepts). See docs/STAKING-REWARDS-DESIGN.md.
@@ -299,7 +299,7 @@ func DefaultConfig() NodeConfig {
 				AllowNewReceiverAccounts:  true,
 				BlockGossip:               true,
 				TrustSequencerCertificate: false,
-				FinalizeCertOnly:          false, // committee gets header+certificate instead of the full block; needs the whole committee on this build
+				FinalizeCertOnly:          true, // committee gets header+certificate instead of the full block; needs the whole committee on this build
 				VoteCRDTCompactK:          3,
 			},
 		},

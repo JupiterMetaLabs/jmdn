@@ -407,7 +407,7 @@ type ConsensusFlags struct {
 	EmitCommitteeBLS         bool `mapstructure:"emit_committee_bls" yaml:"emit_committee_bls"`                   // JMDN_EMIT_COMMITTEE_BLS, not-0, default on
 	AllowNewReceiverAccounts bool `mapstructure:"allow_new_receiver_accounts" yaml:"allow_new_receiver_accounts"` // JMDN_ALLOW_NEW_RECEIVER_ACCOUNTS, lenient, default on
 	BlockGossip              bool `mapstructure:"block_gossip" yaml:"block_gossip"`                               // JMDN_BLOCK_GOSSIP, lenient, default on
-	FinalizeCertOnly         bool `mapstructure:"finalize_cert_only" yaml:"finalize_cert_only"`                   // JMDN_FINALIZE_CERT_ONLY, lenient, default off
+	FinalizeCertOnly         bool `mapstructure:"finalize_cert_only" yaml:"finalize_cert_only"`                   // JMDN_FINALIZE_CERT_ONLY, lenient, default on
 	// TrustSequencerCertificate — TESTNET STOPGAP, fail-open. When on, a
 	// validator does NOT re-verify the 2f+1 committee quorum of a block it
 	// receives (live propagation, consensus broadcast, ThebeSync catch-up): the
@@ -686,20 +686,20 @@ type ConsensusSettings struct {
 	MaxValidators int `mapstructure:"max_validators" yaml:"max_validators"`
 
 	// P2P controls direct per-peer (one-to-one) block propagation over libp2p
-	// streams, IN ADDITION to the gossip mesh. Default 1 = direct + gossip both
-	// active (dedup + the per-block-hash apply lock make the double delivery
-	// safe); this is the resilient default because it does not depend solely on
-	// gossip-mesh reachability. Set to 0 for gossip-only (the mesh + FloodPublish
-	// reach the whole fleet with no redundant direct fan-out).
+	// streams, IN ADDITION to the gossip mesh. Default 0 = gossip-only: the mesh
+	// + FloodPublish reach the whole fleet, and the sequencer does not wait for a
+	// second, direct copy to every peer before its next round. 1 = direct +
+	// gossip both active (dedup + the per-block-hash apply lock make the double
+	// delivery safe). With gossip off, blocks always go direct.
 	//
 	// Applies per node: at 1 the sequencer originates the direct fan-out AND every
 	// node hop-forwards, so direct only works fleet-wide when set on all nodes.
 	// Also overridable via JMDN_DIRECT_BLOCK_PROPAGATION=1 (env forces direct on).
 	//
-	// YAML (opt into gossip-only):
+	// YAML (opt back into direct + gossip):
 	//
 	//	consensus:
-	//	  p2p: 0
+	//	  p2p: 1
 	P2P int `mapstructure:"p2p" yaml:"p2p"`
 
 	// RewardAddress is this node operator's wallet (20-byte hex, 0x-prefixed).
