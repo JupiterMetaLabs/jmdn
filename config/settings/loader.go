@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+	"go.yaml.in/yaml/v3"
 )
 
 // globalCfg holds the loaded configuration for package-level access.
@@ -284,19 +285,22 @@ var removedKeys = []removedKey{
 // empty), unless the key is offIgnored and every place that sets it holds its
 // off value; then it returns one warning per key instead. Neither IsSet nor
 // InConfig is used for the file: IsSet also reports defaults, and InConfig
-// misses a key written with no value.
+// misses a key written with no value and sees only one of several forms of the
+// key in one file (see configFileValues).
 func checkRemovedKeys(v *viper.Viper) ([]string, error) {
 	var warnings []string
 	for _, r := range removedKeys {
 		var where []string
-		present, val, err := configFileKey(v, r.key)
+		vals, err := configFileValues(v.ConfigFileUsed(), r.key)
 		if err != nil {
 			return nil, fmt.Errorf("reading %s from %s: %w", r.key, v.ConfigFileUsed(), err)
 		}
-		if present {
+		for _, val := range vals {
 			if !r.offIgnored || !switchOff(val) {
 				return nil, fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, v.ConfigFileUsed(), r.use)
 			}
+		}
+		if len(vals) > 0 {
 			where = append(where, v.ConfigFileUsed())
 		}
 		if val, ok := os.LookupEnv(r.env); ok {
@@ -312,33 +316,62 @@ func checkRemovedKeys(v *viper.Viper) ([]string, error) {
 	return warnings, nil
 }
 
-// configFileKey reports whether key is written in the config file, including
-// with no value (null), which v.InConfig does not report, and returns its value
-// from the file alone: v.Get cannot be used, as with AutomaticEnv it returns a
-// non-empty environment variable first. key must be nested (parent.leaf), as
-// every removed key is.
-func configFileKey(v *viper.Viper, key string) (present bool, val any, err error) {
-	if v.ConfigFileUsed() == "" {
-		return false, nil, nil
+// configFileValues returns every value the config file at path gives key, in
+// each form viper reads as that key: nested (consensus: {reward_split_enabled:
+// x}), dotted at a higher level (consensus.reward_split_enabled: x), and any
+// letter case of either. A key written with no value gives a nil value; no file
+// (path "") or no occurrence gives none.
+//
+// The file is decoded raw, with the yaml package and call viper's own yaml
+// codec uses, because viper's view keeps only one occurrence: it lower-cases
+// keys in place, so of two case variants one silently replaces the other, and
+// its longest-prefix Get returns the dotted form over a nested one. A caller
+// that must refuse when any occurrence is set therefore cannot use v.Get or
+// v.InConfig. v.Get also returns a non-empty environment variable first.
+func configFileValues(path, key string) ([]any, error) {
+	if path == "" {
+		return nil, nil
 	}
-	i := strings.LastIndex(key, ".")
-	if i < 0 {
-		return false, nil, fmt.Errorf("removed key %q is not nested", key)
+	b, err := os.ReadFile(path) //nolint:gosec // the file viper itself just read
+	if err != nil {
+		return nil, err
 	}
-	f := viper.New()
-	f.SetConfigFile(v.ConfigFileUsed())
-	f.SetConfigType("yaml")
-	if err := f.ReadInConfig(); err != nil {
-		return false, nil, err
+	raw := make(map[string]any)
+	if err := yaml.Unmarshal(b, &raw); err != nil {
+		return nil, err
 	}
-	// The parent section as read from the file, keys lower-cased by viper;
-	// a null leaf is kept in it, unlike in InConfig and AllSettings.
-	parent, ok := f.Get(key[:i]).(map[string]any)
-	if !ok {
-		return false, nil, nil
+	return appendKeyValues(nil, raw, strings.ToLower(key)), nil
+}
+
+// appendKeyValues appends to out every value node holds for the lower-case,
+// dot-separated key: a map entry whose lower-cased name is the whole key, or
+// one whose name is a leading part of it, searched for the rest. This mirrors
+// viper's path-prefix lookup, without stopping at the first match.
+func appendKeyValues(out []any, node any, key string) []any {
+	visit := func(name string, val any) {
+		name = strings.ToLower(name)
+		switch {
+		case name == key:
+			out = append(out, val)
+		case strings.HasPrefix(key, name+"."):
+			out = appendKeyValues(out, val, key[len(name)+1:])
+		}
 	}
-	val, present = parent[key[i+1:]]
-	return present, val, nil
+	switch m := node.(type) {
+	case map[string]any:
+		for name, val := range m {
+			visit(name, val)
+		}
+	case map[any]any:
+		// A nested map that also has a non-string key (yaml decodes such a
+		// map this way). Only its string keys can spell a part of key.
+		for name, val := range m {
+			if s, ok := name.(string); ok {
+				visit(s, val)
+			}
+		}
+	}
+	return out
 }
 
 // switchOff reports whether val is a boolean switch's off value as viper's
