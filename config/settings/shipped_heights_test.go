@@ -54,6 +54,12 @@ var mainnetHeaderAddresses = []HeaderAddressRange{{
 	ZKVM:       "0x7B6D0f267e869355D46D3407102429e260C8f7dF",
 }}
 
+// mainnetCommitteeEpochBlocks is the selection-period length mainnet runs:
+// the compiled default, which the fleet does not override. With the anchor
+// height it decides which blocks carry the committee anchor, so a different
+// value stops a node following the chain. The profiles leave the key unset.
+const mainnetCommitteeEpochBlocks = 20
+
 // The mainnet profiles, as jmdn reads them.
 var mainnetProfiles = []string{"jmdn_default.yaml", "jmdn_exchange.yaml"}
 
@@ -114,8 +120,14 @@ func TestShippedMainnetHeights(t *testing.T) {
 			t.Errorf("mainnetHeights pins %s, which this test does not read: add it to mainnetHeight", key)
 		}
 	}
+	if got := DefaultConfig().Consensus.CommitteeEpochBlocks; got != mainnetCommitteeEpochBlocks {
+		t.Errorf("compiled consensus.committee_epoch_blocks = %d, mainnet runs %d", got, mainnetCommitteeEpochBlocks)
+	}
 	for _, name := range mainnetProfiles {
 		v, c := loadShippedConsensus(t, name)
+		if c.CommitteeEpochBlocks != mainnetCommitteeEpochBlocks {
+			t.Errorf("%s: consensus.committee_epoch_blocks = %d, mainnet runs %d (leave it unset)", name, c.CommitteeEpochBlocks, mainnetCommitteeEpochBlocks)
+		}
 		for key, get := range mainnetHeight {
 			if !v.InConfig("consensus." + key) {
 				t.Errorf("%s: consensus.%s is not written out; list it with mainnet's value", name, key)
