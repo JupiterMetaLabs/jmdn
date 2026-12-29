@@ -37,8 +37,8 @@ var (
 	peerTimeouts     = make(map[string]time.Time)
 	peerTimeoutMutex sync.RWMutex
 	// immuClient       *config.PooledConnection // unused: declared but never assigned or read
-	immuClientOnce sync.Once
-	globalHost     host.Host // Add this line
+	initBlockPropagationOnce sync.Once
+	globalHost               host.Host // Add this line
 )
 
 // dedupMessageCacheCapacity bounds the exact, bounded dedup cache below
@@ -112,7 +112,7 @@ func StartBlockPropagationCleanup() {
 func InitBlockPropagation(h host.Host) error {
 	globalHost = h // Save the host reference
 	var initErr error
-	immuClientOnce.Do(func() {
+	initBlockPropagationOnce.Do(func() {
 		broadcastLogger().Info(context.Background(), "Block propagation system initialized - connections will be obtained on-demand")
 	})
 
@@ -330,9 +330,7 @@ func HandleBlockStream(stream network.Stream) {
 	// the only legitimate direct sender is the sequencer. Enforced when a
 	// sequencer is pinned. With gossip off, validators forward blocks here and
 	// the sender is a relay; the certificate gate below still applies.
-	// A legacy block (legacy follow mode) is authorized against the main
-	// sequencer in its own path instead.
-	if EnableBlockGossip && (msg.Block == nil || !IsLegacyBlock(msg.Block)) {
+	if EnableBlockGossip {
 		if ok, _ := AuthorizeBlockSender(remotePeer); !ok {
 			metrics.BlocksRejectedCounter.WithLabelValues("sender_not_sequencer", "direct").Inc()
 			broadcastLogger().Warn(context.Background(), "Dropping direct block message not sent by the pinned sequencer",
@@ -398,13 +396,6 @@ func prepareReceivedBlock(msg config.BlockMessage) {
 // direct-stream re-flood; the fail-closed security gate is identical regardless
 // of transport.
 func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forward bool) {
-	// Legacy follow mode (migration from main): legacy blocks from the main
-	// sequencer take their own gate. See legacy_follow.go.
-	if msg.Type == "zkblock" && msg.Block != nil && IsLegacyBlock(msg.Block) {
-		handleLegacyBlockMessage(msg, remotePeer)
-		return
-	}
-
 	// Certificate-only finalize (sender: BroadcastBlockToEveryNodeWithExtraData
 	// with FinalizeCertOnly): the envelope carries the header + committee
 	// certificate but no proof. Substitute the full proposal this node cached at

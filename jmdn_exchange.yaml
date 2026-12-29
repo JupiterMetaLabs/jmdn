@@ -56,6 +56,7 @@ binds:
 # ── 5. Database ──────────────────────────────────────────────────────────────
 database:
   # ThebeDB is embedded (BadgerDB KV + SQL projection) — no address/credentials.
+  # redis: no longer read by jmdn; kept for the install tooling.
   redis:
     # Docker: "redis:6379" — the Redis container's Docker DNS name and port.
     # Bare-metal: "127.0.0.1:6379"

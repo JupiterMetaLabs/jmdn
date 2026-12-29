@@ -1,14 +1,29 @@
 package messaging
 
 import (
+	"crypto/rand"
 	"testing"
 
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"gossipnode/config"
 	"gossipnode/metrics"
 )
+
+func testPeerID(t *testing.T) peer.ID {
+	t.Helper()
+	priv, _, err := libp2pcrypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 func withPinnedSequencerID(t *testing.T, pin string) {
 	t.Helper()

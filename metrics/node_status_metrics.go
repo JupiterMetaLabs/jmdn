@@ -29,9 +29,7 @@ var blockHeight atomic.Uint64
 // is the tip consensus builds on (a live block is admitted at marker+1), and
 // it is the only signal for blocks committed without a live apply in this
 // process (tip repair, the boot seed). Every marker writer in this build
-// advances it only after the block's apply+store succeeded; the one writer
-// that stores without applying (the retired FastSync DataSync writer,
-// DB_OPs/Nodeinfo/thebe_data_writer.go) has no caller. docs/metrics.md.
+// advances it only after the block's apply+store succeeded. docs/metrics.md.
 var BlockHeightGauge = factory.NewGaugeFunc(prometheus.GaugeOpts{
 	Name: "jmdn_block_height",
 	Help: "Committed tip of this node: the highest block it has applied, or the latest_block committed-tip marker, whichever is higher; seeded from the stored tip at boot",

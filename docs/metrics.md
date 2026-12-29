@@ -34,7 +34,7 @@ The process start time is `process_start_time_seconds` from the process collecto
 
 `jmdn_block_height` is the node's **committed tip**: the highest block it has applied in this process, or the `latest_block` marker, whichever is higher. It follows the marker as well as the applies because the marker is the tip the node's consensus builds on (a live block is admitted at marker + 1), and because some blocks are committed without a live apply in this process: tip repair (blocks applied in an earlier run whose marker write failed) and the boot seed.
 
-Every path in this build that advances the marker does so only after the block's apply and store succeeded: the live receive path, the sequencer's own commit, ThebeSync catch-up, legacy follow, and tip repair (which advances only over stored blocks whose transactions are all marked applied). The one marker writer that stores blocks without applying them, the retired FastSync DataSync writer (`DB_OPs/Nodeinfo/thebe_data_writer.go`), is not reachable: it runs only from the FastSync library's DataSync pull, which nothing in jmdn calls (FastsyncV2 is registered serve-only, on the sequencer with `fastsync.serve_legacy`). If a marker writer like it were ever used again, `jmdn_block_height` would follow the marker, which is still the tip the node's consensus uses, so a stalled value still means the node is not advancing.
+Every path in this build that advances the marker does so only after the block's apply and store succeeded: the live receive path, the sequencer's own commit, ThebeSync catch-up, and tip repair (which advances only over stored blocks whose transactions are all marked applied).
 
 ### `phase` values
 

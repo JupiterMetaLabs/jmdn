@@ -102,10 +102,9 @@ root to the seed node and compares them with the seed node's view (with no
 seed node configured, it samples peers instead); with `fastsync.enable_catchup` also set (never on the sequencer), it
 triggers catch-up when the node falls behind. The shipped configs set
 `fastsync.enabled: false`; on mainnet it is switched on so nodes report their
-height and state root to the seed node. `FastsyncV2/` is the legacy FastSync
-engine, kept only to serve nodes on older releases
-(`fastsync.serve_legacy`, off by default); it will be retired in an upcoming
-release.
+height and state root to the seed node. ThebeSync (`/fastsync/v4`) is the
+only block sync protocol; the older FastSync engine that served `/fastsync/v1`
+has been removed.
 
 ## Consensus details
 
@@ -135,7 +134,7 @@ release.
 | Networking | `node/`, `Pubsub/`, `messaging/`, `blockgossip/` |
 | Consensus | `Sequencer/`, `AVC/`, `consensus/`, `internal/roundlock/`, `internal/votecheck/`, `internal/proposalguard/`, `internal/sequencerid/` |
 | Validation | `Security/`, `consensushash/` |
-| State and sync | `DB_OPs/`, `thebesync/`, `FastsyncV2/`, `internal/syncmonitor/`, `l1finality/` |
+| State and sync | `DB_OPs/`, `thebesync/`, `internal/syncmonitor/`, `l1finality/` |
 | Execution | `SmartContract/`, `execbridge/` |
 | APIs | `gETH/` (JSON-RPC 8545, WebSocket 8546), `Block/` (HTTP + gRPC), `explorer/`, `CLI/`, `DID/`, `txstatus/` |
 | Peer registry | `seednode/` (registration, committee snapshots, reputation push), `internal/reputation/` |

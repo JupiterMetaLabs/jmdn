@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,6 +140,9 @@ func Load() (*NodeConfig, error) {
 	if err := refuseRemovedKeys(v); err != nil {
 		return nil, err
 	}
+	if err := refuseLegacyFollow(v); err != nil {
+		return nil, err
+	}
 
 	// 6. Unmarshal into struct
 	cfg := DefaultConfig()
@@ -235,6 +239,30 @@ func refuseRemovedKeys(v *viper.Viper) error {
 		}
 		if _, ok := os.LookupEnv(r.env); ok {
 			return fmt.Errorf("environment variable %s (%s) is no longer supported: remove it and set %s", r.env, r.key, r.use)
+		}
+	}
+	return nil
+}
+
+// legacyFollowEnabledKey and legacyFollowEnabledEnv turned on legacy follow
+// mode, which this release no longer has.
+const (
+	legacyFollowEnabledKey = "consensus.legacy_follow.enabled"
+	legacyFollowEnabledEnv = "JMDN_CONSENSUS_LEGACY_FOLLOW_ENABLED"
+)
+
+// refuseLegacyFollow stops the node when legacy follow mode is still switched
+// on, in the config file or the environment. Such a node would otherwise run
+// without it and stop applying the blocks it was following. The rest of the
+// consensus.legacy_follow block, and enabled: false, are ignored, so configs
+// copied from earlier shipped files keep working.
+func refuseLegacyFollow(v *viper.Viper) error {
+	if v.InConfig(legacyFollowEnabledKey) && v.GetBool(legacyFollowEnabledKey) {
+		return fmt.Errorf("%s: true in %s is no longer supported: legacy follow mode was removed; set it to false or delete the consensus.legacy_follow block", legacyFollowEnabledKey, v.ConfigFileUsed())
+	}
+	if raw, ok := os.LookupEnv(legacyFollowEnabledEnv); ok {
+		if on, err := strconv.ParseBool(strings.TrimSpace(raw)); err != nil || on {
+			return fmt.Errorf("environment variable %s=%q is no longer supported: legacy follow mode was removed; unset it", legacyFollowEnabledEnv, raw)
 		}
 	}
 	return nil
@@ -403,10 +431,6 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.vote_period_slack", d.Consensus.VotePeriodSlack)
 	v.SetDefault("consensus.period_cap_raise_from_height", d.Consensus.PeriodCapRaiseFromHeight)
 	v.SetDefault("consensus.new_recipient_gas_from_height", d.Consensus.NewRecipientGasFromHeight)
-	v.SetDefault("consensus.legacy_follow.enabled", d.Consensus.LegacyFollow.Enabled)
-	v.SetDefault("consensus.legacy_follow.main_sequencer", d.Consensus.LegacyFollow.MainSequencer)
-	v.SetDefault("consensus.legacy_follow.until_height", d.Consensus.LegacyFollow.UntilHeight)
-	v.SetDefault("consensus.legacy_follow.catch_up_interval", d.Consensus.LegacyFollow.CatchUpInterval)
 	v.SetDefault("consensus.evm_unstamped_account_revert_height", d.Consensus.EVMUnstampedAccountRevertHeight)
 	v.SetDefault("consensus.contract_value_rules_height", d.Consensus.ContractValueRulesHeight)
 	v.SetDefault("consensus.tx_gas_rules_height", d.Consensus.TxGasRulesHeight)
