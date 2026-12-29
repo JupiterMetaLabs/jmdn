@@ -258,18 +258,39 @@ if ! done_phase 03-deps || ! done_phase 07-config; then
   python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' "$CANARY_YAML" || die "$CANARY_YAML does not parse"
   heights=$(EXPECT="$EXPECT_CONSENSUS" python3 - "$CANARY_YAML" <<'PY'
 import os, sys, yaml
-c = (yaml.safe_load(open(sys.argv[1])) or {}).get("consensus") or {}
+
+def values(node, key):
+    # Every value the template gives key, in each form jmdn reads as that key
+    # (config/settings/loader.go configFileValues): nested (consensus: {k: v}),
+    # dotted at a higher level (consensus.k: v), and any letter case of either.
+    out = []
+    if isinstance(node, dict):
+        for name, val in node.items():
+            if not isinstance(name, str):
+                continue
+            name = name.lower()
+            if name == key:
+                out.append(val)
+            elif key.startswith(name + "."):
+                out += values(val, key[len(name) + 1:])
+    return out
+
+doc = yaml.safe_load(open(sys.argv[1])) or {}
+if not isinstance(doc, dict):
+    sys.exit("the template is not a yaml mapping")
 bad = []
 for pair in os.environ["EXPECT"].split():
     key, want = pair.split("=", 1)
-    got = c.get(key, 0)
-    if str(got) != want:
-        bad.append(f"consensus.{key}: template has {got!r}, this release needs {want}")
+    # Absent means the code default, 0. Every occurrence must match: with
+    # several, jmdn keeps only one of them.
+    for got in values(doc, "consensus." + key.lower()) or [0]:
+        if str(got) != want:
+            bad.append(f"consensus.{key}: template has {got!r}, this release needs {want}")
 # Removed keys (config/settings/loader.go removedKeys): jmdn refuses to start
 # with them set to true and warns on every start when they are false, so the
-# template must not carry them at all.
+# template must not carry them at all, in any form.
 for key, use in (("reward_split_enabled", "reward_split_from_height"),):
-    if key in c:
+    if values(doc, "consensus." + key):
         bad.append(f"consensus.{key}: removed (jmdn refuses to start when it is true, and warns when it is false); remove it and use consensus.{use}")
 print("\n".join(bad))
 PY
