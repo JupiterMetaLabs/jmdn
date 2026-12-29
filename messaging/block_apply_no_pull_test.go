@@ -5,7 +5,7 @@ package messaging
 // plain transfer), and the read had no deadline. A connected peer that accepted
 // the pull stream and never answered froze block apply. The pull never served
 // execution (it wrote sharedKVStore; IsContractTx reads cas.KV()), so the pull
-// client is gone and neither the v3 nor the legacy-follow apply path pulls.
+// client is gone and the apply path does not pull.
 
 import (
 	"context"
@@ -14,13 +14,10 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 
 	"gossipnode/config"
-	"gossipnode/config/GRO"
-	GROHelper "gossipnode/messaging/common"
 )
 
 // silentPullPeer connects a peer that accepts contract-pull streams, counts
@@ -76,41 +73,6 @@ func TestPrepareReceivedBlock_OpensNoContractPull(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // let any stray stream reach the peer
 	if n := atomic.LoadInt32(opened); n != 0 {
 		t.Fatalf("the apply path opened %d contract-pull stream(s); it must not touch the network", n)
-	}
-}
-
-// The legacy-follow apply path (#276) pulled the same way before applying a
-// legacy block from the main sequencer. It must not touch the network either.
-func TestHandleLegacyBlockMessage_OpensNoContractPull(t *testing.T) {
-	resetEquivocation()
-	t.Cleanup(resetEquivocation)
-	if BlockPropagationLocalGRO == nil { // started at boot on a node
-		g, err := GROHelper.InitializeGRO(GRO.BlockPropagationLocal)
-		if err != nil {
-			t.Fatal(err)
-		}
-		BlockPropagationLocalGRO = g
-	}
-	main := testPeerID(t)
-	withLegacyFollow(t, true, main, 0)
-	victim := newLoopbackHost(t)
-	prevHost := getHostInstance()
-	SetHostInstance(victim)
-	t.Cleanup(func() { SetHostInstance(prevHost) })
-	opened, _ := silentPullPeer(t, victim)
-
-	key, _ := crypto.GenerateKey()
-	b := mainBlock(t, 60, signedTx(t, key, 0)) // an ordinary EIP-1559 transfer
-	if !IsLegacyBlock(b) {
-		t.Fatal("test premise: the block is not handled by the legacy rules")
-	}
-	HandleReceivedBlockMessage(config.BlockMessage{Type: "zkblock", Data: map[string]string{}, Block: b}, main.String(), true)
-	if !isMessageProcessed(legacyBlockDedupID(b)) {
-		t.Fatal("test premise: the legacy gate did not admit the block, so its apply goroutine never ran")
-	}
-	time.Sleep(500 * time.Millisecond) // let the apply goroutine reach the network if it would
-	if n := atomic.LoadInt32(opened); n != 0 {
-		t.Fatalf("the legacy apply path opened %d contract-pull stream(s); it must not touch the network", n)
 	}
 }
 

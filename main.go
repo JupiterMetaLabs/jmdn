@@ -47,7 +47,6 @@ import (
 	"gossipnode/CA/tlsca"
 	cli "gossipnode/CLI"
 	"gossipnode/DB_OPs"
-	NodeInfo "gossipnode/DB_OPs/Nodeinfo"
 	"gossipnode/DB_OPs/backend"
 	"gossipnode/DB_OPs/cassata"
 	"gossipnode/DB_OPs/contractDB"
@@ -55,7 +54,6 @@ import (
 	"gossipnode/DB_OPs/thebegateway"
 	"gossipnode/DB_OPs/thebeprofile"
 	"gossipnode/DID"
-	"gossipnode/FastsyncV2"
 	"gossipnode/Pubsub"
 	"gossipnode/Security"
 	"gossipnode/Sequencer"
@@ -84,7 +82,6 @@ import (
 	"gossipnode/thebesync"
 
 	ion "github.com/JupiterMetaLabs/ion"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/libp2p/go-libp2p/core/host"
 	_ "github.com/mattn/go-sqlite3"
@@ -132,14 +129,6 @@ func goMaybeTracked(
 	}
 	return localMgr.Go(threadName, fn, opts...)
 }
-
-// Global variables for easier access
-var (
-	// legacyFastsyncServer retains the FastsyncV2 /fastsync/v1 serving engine when
-	// serve_legacy=true (sequencer only), keeping its stream handlers alive.
-	// Write-only by design (held for lifetime, never read).
-	legacyFastsyncServer *FastsyncV2.FastsyncV2 //nolint:unused // retained on purpose, see comment
-)
 
 // Global connection pools
 var (
@@ -213,7 +202,11 @@ func stopEarly(ctx context.Context, name string) (context.Context, func()) {
 	return sctx, served
 }
 
-func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPort int, chainID int, smartRPC int, mon *syncmonitor.Monitor) {
+// contractsReadyTimeout bounds how long start-up waits for the in-process
+// Smart Contract service before starting the JSON-RPC servers anyway.
+const contractsReadyTimeout = 30 * time.Second
+
+func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPort int, chainID int, mon *syncmonitor.Monitor) {
 	if MainLM == nil {
 		if logger := mainLogger(); logger != nil {
 			logger.Error(context.Background(), "MainLM not initialized. Call initAppandLocalGRO() first", nil)
@@ -226,7 +219,7 @@ func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPor
 			logger.Info(ctx, "Starting facade server")
 		}
 
-		handler := rpc.NewHandlers(Service.NewService(chainID, smartRPC))
+		handler := rpc.NewHandlers(Service.NewService(chainID))
 		httpServer := rpc.NewHTTPServer(handler)
 		if cas != nil {
 			httpServer = httpServer.WithCassata(cas)
@@ -265,15 +258,15 @@ func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPor
 	}
 }
 
-func StartWSServer(bindAddr string, port int, chainID int, smartRPC int) {
+func StartWSServer(bindAddr string, port int, chainID int) {
 	if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.WSServerThread, func(ctx context.Context) error {
 		if logger := mainLogger(); logger != nil {
 			logger.Info(ctx, "Starting WSServer")
 		}
 		// Get the Http Server
-		HTTPServer := rpc.NewHandlers(Service.NewService(chainID, smartRPC))
+		HTTPServer := rpc.NewHandlers(Service.NewService(chainID))
 
-		WSServer := rpc.NewWSServer(HTTPServer, Service.NewService(chainID, smartRPC))
+		WSServer := rpc.NewWSServer(HTTPServer, Service.NewService(chainID))
 		sctx, served := stopEarly(ctx, "ws rpc")
 		defer served()
 		if err := WSServer.ServeWithContext(sctx, fmt.Sprintf("%s:%d", bindAddr, port)); err != nil {
@@ -806,7 +799,7 @@ func main() {
 	_ = flag.Int("geth", 0, "Deprecated and ignored: the gETH gRPC server was removed")
 	gETHFacade := flag.Int("facade", 8545, "gETH Facade server address")
 	gETHWSServer := flag.Int("ws", 8546, "gETH WSServer address")
-	smartRPC := flag.Int("smart", 15056, "Smart Contract gRPC server address")
+	smartRPC := flag.Int("smart", 0, "Ignored: the Smart Contract service runs in-process and opens no port")
 	chainID := flag.Int("chainID", 7000700, "Chain ID for the blockchain network")
 	explorerAPIKey := flag.String("explorer-api-key", "", "Explorer API key")
 	jwtSecret := flag.String("jwt-secret", "", "JWT secret")
@@ -878,7 +871,12 @@ func main() {
 		case "ws":
 			cfg.Ports.WS = *gETHWSServer
 		case "smart":
-			cfg.Ports.Smart = *smartRPC
+			// The Smart Contract service no longer listens on a port; the flag
+			// is accepted so existing service units keep starting.
+			_ = *smartRPC
+			if l := mainLogger(); l != nil {
+				l.Warn(context.Background(), "-smart is ignored: the Smart Contract service runs in-process and opens no port")
+			}
 		case "chainID":
 			cfg.Network.ChainID = *chainID
 		case "explorer-api-key":
@@ -927,6 +925,13 @@ func main() {
 	}
 	if err := cfg.ValidateDBCredentials(); err != nil {
 		fmt.Printf("Refusing to start: %v\n", err)
+		os.Exit(1)
+	}
+	// jmdt_getDID registry lookups (rpc.did_registries or
+	// JMDN_RPC_DID_REGISTRIES): a bad issuer or address stops the node instead
+	// of silently turning the lookup off. The error names the source.
+	if err := cfg.ValidateDIDRegistries(); err != nil {
+		mainLogger().Error(context.Background(), "Refusing to start: invalid DID registry setting", err)
 		os.Exit(1)
 	}
 	// Buddy staking rewards: the reward address is optional, but a NON-empty one
@@ -1682,23 +1687,6 @@ func main() {
 	// synchronously by the gateway at block apply). The former SQLite
 	// tx-address index and its hand-maintained account counter were retired.
 
-	// ── Account Sync Worker (Redis Stream) ───────────────────────────────────
-	// WriteAccounts and BatchUpdateAccounts enqueue to a Redis Stream and return
-	// immediately, decoupling callers from synchronous DB commit latency.
-	// The worker drains the stream and writes batches to ThebeDB asynchronously.
-	// Required before FastsyncV2 starts — it calls WriteAccounts during sync.
-	if cfg.Database.Redis.URL == "" {
-		log.Warn().Msg("[AccountSyncWorker] database.redis.url not configured — WriteAccounts/BatchUpdateAccounts will fall back to synchronous direct ThebeDB writes (no async queue); set url in jmdn.yaml or JMDN_DATABASE_REDIS_URL to enable the async Redis-backed path")
-	} else {
-		redisClient := redis.NewClient(&redis.Options{
-			Addr:     cfg.Database.Redis.URL,
-			Password: cfg.Database.Redis.Password,
-		})
-		accountStreamer := NodeInfo.NewRedisStreamer(redisClient)
-		NodeInfo.StartAccountSyncWorker(logger_ctx, accountStreamer, NodeInfo.DefaultWorkerConfig())
-		log.Info().Str("redis_url", cfg.Database.Redis.URL).Msg("[accountqueue] installed — WriteAccounts is now async, worker starts lazily")
-	}
-
 	// Discover Yggdrasil address BEFORE creating the node
 	fmt.Println("Discovering Yggdrasil address...")
 	ipv6, err := helper.GetTun0GlobalIPv6()
@@ -1958,47 +1946,10 @@ func main() {
 	// process-wide ThebeHandle (DB_OPs.SetGlobalHandle above); helpers
 	// take a nil conn and resolve getHandle(nil) internally.
 
-	// Legacy follow mode (migration from main): keep this node applying the
-	// mainnet sequencer's blocks until the cutover. See messaging/legacy_follow.go.
-	if cfg.Consensus.LegacyFollow.Enabled {
-		follower, lerr := thebesync.NewLegacyFollower(n.Host, cfg.Consensus.LegacyFollow)
-		if lerr != nil {
-			fmt.Fprintf(os.Stderr, "FATAL legacy follow: %v\n", lerr) //nolint:forbidigo // CLI output: fatal boot error printed before exit; the logger may not be up yet.
-			os.Exit(1)
-		}
-		messaging.SetLegacyCatchUpNudge(follower.Nudge)
-		if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.LegacyFollowThread, func(ctx context.Context) error {
-			follower.Run(ctx)
-			return nil
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "FATAL legacy follow: could not start: %v\n", err) //nolint:forbidigo // CLI output: fatal boot error printed before exit.
-			os.Exit(1)
-		}
-		if logger := mainLogger(); logger != nil {
-			logger.Info(context.Background(), "[legacy-follow] following the main-branch sequencer",
-				ion.String("main_sequencer", cfg.Consensus.LegacyFollow.MainSequencer),
-				ion.Uint64("until_height", cfg.Consensus.LegacyFollow.UntilHeight))
-		}
-	}
-
-	// Sync engine: ThebeSync (FastSync v4). FastsyncV2 is retired — serving is via
+	// Sync engine: ThebeSync (FastSync v4). Serving is via
 	// the thebesync handlers registered in node.go, catch-up via thebesync.CatchUp.
 	if !cfg.FastSync.Enabled {
 		log.Info().Msg("[Sync] disabled by config — sync monitor not started")
-	}
-
-	// Legacy interop: register the retired FastsyncV2 (/fastsync/v1) SERVING
-	// handlers so legacy ImmuDB + old-FastSync nodes can still pull. Set
-	// serve_legacy=true ONLY on the sequencer — the sole authoritative source
-	// legacy nodes sync from. Serve-only: this path never pulls. The engine object
-	// is retained so its stream handlers stay live for the node's lifetime.
-	if cfg.FastSync.ServeLegacy {
-		if legacyServer, err := FastsyncV2.NewFastsyncV2(ctx, n.Host, cfg.FastSync.SyncTimeout); err != nil {
-			log.Error().Err(err).Msg("[FastSync-legacy] failed to register /fastsync/v1 serving handlers")
-		} else {
-			legacyFastsyncServer = legacyServer
-			log.Info().Msg("[FastSync-legacy] serving /fastsync/v1 for legacy ImmuDB nodes (sequencer)")
-		}
 	}
 
 	// SeedMonitor: every node with sync enabled reports its Merkle root to the
@@ -2747,18 +2698,23 @@ func main() {
 		}
 	}
 
-	// Start integrated Smart Contract server if port > 0
-	if cfg.Ports.Smart > 0 {
-		if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.SmartContractThread, func(ctx context.Context) error {
-			mainLogger().Info(context.Background(), "Starting integrated Smart Contract gRPC server", ion.Int("port", cfg.Ports.Smart))
-			didAddr := fmt.Sprintf("%s:%d", cfg.Binds.DID, cfg.Ports.DID)
-			if err := SmartContract.StartIntegratedServer(ctx, cfg.Ports.Smart, cfg.Network.ChainID, didAddr, cfg.Ports.BlockGen, cas); err != nil {
-				mainLogger().Error(context.Background(), "Failed to start Smart Contract integrated server", err)
-			}
-			return nil
-		}); err != nil {
-			mainLogger().Error(context.Background(), "Failed to start GRO goroutine", err, ion.String("thread", GRO.SmartContractThread))
+	// Start the integrated Smart Contract service. It runs in-process (no
+	// listener) and the JSON-RPC servers call it through client.Default, so
+	// they are started only after it has finished initialising (below).
+	contractsReady := make(chan struct{})
+	var contractsReadyOnce sync.Once
+	markContractsReady := func() { contractsReadyOnce.Do(func() { close(contractsReady) }) }
+	if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.SmartContractThread, func(ctx context.Context) error {
+		defer markContractsReady()
+		mainLogger().Info(context.Background(), "Starting integrated Smart Contract service (in-process)")
+		didAddr := fmt.Sprintf("%s:%d", cfg.Binds.DID, cfg.Ports.DID)
+		if err := SmartContract.StartIntegrated(ctx, cfg.Network.ChainID, didAddr, cfg.Ports.BlockGen, cas, markContractsReady); err != nil {
+			mainLogger().Error(context.Background(), "Failed to start Smart Contract integrated service", err)
 		}
+		return nil
+	}); err != nil {
+		mainLogger().Error(context.Background(), "Failed to start GRO goroutine", err, ion.String("thread", GRO.SmartContractThread))
+		markContractsReady()
 	}
 
 	// Register with seed node gRPC if URL is provided
@@ -2833,6 +2789,15 @@ func main() {
 		PullAllowed:     cfg.FastSync.EnablePulling,
 	}
 
+	// The JSON-RPC servers answer contract calls through the in-process
+	// Smart Contract client; wait (bounded) until it is registered.
+	select {
+	case <-contractsReady:
+	case <-time.After(contractsReadyTimeout):
+		mainLogger().Warn(context.Background(), "Smart Contract service not ready; JSON-RPC contract methods return an error until it is",
+			ion.String("waited", contractsReadyTimeout.String()))
+	}
+
 	if cfg.Ports.Facade > 0 {
 		fmt.Printf("Starting gETH Facade server on port %d\n", cfg.Ports.Facade)
 		StartFacadeServer(
@@ -2841,14 +2806,13 @@ func main() {
 			cfg.Binds.ThebeDebug,
 			cfg.Ports.ThebeDebug,
 			cfg.Network.ChainID,
-			cfg.Ports.Smart,
 			syncMonitor,
 		)
 	}
 
 	if cfg.Ports.WS > 0 {
 		fmt.Printf("Starting gETH WSServer on port %d\n", cfg.Ports.WS)
-		StartWSServer(cfg.Binds.WS, cfg.Ports.WS, cfg.Network.ChainID, cfg.Ports.Smart)
+		StartWSServer(cfg.Binds.WS, cfg.Ports.WS, cfg.Network.ChainID)
 	}
 
 	// Startup is complete and every long-lived resource is registered. From

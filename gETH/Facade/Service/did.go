@@ -29,10 +29,21 @@ var didAddressRe = regexp.MustCompile(`:(0[xX][0-9a-fA-F]{40})$`)
 var accountByAddressFn = DB_OPs.GetAccountCtx
 
 // DIDAccount implements jmdt_getDID. It reads the account by the address the
-// DID ends in, then answers only if that account's stored DID is this DID
-// (compared without case, as DB_OPs.GetAccountByDID compares). A DID that does
-// not end in an address, or a missing or different account, is (nil, nil);
-// any other read failure is returned.
+// DID ends in and answers if that account's stored DID is this DID (compared
+// without case, as DB_OPs.GetAccountByDID compares). For did:jmdt:<issuer>:...
+// with a registry in rpc.did_registries it also asks that registry
+// (lookupRegistry):
+//
+//   - account row holds the DID: the row's answer, Deactivated when the
+//     registry reports it revoked;
+//   - only the registry holds it: the registry's answer (EIP-55 DID, address,
+//     accountType "did", the contract's times);
+//   - neither: (nil, nil).
+//
+// A DID that does not end in an address, or a missing or different account
+// with no registry entry, is (nil, nil); any read or registry failure is
+// returned, never answered as nil. Issuers without a registry cost no
+// contract call.
 //
 // It does not use DB_OPs.GetAccountByDID: that query's
 // LOWER(did_address) = ... OR LOWER(address) = ... has no index for its DID
@@ -42,7 +53,41 @@ func (s *ServiceImpl) DIDAccount(ctx context.Context, did string) (*Types.DIDRec
 	if m == nil {
 		return nil, nil
 	}
-	acct, err := accountByAddressFn(ctx, common.HexToAddress(m[1]))
+	rowRec, err := accountRowDID(ctx, did, common.HexToAddress(m[1]))
+	if err != nil {
+		return nil, err
+	}
+	reg, ok := registryFor(did)
+	if !ok {
+		return rowRec, nil
+	}
+	entry, err := s.lookupRegistry(ctx, reg)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case rowRec != nil:
+		rowRec.Deactivated = entry != nil && entry.revoked
+		return rowRec, nil
+	case entry != nil:
+		return &Types.DIDRecord{
+			DID:         reg.canonical,
+			Address:     reg.address.Hex(),
+			AccountType: "did",
+			Created:     entry.created,
+			Updated:     entry.updated,
+			Deactivated: entry.revoked,
+		}, nil
+	default:
+		return nil, nil
+	}
+}
+
+// accountRowDID is the account-row answer: the record when the account at
+// addr holds exactly this DID (without case), nil when there is no account or
+// it holds another DID, or the read error.
+func accountRowDID(ctx context.Context, did string, addr common.Address) (*Types.DIDRecord, error) {
+	acct, err := accountByAddressFn(ctx, addr)
 	if err != nil {
 		if DB_OPs.IsNotFound(err) {
 			return nil, nil

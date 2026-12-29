@@ -45,7 +45,7 @@ Notes:
 - **Validation (`Security/`, `messaging/`)**: canonical block-hash / transaction-root
   recomputation, transaction value checks, and certificate verification on the receive
   path.
-- **State (`DB_OPs/`, `thebesync/`, `FastsyncV2/`)**: ThebeDB-backed account and block state,
+- **State (`DB_OPs/`, `thebesync/`)**: ThebeDB-backed account and block state,
   crash-safe transaction application markers, an equivocation record store, a sync
   anchor, and state synchronization between peers.
 - **Interfaces (`Block/`, `gETH/`, `CLI/`, `DID/`, `CA/`, `Mempool/`)**: block/tx

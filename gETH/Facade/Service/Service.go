@@ -25,26 +25,50 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ServiceImpl implements the Service interface
 type ServiceImpl struct {
-	ChainIDValue      int
-	SmartContractPort int
-	scClient          *client.Client
+	ChainIDValue int
+	// scClient, when set, is used instead of the node's in-process contract
+	// client (client.Default); tests set it.
+	scClient *client.Client
 }
 
-// NewService creates a new service implementation
-func NewService(chainID int, smartRPC int) Service {
-	scClient, err := client.NewClient(fmt.Sprintf("localhost:%d", smartRPC))
-	if err != nil {
-		logger().Error(context.Background(), "Failed to connect to SmartContract gRPC server", err)
+// NewService creates a new service implementation. Contract methods
+// (eth_call, eth_estimateGas, eth_getCode, eth_getStorageAt, solc_compile)
+// use the in-process contract client the node registers at start-up.
+func NewService(chainID int) Service {
+	return &ServiceImpl{ChainIDValue: chainID}
+}
+
+// errContractsUnavailable is returned by every contract method while the
+// in-process contract client is not registered (before start-up finishes,
+// when the contract service failed to start, or after shutdown).
+var errContractsUnavailable = errors.New("SmartContract client not initialized")
+
+// errContractCodeRead is returned when a contract-code read fails for a reason
+// other than "no code"; the cause is logged, not sent to the RPC caller.
+var errContractCodeRead = errors.New("contract code could not be read")
+
+// errCodeRequestEnded is returned when the caller cancelled, or ran out of its
+// own time, before the contract code was read. It does not carry the context
+// error's text: the RPC layer takes "context deadline exceeded" for a failure
+// of this node and logs it at ERROR (rpc.publicErrorMessage).
+var errCodeRequestEnded = errors.New("request ended before the contract code was read")
+
+// contractReadTimeout is this node's own limit on GetCode and EstimateGas; a
+// variable for tests.
+var contractReadTimeout = 10 * time.Second
+
+// contracts returns the contract client, or nil while none is registered.
+func (s *ServiceImpl) contracts() *client.Client {
+	if s.scClient != nil {
+		return s.scClient
 	}
-	return &ServiceImpl{
-		ChainIDValue:      chainID,
-		SmartContractPort: smartRPC,
-		scClient:          scClient,
-	}
+	return client.Default()
 }
 
 func (s *ServiceImpl) GetChainIDValue() *big.Int {
@@ -66,7 +90,11 @@ func (s *ServiceImpl) ChainID(ctx context.Context) (*big.Int, error) {
 }
 
 func (s *ServiceImpl) CompileSolidity(ctx context.Context, source string, optimize bool, runs uint32) (*SolcCompileResult, error) {
-	resp, err := s.scClient.CompileContract(ctx, &smartcontractpb.CompileRequest{
+	sc := s.contracts()
+	if sc == nil {
+		return nil, errContractsUnavailable
+	}
+	resp, err := sc.CompileContract(ctx, &smartcontractpb.CompileRequest{
 		SourceCode:   source,
 		Optimize:     optimize,
 		OptimizeRuns: runs,
@@ -891,8 +919,9 @@ func (s *ServiceImpl) GetLogs(ctx context.Context, q Types.FilterQuery) ([]Types
 
 // Call implements the Service interface - calls smart contract via gRPC
 func (s *ServiceImpl) Call(ctx context.Context, msg Types.CallMsg, block *big.Int) ([]byte, error) {
-	if s.scClient == nil {
-		return nil, fmt.Errorf("SmartContract client not initialized")
+	sc := s.contracts()
+	if sc == nil {
+		return nil, errContractsUnavailable
 	}
 
 	if msg.To == "" {
@@ -904,7 +933,7 @@ func (s *ServiceImpl) Call(ctx context.Context, msg Types.CallMsg, block *big.In
 	// Simulate with the call's value and gas, as go-ethereum does: a payable
 	// function previewed with value 0 fails its msg.value check. Nothing is
 	// committed (the SmartContract service discards the StateDB).
-	resp, err := s.scClient.ExecuteContract(ctx, caller, contractAddr, msg.Data, callOptions(msg, callGasLimit(msg.Gas)))
+	resp, err := sc.ExecuteContract(ctx, caller, contractAddr, msg.Data, callOptions(msg, callGasLimit(msg.Gas)))
 	if err != nil {
 		return nil, fmt.Errorf("smart contract call failed: %v", err)
 	}
@@ -939,7 +968,7 @@ func callGasLimit(gas *big.Int) uint64 {
 // EstimateGas UNITS!! implements the Service interface - estimates gas needed for a transaction
 func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint64, error) {
 	// Create a new context with timeout for this operation
-	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	opCtx, cancel := context.WithTimeout(ctx, contractReadTimeout)
 	defer cancel()
 
 	const blockGasLimit = uint64(30_000_000)
@@ -961,7 +990,15 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 	isCreate := msg.To == ""
 	isContractCall := false
 	if !isCreate {
-		if code, cerr := s.GetCode(opCtx, msg.To, nil); cerr == nil && code != "" && code != "0x" {
+		// ctx, not opCtx: GetCode sets the same limit itself, and tells this
+		// node's limit from the caller's by the context it is given.
+		code, cerr := s.GetCode(ctx, msg.To, nil)
+		if cerr != nil {
+			// The code could not be read, so a contract cannot be told from a
+			// plain account; do not estimate a contract call as a transfer.
+			return 0, cerr
+		}
+		if code != "" && code != "0x" {
 			isContractCall = true
 		}
 	}
@@ -982,8 +1019,9 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 	// read-only path eth_call uses) to get REAL execution gas — the old code
 	// returned intrinsic-only, so MetaMask under-funded contract calls and they
 	// execute-failed.
-	if s.scClient == nil {
-		return 0, fmt.Errorf("SmartContract client not initialized")
+	sc := s.contracts()
+	if sc == nil {
+		return 0, errContractsUnavailable
 	}
 	caller := common.FromHex(msg.From)
 	var contractAddr []byte
@@ -992,7 +1030,7 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 	}
 	// Forward value: payable calls (e.g. vault.deposit{value: x}) must be
 	// estimated with the value they will carry, or msg.value checks revert.
-	resp, err := s.scClient.EstimateGas(opCtx, caller, contractAddr, msg.Data, msg.Value)
+	resp, err := sc.EstimateGas(opCtx, caller, contractAddr, msg.Data, msg.Value)
 	if err != nil {
 		return 0, fmt.Errorf("gas estimation failed: %w", err)
 	}
@@ -1006,7 +1044,7 @@ func (s *ServiceImpl) EstimateGas(ctx context.Context, msg Types.CallMsg) (uint6
 			if isCreate {
 				return 0, &RevertError{}
 			}
-			if sim, serr := s.scClient.ExecuteContract(opCtx, caller, contractAddr, msg.Data, callOptions(msg, callGasDefault)); serr == nil {
+			if sim, serr := sc.ExecuteContract(opCtx, caller, contractAddr, msg.Data, callOptions(msg, callGasDefault)); serr == nil {
 				if _, cerr := callResult(sim.GetResult()); cerr != nil {
 					var rerr *RevertError
 					if errors.As(cerr, &rerr) {
@@ -1066,7 +1104,7 @@ func (s *ServiceImpl) GasPrice(ctx context.Context) (*big.Int, error) {
 // GetCode implements the Service interface - retrieves contract code at a specific address and block
 func (s *ServiceImpl) GetCode(ctx context.Context, addr string, block *big.Int) (string, error) {
 	// Create a new context with timeout for this operation
-	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	opCtx, cancel := context.WithTimeout(ctx, contractReadTimeout)
 	defer cancel()
 
 	// Log the operation
@@ -1074,15 +1112,35 @@ func (s *ServiceImpl) GetCode(ctx context.Context, addr string, block *big.Int) 
 		logger().Error(opCtx, "Failed to log GetCode operation", err)
 	}
 
-	if s.scClient == nil {
-		return "0x", fmt.Errorf("SmartContract client not initialized")
+	sc := s.contracts()
+	if sc == nil {
+		return "0x", errContractsUnavailable
 	}
 
 	contractAddr := common.FromHex(addr)
-	resp, err := s.scClient.GetContractCode(opCtx, contractAddr)
+	resp, err := sc.GetContractCode(opCtx, contractAddr)
 	if err != nil {
-		// Just return 0x for now if it fails
-		return "0x", nil
+		// NotFound is the service's answer for an address with no code. Any
+		// other error is a failed read: answering "0x" would tell the caller
+		// a contract address is a plain account.
+		if status.Code(err) == codes.NotFound {
+			return "0x", nil
+		}
+		switch {
+		case ctx.Err() != nil:
+			// The caller's cancel or deadline, not a failure of this node.
+			logger().Debug(opCtx, "GetCode: request ended before the contract code was read", ion.Err(err), ion.String("address", addr))
+			return "", errCodeRequestEnded
+		case opCtx.Err() != nil:
+			// This node's own limit: the contract service is still reading
+			// and has logged nothing.
+			logger().Error(opCtx, "GetCode: contract code read timed out", err, ion.String("address", addr))
+		default:
+			// The contract service has logged the cause at ERROR. WARN, not
+			// silence: a response it could not encode is logged only here.
+			logger().Warn(opCtx, "GetCode: contract code read failed", ion.Err(err), ion.String("address", addr))
+		}
+		return "", errContractCodeRead
 	}
 
 	// Log success
@@ -1218,10 +1276,12 @@ func (s *ServiceImpl) FeeHistory(ctx context.Context, blockCount uint64, newest 
 // GetStorageAt implements eth_getStorageAt from head storage. The handler
 // admits only a block parameter that names the head (rpc.requireHeadBlock).
 func (s *ServiceImpl) GetStorageAt(ctx context.Context, address string, slot string, blockNum string) (string, error) {
-	if s.scClient == nil {
-		return "0x0000000000000000000000000000000000000000000000000000000000000000", nil
+	sc := s.contracts()
+	if sc == nil {
+		// Not zero: a zero would read as a slot that is really unset.
+		return "", errContractsUnavailable
 	}
-	resp, err := s.scClient.GetStorage(ctx, common.HexToAddress(address).Bytes(), common.HexToHash(slot).Bytes())
+	resp, err := sc.GetStorage(ctx, common.HexToAddress(address).Bytes(), common.HexToHash(slot).Bytes())
 	if err != nil {
 		// An unreadable slot is an error, not zero: a zero would be
 		// indistinguishable from a slot that is really unset.

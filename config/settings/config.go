@@ -64,6 +64,18 @@ type NodeConfig struct {
 type RPCSettings struct {
 	Logs  RPCLogsSettings  `mapstructure:"logs" yaml:"logs"`
 	Batch RPCBatchSettings `mapstructure:"batch" yaml:"batch"`
+	// DIDRegistries maps a DID issuer (the <issuer> of did:jmdt:<issuer>:<address>)
+	// to the address of its on-chain DID registry contract. jmdt_getDID also
+	// asks that contract (resolveDID) for DIDs of a listed issuer, so a DID the
+	// issuer registered resolves even when the account row holds another DID.
+	// Issuers not listed cost no contract call. Empty (the compiled default)
+	// keeps the account-row-only answer. Local to each RPC node; a redeployed
+	// registry needs its new address here. Validated at start by
+	// ValidateDIDRegistries. Env: JMDN_RPC_DID_REGISTRIES ("issuer=0x...,...").
+	DIDRegistries map[string]string `mapstructure:"did_registries" yaml:"did_registries"`
+	// didRegistriesFromEnv is set by Load when JMDN_RPC_DID_REGISTRIES supplied
+	// DIDRegistries, so ValidateDIDRegistries names the variable, not the key.
+	didRegistriesFromEnv bool
 }
 
 // RPCLogsSettings bounds eth_getLogs.
@@ -173,29 +185,6 @@ type CheckpointSettings struct {
 	// the floor checkpoint, so this is what still catches a change to older
 	// records. A mismatch is logged as an error. Default true.
 	BackgroundFullVerify bool `mapstructure:"background_full_verify" yaml:"background_full_verify"`
-}
-
-// LegacyFollowSettings configures legacy follow mode: a v3base node seeded from
-// a mainnet export keeps applying the blocks of the mainnet sequencer that
-// still runs the main branch, until the cutover to a v3base sequencer.
-//
-// A block at or below UntilHeight (every block while UntilHeight is 0) is a
-// legacy block. It is accepted only when delivered by MainSequencer's peer ID
-// (direct stream, gossip publisher, or ThebeSync served by it), after the
-// body, signature, linkage and equivocation checks; the v3-only checks
-// (ConsensusHash, committee anchor, v3 certificate, fee-recipient
-// recomputation) do not apply to it. Blocks above UntilHeight follow the
-// normal v3base rules. Temporary: remove after every node runs v3base.
-type LegacyFollowSettings struct {
-	Enabled bool `mapstructure:"enabled" yaml:"enabled"`
-	// MainSequencer is the mainnet sequencer's full multiaddr, including
-	// /p2p/<peer id>, e.g. /ip4/1.2.3.4/tcp/15000/p2p/12D3KooW...
-	MainSequencer string `mapstructure:"main_sequencer" yaml:"main_sequencer"`
-	// UntilHeight is the last legacy block (cutover height - 1). 0 = open-ended.
-	UntilHeight uint64 `mapstructure:"until_height" yaml:"until_height"`
-	// CatchUpInterval is how often the node checks the main sequencer's tip and
-	// fetches missed blocks over ThebeSync (main must set fastsync.serve_v4).
-	CatchUpInterval time.Duration `mapstructure:"catch_up_interval" yaml:"catch_up_interval"`
 }
 
 // StorageSettings selects how much history this node keeps locally.
@@ -623,9 +612,6 @@ type ConsensusSettings struct {
 	// validation does not check it. Set the same value on every RPC node, or the
 	// same transfer is accepted by one node and rejected by another. 0 = off.
 	NewRecipientGasFromHeight uint64 `mapstructure:"new_recipient_gas_from_height" yaml:"new_recipient_gas_from_height"`
-	// LegacyFollow makes this v3base node follow the mainnet sequencer that
-	// still runs the main branch during the migration (see LegacyFollowSettings).
-	LegacyFollow LegacyFollowSettings `mapstructure:"legacy_follow" yaml:"legacy_follow"`
 
 	// EVMUnstampedAccountRevertHeight activates the deterministic backstop for
 	// contract txs whose EXECUTION creates an account (internal CALL{value},
@@ -825,9 +811,11 @@ type PortSettings struct {
 	Facade     int `mapstructure:"facade"    yaml:"facade"`
 	ThebeDebug int `mapstructure:"thebe_debug" yaml:"thebe_debug"`
 	WS         int `mapstructure:"ws"        yaml:"ws"`
-	Smart      int `mapstructure:"smart"     yaml:"smart"`
-	Metrics    int `mapstructure:"metrics"   yaml:"metrics"`
-	Profiler   int `mapstructure:"profiler"  yaml:"profiler"`
+	// Smart is read only by the standalone SmartContract/cmd binary. The node
+	// runs the Smart Contract service in-process and opens no port for it.
+	Smart    int `mapstructure:"smart"     yaml:"smart"`
+	Metrics  int `mapstructure:"metrics"   yaml:"metrics"`
+	Profiler int `mapstructure:"profiler"  yaml:"profiler"`
 }
 
 // BindSettings groups all bind address configurations.
@@ -841,16 +829,17 @@ type BindSettings struct {
 	Facade     string `mapstructure:"facade"    yaml:"facade"`
 	ThebeDebug string `mapstructure:"thebe_debug" yaml:"thebe_debug"`
 	WS         string `mapstructure:"ws"        yaml:"ws"`
-	Smart      string `mapstructure:"smart"     yaml:"smart"`
-	Metrics    string `mapstructure:"metrics"   yaml:"metrics"`
-	Profiler   string `mapstructure:"profiler"  yaml:"profiler"`
+	// Smart: see PortSettings.Smart (standalone SmartContract/cmd only).
+	Smart    string `mapstructure:"smart"     yaml:"smart"`
+	Metrics  string `mapstructure:"metrics"   yaml:"metrics"`
+	Profiler string `mapstructure:"profiler"  yaml:"profiler"`
 }
 
-// RedisSettings controls the Redis connection used by the account sync worker.
-// The worker uses a Redis Stream (XADD/XREADGROUP/XACK) to decouple the
-// WriteAccounts / BatchUpdateAccounts callers from the ~15 s ImmuDB commit latency.
-// URL format: "host:port" (e.g. "localhost:6379").
-// Env override: JMDN_DATABASE_REDIS_URL, JMDN_DATABASE_REDIS_PASSWORD
+// RedisSettings is no longer read by jmdn: the account sync worker that used it
+// was removed with the old FastSync engine. Kept so existing configs and the
+// install tooling (Scripts/install_services.sh writes database.redis.password)
+// keep working until Redis is taken out of the deployment.
+// Env: JMDN_DATABASE_REDIS_URL, JMDN_DATABASE_REDIS_PASSWORD
 type RedisSettings struct {
 	URL      string `mapstructure:"url" yaml:"url"`
 	Password string `mapstructure:"password" yaml:"password"`
@@ -1055,13 +1044,6 @@ type FastSyncSettings struct {
 	// node against peers when the seednode reports it is out of sync.
 	// Requires enable_pulling=true. Never set on the sequencer.
 	EnableCatchup bool `mapstructure:"enable_catchup" yaml:"enable_catchup"`
-
-	// ServeLegacy registers the retired FastsyncV2 (/fastsync/v1 Merkle-bisection)
-	// SERVING handlers so legacy ImmuDB + old-FastSync nodes can still sync. Set
-	// TRUE only on the sequencer (the sole authoritative source legacy nodes pull
-	// from); new ThebeDB nodes use ThebeSync (/fastsync/v4) and leave this false.
-	// Independent of Enabled/EnablePulling — it is serve-only and never pulls.
-	ServeLegacy bool `mapstructure:"serve_legacy" yaml:"serve_legacy"`
 
 	// SyncTimeout is the maximum wall-clock time allowed for a single full sync
 	// operation before it is cancelled.

@@ -1,9 +1,8 @@
 // MODULE: config/gasfee
 // PURPOSE: Single source of truth for the consensus gas-fee formula.
 //
-// Both balance-mutation paths MUST use these functions:
-//   - Live execution:      messaging/BlockProcessing/Processing.go (parseTransaction)
-//   - Delta reconciliation: FastsyncV2/deltas.go (computeAccountDeltas)
+// Every balance-mutation path MUST use these functions, today
+// messaging/BlockProcessing/Processing.go (parseTransaction).
 //
 // HISTORY: Before this file existed the two paths drifted — live used
 // min(maxFee, 35 gwei baseFee + tip) with a 35 gwei fallback, while

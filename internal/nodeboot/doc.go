@@ -2,5 +2,6 @@
 // consensus flag and header-binding settings, the transaction-status
 // resolver, replication-slot and node-status checks, the vote-CRDT compaction
 // hook, the seednode reputation and block-head pushers, and the catch-up
-// progress check. Each entry point is called from one place in main.go.
+// progress check. main.go calls each entry point once at boot, except
+// CatchUpAdvanced, which both reconcile loops call.
 package nodeboot

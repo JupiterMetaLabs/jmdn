@@ -3,6 +3,7 @@ package SmartContract
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/common"
@@ -17,13 +18,26 @@ import (
 	"gossipnode/SmartContract/internal/contract_registry"
 	"gossipnode/SmartContract/internal/evm"
 	"gossipnode/SmartContract/internal/router"
+	"gossipnode/SmartContract/pkg/client"
 )
 
-// StartIntegratedServer initialises and starts the Smart Contract gRPC server
-// within the context of the main JMDN node, sharing the process-wide DB lock.
+// StartIntegrated initialises the Smart Contract service inside the main JMDN
+// node and registers it as the in-process client (client.Default) that the
+// JSON-RPC service calls. It opens no listener. ready, if non-nil, is called
+// once initialisation has finished, whether it succeeded or not, so the caller
+// can start the JSON-RPC servers after it. StartIntegrated then blocks until
+// ctx is cancelled, unregisters the client and closes its outbound connection.
 // cas must be non-nil — it provides both the KV store (for hot-path EVM state)
 // and the SQL projection (for receipts and the contract registry).
-func StartIntegratedServer(ctx context.Context, port int, chainID int, didAddr string, blockgenPort int, cas *cassata.Cassata) error {
+func StartIntegrated(ctx context.Context, chainID int, didAddr string, blockgenPort int, cas *cassata.Cassata, ready func()) error {
+	var readyOnce sync.Once
+	signalReady := func() {
+		if ready != nil {
+			readyOnce.Do(ready)
+		}
+	}
+	defer signalReady() // an early return still releases the caller
+
 	logger().Info(ctx, "Initializing Smart Contract Service...")
 
 	if cas == nil {
@@ -84,14 +98,18 @@ func StartIntegratedServer(ctx context.Context, port int, chainID int, didAddr s
 	// 4. Router
 	smartRouter := router.NewRouter(chainID, stateDB, reg, nil)
 
-	// 5. Start gRPC server (blocks until ctx is cancelled)
-	logger().Info(ctx, "Starting Integrated Smart Contract gRPC server",
-		ion.Int("port", port))
-
-	if err := router.StartGRPC(ctx, port, smartRouter); err != nil {
-		return fmt.Errorf("smart contract gRPC server failed: %w", err)
+	// 5. Register the in-process client. The JSON-RPC service calls the same
+	//    handlers the gRPC server used to serve, without a network hop.
+	server, err := router.NewServer(smartRouter)
+	if err != nil {
+		return fmt.Errorf("smart contract service: %w", err)
 	}
+	client.SetDefault(client.NewInProcess(server))
+	logger().Info(ctx, "Smart Contract service ready (in-process, no listener)")
+	signalReady()
 
+	<-ctx.Done()
+	client.SetDefault(nil)
 	return nil
 }
 

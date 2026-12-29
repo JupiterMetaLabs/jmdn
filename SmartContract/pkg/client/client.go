@@ -32,8 +32,11 @@ func NewClient(address string) (*Client, error) {
 	}, nil
 }
 
-// Close closes the underlying connection
+// Close closes the underlying connection. An in-process client has none.
 func (c *Client) Close() error {
+	if c.conn == nil {
+		return nil
+	}
 	return c.conn.Close()
 }
 
@@ -42,6 +45,9 @@ func (c *Client) Close() error {
 // The connection is created lazily, so this starts connecting and waits until
 // it is ready, fails, or ctx ends.
 func (c *Client) CheckConnectivity(ctx context.Context) error {
+	if c.conn == nil {
+		return nil // in-process: always reachable
+	}
 	c.conn.Connect()
 	for {
 		state := c.conn.GetState()

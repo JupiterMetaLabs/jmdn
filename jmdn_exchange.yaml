@@ -56,6 +56,7 @@ binds:
 # ── 5. Database ──────────────────────────────────────────────────────────────
 database:
   # ThebeDB is embedded (BadgerDB KV + SQL projection) — no address/credentials.
+  # redis: no longer read by jmdn; kept for the install tooling.
   redis:
     # Docker: "redis:6379" — the Redis container's Docker DNS name and port.
     # Bare-metal: "127.0.0.1:6379"
@@ -297,3 +298,14 @@ consensus:
   # into consensus (docs/STAKING-REWARDS-DESIGN.md, "Open before activation").
   # Replaces the removed reward_split_enabled, which now stops jmdn at start.
   reward_split_from_height: 0
+
+rpc:
+  # On-chain DID registries that jmdt_getDID also asks, by issuer (the
+  # <issuer> of did:jmdt:<issuer>:<address>). A DID of a listed issuer
+  # resolves when its registry holds it, even if the account row holds
+  # another DID; issuers not listed cost no contract call. Local to this RPC
+  # node, not consensus: nodes can differ. A redeployed registry needs its new
+  # address here. Issuer: [a-z0-9]+, never metamask. Address: non-zero.
+  # Env: JMDN_RPC_DID_REGISTRIES="superj=0x...,other=0x..." replaces this map.
+  did_registries:
+    superj: "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8"   # SuperJ DIDRegistry, mainnet (chain_id 7000700)
