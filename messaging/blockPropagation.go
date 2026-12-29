@@ -269,11 +269,22 @@ func getBlockDedupID(msg config.BlockMessage) string {
 		return zkBlockDedupID(msg.Block)
 	}
 
+	// Any other message gets its own key space, so a field it carries can
+	// never equal a block's key and mark that block as already seen.
 	if msg.Type == "transaction" && msg.Data != nil && msg.Data["transaction_hash"] != "" {
-		return msg.Data["transaction_hash"]
+		return "msg:tx:" + msg.Data["transaction_hash"]
 	}
 
-	return msg.Nonce
+	return "msg:nonce:" + msg.Nonce
+}
+
+// isBlockMessage reports whether msg is a block message this receive path
+// handles: a zkblock that carries a block. The sequencer's broadcast
+// (BroadcastBlockToEveryNodeWithExtraData) sends nothing else on the block
+// channels; a certificate-only envelope is turned into one of these before
+// the check.
+func isBlockMessage(msg config.BlockMessage) bool {
+	return msg.Type == "zkblock" && msg.Block != nil
 }
 
 // HandleBlockStream is the registered direct block-propagation stream handler; it
@@ -425,6 +436,15 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 		forward = false
 	}
 
+	// Only block messages go further. Anything else is dropped before the
+	// duplicate check, so it can neither enter the seen list nor reach the UI.
+	if !isBlockMessage(msg) {
+		metrics.BlocksRejectedCounter.WithLabelValues("unsupported_message", "local").Inc()
+		broadcastLogger().Debug(context.Background(), "Dropping non-block message on the block channel",
+			ion.String("type", msg.Type), ion.Bool("has_block", msg.Block != nil), ion.String("from", remotePeer))
+		return
+	}
+
 	// Check for duplicates
 	messageID := getBlockDedupID(msg)
 	if isMessageProcessed(messageID) {
@@ -447,9 +467,8 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 	// LRU, dedupMessageCache) has no "validated" flag: a key added before
 	// validation would let an invalid block claiming a genuine block's key mark
 	// it as seen, so the genuine block is dropped as a "duplicate" until the
-	// entry ages out. Caching happens ONLY after a block validates: zkblocks
-	// via admitZKBlock (post-gate, below); other message types in the else
-	// branch.
+	// entry ages out. Caching happens ONLY after a block validates, in
+	// admitZKBlock (post-gate, below).
 
 	// For ZK blocks: fail-closed. A remotely received block must be validated
 	// BEFORE it is forwarded, processed, or persisted, and the committee
@@ -614,14 +633,6 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 			ion.Uint64("block_number", msg.Block.BlockNumber),
 			ion.String("block_hash", msg.Block.BlockHash.Hex()),
 			ion.Int("txn_count", len(msg.Block.Transactions)))
-	} else {
-		// Non-consensus message types have no validation gate here, so mark
-		// processed on receipt to preserve duplicate/loop suppression — but
-		// NEVER re-flood them. Forwarding an unvalidated, attacker-shaped
-		// message (arbitrary Type, Hops) to every peer was free amplification
-		// for anyone, not just the sequencer's own validated ZKBlock path
-		// above.
-		markMessageProcessed(messageID)
 	}
 
 	// Notify explorer or other UI components
