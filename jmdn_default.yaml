@@ -207,11 +207,17 @@ consensus:
   seed_authority_bls_pub: ""
   # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
   sequencer_pinned_peer_id: ""
+  # The activation heights below are mainnet's (chain_id 7000700). Every node
+  # on this chain must carry them unchanged: a node with other values computes
+  # different block hashes or applies blocks differently and stops following
+  # the chain. The v3 bootstrap (Scripts/jmdn_v3base_node_bootstrap.sh,
+  # EXPECT_CONSENSUS) and jmdn_exchange.yaml carry the same values, and
+  # config/settings/shipped_heights_test.go checks that the three agree.
   # Store each block's committee certificate as one aggregate signature plus a
   # signer bitmap (~150 B instead of the full vote list) from this height on.
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
   # only once committee_anchor_activation_height is set. 0 = off.
-  compact_certificate_from_height: 0
+  compact_certificate_from_height: 22500
   # Certify blocks under the committee locking rule (PREPARE, COMMIT, and a
   # timeout certificate before each new period) from this height on, so a
   # deviating sequencer cannot get two blocks certified at one height
@@ -222,7 +228,7 @@ consensus:
   # timestamp, and ConsensusHash also covers them and fee recipients.
   # Fleet-agreed: same value on every node and in the orchestrator
   # (HEADER_BINDING_FROM_HEIGHT), a height not yet reached. 0 = off.
-  header_binding_from_height: 0
+  header_binding_from_height: 24800
   # The coinbase and zkvm addresses (the orchestrator's) every block must carry,
   # by height. Required when header_binding_from_height is set: the first entry
   # must start at or below it. Add an entry with a future from_height to change
@@ -231,6 +237,8 @@ consensus:
   #     - from_height: 500000
   #       coinbase: "0x..."
   #       zkvm: "0x..."
+  # With header_binding_from_height set, jmdn refuses to start until this
+  # lists the chain's coinbase and zkvm addresses from a height at or below it.
   header_addresses: []
   # How far past this node's clock a block timestamp may be when it is proposed
   # or voted on, from that height on. 0 = not checked.
@@ -245,7 +253,7 @@ consensus:
   # a high period recorded at a height is never a dead end for the next
   # proposer. Fleet-agreed: same value on every node, a height not yet
   # reached. 0 = off (cap stays 1024).
-  period_cap_raise_from_height: 0
+  period_cap_raise_from_height: 22464
   # From this height on, this node's RPC rejects a plain transfer to a
   # new recipient whose gas limit is below 46,000, and eth_estimateGas returns
   # 46,000 (+5%) for it. New = no account, or one that has never held value
@@ -262,7 +270,7 @@ consensus:
   # (docs/block-apply-halt.md). Fleet-agreed: the same value on every node that
   # applies blocks (sequencer, validators, RPC and exchange nodes), a height
   # not yet reached, set in one coordinated restart. 0 = off.
-  evm_unstamped_account_revert_height: 0
+  evm_unstamped_account_revert_height: 22464
   # From this height on, a contract transaction settles its native value under
   # the newer rules: value a contract removes with a SELFDESTRUCT naming itself
   # as beneficiary is accounted for, and any other failure to settle the value
@@ -276,12 +284,14 @@ consensus:
   # later transaction of its sender (tx_refused with retry; counted in
   # jmdn_sequencer_txs_refused_total; a WARN at sequencer start while 0).
   # Set the height fleet-wide to end it (CHANGELOG upgrade notes).
-  contract_value_rules_height: 0
+  contract_value_rules_height: 29050
   # From this height on, transactions must follow the gas rules: gas limit at
   # least the intrinsic gas, creation code at most 49152 bytes, effective gas
   # price at least 1 gwei; the EVM runs with the gas left after the intrinsic
   # gas. A block with a transaction that breaks a rule is invalid.
   # Fleet-agreed, like contract_value_rules_height. 0 = off.
+  # TAG-TIME (v3.0.0-rc.2): set to the mainnet activation height, the same
+  # value in jmdn_exchange.yaml and EXPECT_CONSENSUS, and drop these two lines.
   tx_gas_rules_height: 0
   # From this height on, each block pays its gas-fee share to the reward
   # addresses of the validators that certified the previous block (weighted by
