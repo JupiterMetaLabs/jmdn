@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/spf13/viper"
-	"go.yaml.in/yaml/v3"
 )
 
 // didIssuerRe is an issuer name usable in rpc.did_registries: the <issuer>
@@ -33,22 +32,11 @@ const didRegistriesKey = "rpc.did_registries"
 // at the root (rpc.did_registries.superj) or under rpc
 // (did_registries.superj), any letter case (viper folds keys to lower case),
 // and whatever the value is (no value, null, a scalar, a map, a list). It
-// reads the file itself, with the YAML library viper uses, because viper
-// keeps no trace of some of these: Unmarshal skips a null value, and a dotted
-// key whose value is an empty map is in no key list.
-func didRegistryIssuersInFile(v *viper.Viper) (map[string]bool, error) {
+// reads root, the file as written (readConfigFile; nil without a file),
+// because viper keeps no trace of some of these: Unmarshal skips a null
+// value, and a dotted key whose value is an empty map is in no key list.
+func didRegistryIssuersInFile(root map[string]any) map[string]bool {
 	issuers := map[string]bool{}
-	if v.ConfigFileUsed() == "" {
-		return issuers, nil
-	}
-	b, err := os.ReadFile(v.ConfigFileUsed())
-	if err != nil {
-		return nil, err
-	}
-	var root map[string]any
-	if err := yaml.Unmarshal(b, &root); err != nil {
-		return nil, err
-	}
 	target := strings.Split(didRegistriesKey, ".")
 	var walk func(node map[string]any, path []string)
 	walk = func(node map[string]any, path []string) {
@@ -69,7 +57,7 @@ func didRegistryIssuersInFile(v *viper.Viper) (map[string]bool, error) {
 		}
 	}
 	walk(root, nil)
-	return issuers, nil
+	return issuers
 }
 
 // yamlMap returns a decoded YAML mapping with string keys, or nil.

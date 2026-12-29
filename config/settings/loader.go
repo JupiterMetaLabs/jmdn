@@ -140,8 +140,8 @@ func Load() (*NodeConfig, error) {
 		}
 	}
 
-	// The file as written, read once for the two checks below (nil without a
-	// config file).
+	// The file as written, read once for the checks below and the
+	// rpc.did_registries issuers (nil without a config file).
 	raw, err := readConfigFile(v.ConfigFileUsed())
 	if err != nil {
 		return nil, fmt.Errorf("reading config file %s: %w", v.ConfigFileUsed(), err)
@@ -161,9 +161,6 @@ func Load() (*NodeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseLegacyFollow(v); err != nil {
-		return nil, err
-	}
 
 	// JMDN_RPC_DID_REGISTRIES is a list viper cannot decode into the
 	// rpc.did_registries map, yet with AutomaticEnv viper hands its raw string
@@ -179,9 +176,7 @@ func Load() (*NodeConfig, error) {
 		v.Set("rpc.did_registries", map[string]any{})
 	} else {
 		// From the file: every issuer it names must load as an address.
-		if fileDIDRegistryIssuers, err = didRegistryIssuersInFile(v); err != nil {
-			return nil, fmt.Errorf("reading rpc.did_registries from %s: %w", v.ConfigFileUsed(), err)
-		}
+		fileDIDRegistryIssuers = didRegistryIssuersInFile(raw)
 		if err := refuseDIDRegistryValuesNotLoadable(v, fileDIDRegistryIssuers); err != nil {
 			return nil, err
 		}
@@ -271,15 +266,30 @@ func RewardSplitFromHeight() uint64 {
 }
 
 // removedKey is a configuration key this release no longer accepts, with the
-// environment variable that used to set it and what replaces it.
+// environment variable that used to set it and what the operator should do:
+// refuse when the node refuses to start, ignore in the warning for an ignored
+// off value.
 type removedKey struct {
-	key, env, use string
+	key, env, refuse, ignore string
 	// offIgnored marks a former boolean switch whose off value (false, 0 or
 	// empty, as the old release read it) behaves exactly like this release:
 	// that value is ignored with a warning, and any other value stops the node.
 	// Without it, any value stops the node.
 	offIgnored bool
+	// envOff reports whether a value of env is the old off value; nil means
+	// switchOff, as for a value in the file.
+	envOff func(string) bool
 }
+
+// rewardSplitUse is what replaces consensus.reward_split_enabled.
+const rewardSplitUse = "consensus.reward_split_from_height: 0 (off; the only value this release accepts)"
+
+// legacyFollowEnabledKey and legacyFollowEnabledEnv turned on legacy follow
+// mode, which this release no longer has.
+const (
+	legacyFollowEnabledKey = "consensus.legacy_follow.enabled"
+	legacyFollowEnabledEnv = "JMDN_CONSENSUS_LEGACY_FOLLOW_ENABLED"
+)
 
 // removedKeys lists keys this release no longer accepts. Each is a consensus
 // setting whose meaning changed: honouring it, or ignoring a value that asks
@@ -289,8 +299,26 @@ var removedKeys = []removedKey{
 	{
 		key:        "consensus.reward_split_enabled",
 		env:        "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
-		use:        "consensus.reward_split_from_height: 0 (off; the only value this release accepts)",
+		refuse:     "remove it and set " + rewardSplitUse,
+		ignore:     "remove it; use " + rewardSplitUse,
 		offIgnored: true,
+	},
+	// Legacy follow mode let a node follow a sequencer running the previous
+	// release; a node that still asks for it would run without it and stop
+	// applying the blocks it was following. The rest of the
+	// consensus.legacy_follow block is ignored like any unknown key. The
+	// variable is off only when it reads as false (an empty value is not off),
+	// as the release that removed the mode documented.
+	{
+		key:        legacyFollowEnabledKey,
+		env:        legacyFollowEnabledEnv,
+		refuse:     "legacy follow mode was removed; delete the consensus.legacy_follow block and unset the variable",
+		ignore:     "legacy follow mode was removed; delete the consensus.legacy_follow block and unset the variable",
+		offIgnored: true,
+		envOff: func(val string) bool {
+			on, err := strconv.ParseBool(strings.TrimSpace(val))
+			return err == nil && !on
+		},
 	},
 }
 
@@ -308,20 +336,24 @@ func checkRemovedKeys(file string, raw map[string]any) ([]string, error) {
 		vals := appendKeyValues(nil, raw, strings.ToLower(r.key))
 		for _, val := range vals {
 			if !r.offIgnored || !switchOff(val) {
-				return nil, fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, file, r.use)
+				return nil, fmt.Errorf("%s in %s is no longer supported: %s", r.key, file, r.refuse)
 			}
 		}
 		if len(vals) > 0 {
 			where = append(where, file)
 		}
 		if val, ok := os.LookupEnv(r.env); ok {
-			if !r.offIgnored || !switchOff(val) {
-				return nil, fmt.Errorf("environment variable %s (%s) is no longer supported: remove it and set %s", r.env, r.key, r.use)
+			envOff := func(val string) bool { return switchOff(val) }
+			if r.envOff != nil {
+				envOff = r.envOff
+			}
+			if !r.offIgnored || !envOff(val) {
+				return nil, fmt.Errorf("environment variable %s (%s) is no longer supported: %s", r.env, r.key, r.refuse)
 			}
 			where = append(where, "environment variable "+r.env)
 		}
 		if len(where) > 0 {
-			warnings = append(warnings, fmt.Sprintf("%s is removed and ignored (set in %s): remove it; use %s", r.key, strings.Join(where, " and "), r.use))
+			warnings = append(warnings, fmt.Sprintf("%s is removed and ignored (set in %s): %s", r.key, strings.Join(where, " and "), r.ignore))
 		}
 	}
 	return warnings, nil
@@ -538,30 +570,6 @@ func switchOff(val any) bool {
 		return x == 0
 	}
 	return false
-}
-
-// legacyFollowEnabledKey and legacyFollowEnabledEnv turned on legacy follow
-// mode, which this release no longer has.
-const (
-	legacyFollowEnabledKey = "consensus.legacy_follow.enabled"
-	legacyFollowEnabledEnv = "JMDN_CONSENSUS_LEGACY_FOLLOW_ENABLED"
-)
-
-// refuseLegacyFollow stops the node when legacy follow mode is still switched
-// on, in the config file or the environment. Such a node would otherwise run
-// without it and stop applying the blocks it was following. The rest of the
-// consensus.legacy_follow block, and enabled: false, are ignored, so configs
-// copied from earlier shipped files keep working.
-func refuseLegacyFollow(v *viper.Viper) error {
-	if v.InConfig(legacyFollowEnabledKey) && v.GetBool(legacyFollowEnabledKey) {
-		return fmt.Errorf("%s: true in %s is no longer supported: legacy follow mode was removed; set it to false or delete the consensus.legacy_follow block", legacyFollowEnabledKey, v.ConfigFileUsed())
-	}
-	if raw, ok := os.LookupEnv(legacyFollowEnabledEnv); ok {
-		if on, err := strconv.ParseBool(strings.TrimSpace(raw)); err != nil || on {
-			return fmt.Errorf("environment variable %s=%q is no longer supported: legacy follow mode was removed; unset it", legacyFollowEnabledEnv, raw)
-		}
-	}
-	return nil
 }
 
 // setDefaults maps DefaultConfig values into viper keys so that
