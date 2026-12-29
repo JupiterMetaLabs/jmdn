@@ -25,7 +25,7 @@ func TestMainLogsDeprecatedFlagWarnings(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainLogsDeprecatedFlagWarnings$")
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), mainChild+"=-geth 15054 -smart 15056", "JMDN_LOGGING_CONSOLE_FORMAT=systemd", "JMDN_NETWORK_ENVIRONMENT=not-a-network")
+	cmd.Env = childMainEnv(t, mainChild+"=-geth 15054 -smart 15056", "JMDN_LOGGING_CONSOLE_FORMAT=systemd", "JMDN_NETWORK_ENVIRONMENT=not-a-network")
 	raw, err := cmd.CombinedOutput()
 	out := string(raw)
 	var exit *exec.ExitError

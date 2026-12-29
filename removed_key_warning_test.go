@@ -24,7 +24,7 @@ func TestMainLogsRemovedRewardSplitOffWarning(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainLogsRemovedRewardSplitOffWarning$")
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), mainChild+"=", "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED=false", "JMDN_NETWORK_ENVIRONMENT=not-a-network")
+	cmd.Env = childMainEnv(t, mainChild+"=", "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED=false", "JMDN_NETWORK_ENVIRONMENT=not-a-network")
 	raw, err := cmd.CombinedOutput()
 	out := string(raw)
 	var exit *exec.ExitError

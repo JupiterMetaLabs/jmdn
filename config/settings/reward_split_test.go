@@ -84,6 +84,12 @@ func TestRemovedRewardSplitEnabled_OnRefusesToLoad(t *testing.T) {
 			t.Fatalf("yaml true with env false: want the file refusal, got %v", err)
 		}
 	})
+	t.Run("env=true,yaml=null", func(t *testing.T) {
+		t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", "true")
+		if err := loadErrFromTempConfig(t, "consensus:\n  reward_split_enabled:\n"); err == nil || !strings.Contains(err.Error(), "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED") {
+			t.Fatalf("env true with yaml null: want the env refusal, got %v", err)
+		}
+	})
 	t.Run("env=true,yaml=false", func(t *testing.T) {
 		t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", "true")
 		if err := loadErrFromTempConfig(t, "consensus:\n  reward_split_enabled: false\n"); err == nil || !strings.Contains(err.Error(), "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED") {
@@ -96,7 +102,8 @@ func TestRemovedRewardSplitEnabled_OnRefusesToLoad(t *testing.T) {
 	}
 }
 
-// At its old off value (false, 0, an empty string or variable) the removed key
+// At its old off value (false, 0, an empty string, no value, or an empty
+// variable) the removed key
 // behaves exactly like this release, so the node starts with the split off and
 // Load returns one warning that names the key, where it is set, and the
 // replacement.
@@ -116,7 +123,9 @@ func TestRemovedRewardSplitEnabled_OffStartsWithWarning(t *testing.T) {
 			}
 		}
 	}
-	for _, v := range []string{"false", "0", `""`} {
+	// "" and ~ are a key with no value (null), which viper's InConfig does
+	// not report; it must warn like false.
+	for _, v := range []string{"false", "0", `""`, "", "~", "null"} {
 		t.Run("yaml="+v, func(t *testing.T) {
 			cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled: "+v+"\n")
 			check(t, cfg, "jmdn.yaml")
@@ -134,14 +143,23 @@ func TestRemovedRewardSplitEnabled_OffStartsWithWarning(t *testing.T) {
 		cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled: false\n")
 		check(t, cfg, "jmdn.yaml and environment variable JMDN_CONSENSUS_REWARD_SPLIT_ENABLED")
 	})
-	// A key left empty (null) is invisible to viper, like a missing key: the
-	// node starts with the split off.
-	t.Run("yaml=null", func(t *testing.T) {
+	t.Run("env=false,yaml=null", func(t *testing.T) {
+		t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", "false")
 		cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled:\n")
-		if cfg.Consensus.RewardSplitFromHeight != 0 {
-			t.Fatalf("split height %d, want 0", cfg.Consensus.RewardSplitFromHeight)
-		}
+		check(t, cfg, "jmdn.yaml and environment variable JMDN_CONSENSUS_REWARD_SPLIT_ENABLED")
 	})
+	// A null key and a null consensus section are not the key: no warning.
+	for name, body := range map[string]string{
+		"null section": "consensus:\n",
+		"other key":    "consensus:\n  reward_split_from_height:\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			loadFromTempConfig(t, body)
+			if w := LoadWarnings(); len(w) != 0 {
+				t.Fatalf("warnings without the removed key: %q", w)
+			}
+		})
+	}
 	// A non-zero split height is still refused next to the ignored key.
 	t.Run("yaml=false,height=31000", func(t *testing.T) {
 		cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled: false\n  reward_split_from_height: 31000\n")

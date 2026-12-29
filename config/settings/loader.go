@@ -282,17 +282,18 @@ var removedKeys = []removedKey{
 // checkRemovedKeys returns an error naming the replacement when a removed key
 // is set in the config file or its environment variable is present (even
 // empty), unless the key is offIgnored and every place that sets it holds its
-// off value; then it returns one warning per key instead. IsSet is not used
-// for the file: it also reports defaults.
+// off value; then it returns one warning per key instead. Neither IsSet nor
+// InConfig is used for the file: IsSet also reports defaults, and InConfig
+// misses a key written with no value.
 func checkRemovedKeys(v *viper.Viper) ([]string, error) {
 	var warnings []string
 	for _, r := range removedKeys {
 		var where []string
-		if v.InConfig(r.key) {
-			val, err := configFileValue(v, r.key)
-			if err != nil {
-				return nil, fmt.Errorf("reading %s from %s: %w", r.key, v.ConfigFileUsed(), err)
-			}
+		present, val, err := configFileKey(v, r.key)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s from %s: %w", r.key, v.ConfigFileUsed(), err)
+		}
+		if present {
 			if !r.offIgnored || !switchOff(val) {
 				return nil, fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, v.ConfigFileUsed(), r.use)
 			}
@@ -311,16 +312,33 @@ func checkRemovedKeys(v *viper.Viper) ([]string, error) {
 	return warnings, nil
 }
 
-// configFileValue reads key from the config file alone. v.Get cannot be used:
-// with AutomaticEnv it returns a non-empty environment variable first.
-func configFileValue(v *viper.Viper, key string) (any, error) {
+// configFileKey reports whether key is written in the config file, including
+// with no value (null), which v.InConfig does not report, and returns its value
+// from the file alone: v.Get cannot be used, as with AutomaticEnv it returns a
+// non-empty environment variable first. key must be nested (parent.leaf), as
+// every removed key is.
+func configFileKey(v *viper.Viper, key string) (present bool, val any, err error) {
+	if v.ConfigFileUsed() == "" {
+		return false, nil, nil
+	}
+	i := strings.LastIndex(key, ".")
+	if i < 0 {
+		return false, nil, fmt.Errorf("removed key %q is not nested", key)
+	}
 	f := viper.New()
 	f.SetConfigFile(v.ConfigFileUsed())
 	f.SetConfigType("yaml")
 	if err := f.ReadInConfig(); err != nil {
-		return nil, err
+		return false, nil, err
 	}
-	return f.Get(key), nil
+	// The parent section as read from the file, keys lower-cased by viper;
+	// a null leaf is kept in it, unlike in InConfig and AllSettings.
+	parent, ok := f.Get(key[:i]).(map[string]any)
+	if !ok {
+		return false, nil, nil
+	}
+	val, present = parent[key[i+1:]]
+	return present, val, nil
 }
 
 // switchOff reports whether val is a boolean switch's off value as viper's
