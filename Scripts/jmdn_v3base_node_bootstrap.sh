@@ -41,7 +41,7 @@ set -euo pipefail
 # v3.0.0-beta.8 idx_accounts_address_lower_leaf, which replaces
 # idx_accounts_address_lower, and autovacuum settings on accounts), so a
 # snapshot from an older build still restores.
-JMDN_REF="${JMDN_REF:-v3.0.0-rc.1}"
+JMDN_REF="${JMDN_REF:-v3.0.0-rc.2}"
 BUCKET="${BUCKET:-jmdt-v3-snapshots}"
 PREFIX="${PREFIX:-jmdn-transfer/canary-22454}"
 BUCKET_REGION="${BUCKET_REGION:-us-east-1}"
@@ -54,7 +54,10 @@ EXPECT_HEIGHT="${EXPECT_HEIGHT:-22454}"
 # differs. Bump with JMDN_REF in the PR that prepares each tag. A key missing
 # from the template counts as 0, its default. reward_split_from_height stays 0:
 # this release refuses to start with any other value (activation waits for the
-# paid signer set to be bound into consensus).
+# paid signer set to be bound into consensus). jmdn_default.yaml and
+# jmdn_exchange.yaml carry the same values (config/settings/
+# shipped_heights_test.go). TAG-TIME (v3.0.0-rc.2): set tx_gas_rules_height
+# to the mainnet activation height, as in both yamls, and drop this sentence.
 EXPECT_CONSENSUS="${EXPECT_CONSENSUS:-contract_value_rules_height=29050 tx_gas_rules_height=0 header_binding_from_height=24800 compact_certificate_from_height=22500 period_cap_raise_from_height=22464 evm_unstamped_account_revert_height=22464 reward_split_from_height=0}"
 EXPECT_PGDUMP_SHA="${EXPECT_PGDUMP_SHA:-14de757ab98a853dd710c4a4f13fbf138d29fffc9424d5fff9ac72d170798f36}"
 EXPECT_TAR_SHA="${EXPECT_TAR_SHA:-fb4d331d07ad38ce1e04ff86f43730c372c5e8f4a92636f4fcb7ce4f8b992fcd}"
