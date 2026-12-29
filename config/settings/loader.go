@@ -149,8 +149,17 @@ func Load() (*NodeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	var fileDIDRegistryIssuers map[string]bool
 	if didRegistriesSet {
 		v.Set("rpc.did_registries", map[string]any{})
+	} else {
+		// From the file: every issuer it names must load as an address.
+		if fileDIDRegistryIssuers, err = didRegistryIssuersInFile(v); err != nil {
+			return nil, fmt.Errorf("reading rpc.did_registries from %s: %w", v.ConfigFileUsed(), err)
+		}
+		if err := refuseDIDRegistryValuesNotLoadable(v, fileDIDRegistryIssuers); err != nil {
+			return nil, err
+		}
 	}
 
 	// 6. Unmarshal into struct
@@ -163,8 +172,8 @@ func Load() (*NodeConfig, error) {
 		// Replaces the file's entries rather than merging with them.
 		cfg.RPC.DIDRegistries = didRegistries
 		cfg.RPC.didRegistriesFromEnv = true
-	} else {
-		keepDIDRegistryEntriesWithNoValue(v, &cfg)
+	} else if err := refuseDIDRegistriesNotLoaded(&cfg, fileDIDRegistryIssuers); err != nil {
+		return nil, err
 	}
 	normalizeDIDRegistries(&cfg)
 

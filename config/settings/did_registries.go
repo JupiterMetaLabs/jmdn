@@ -2,12 +2,16 @@ package settings
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/spf13/viper"
+	"go.yaml.in/yaml/v3"
 )
 
 // didIssuerRe is an issuer name usable in rpc.did_registries: the <issuer>
@@ -21,27 +25,101 @@ const didRegistriesEnv = "JMDN_RPC_DID_REGISTRIES"
 // zeroHexAddress is the 20-byte zero address in 0x form.
 const zeroHexAddress = "0x0000000000000000000000000000000000000000"
 
-// keepDIDRegistryEntriesWithNoValue puts back, with an empty address, every
-// rpc.did_registries entry the file writes with no value (issuer: and nothing
-// after it). viper's Unmarshal drops keys whose value is null, so without this
-// such an entry would never reach ValidateDIDRegistries and the node would
-// start with that registry silently off; with it the entry is refused there
-// like an empty address. Only for a map read from the file: the variable
-// replaces the file's entries.
-func keepDIDRegistryEntriesWithNoValue(v *viper.Viper, cfg *NodeConfig) {
-	raw, ok := v.Get("rpc.did_registries").(map[string]any)
-	if !ok {
-		return
+// didRegistriesKey is the settings key of the registry map.
+const didRegistriesKey = "rpc.did_registries"
+
+// didRegistryIssuersInFile returns every issuer the config file names under
+// rpc.did_registries, in any spelling viper reads: nested maps, a dotted key
+// at the root (rpc.did_registries.superj) or under rpc
+// (did_registries.superj), any letter case (viper folds keys to lower case),
+// and whatever the value is (no value, null, a scalar, a map, a list). It
+// reads the file itself, with the YAML library viper uses, because viper
+// keeps no trace of some of these: Unmarshal skips a null value, and a dotted
+// key whose value is an empty map is in no key list.
+func didRegistryIssuersInFile(v *viper.Viper) (map[string]bool, error) {
+	issuers := map[string]bool{}
+	if v.ConfigFileUsed() == "" {
+		return issuers, nil
 	}
-	for issuer, val := range raw {
-		if val != nil {
+	b, err := os.ReadFile(v.ConfigFileUsed())
+	if err != nil {
+		return nil, err
+	}
+	var root map[string]any
+	if err := yaml.Unmarshal(b, &root); err != nil {
+		return nil, err
+	}
+	target := strings.Split(didRegistriesKey, ".")
+	var walk func(node map[string]any, path []string)
+	walk = func(node map[string]any, path []string) {
+		for k, val := range node {
+			p := append(path[:len(path):len(path)], strings.Split(strings.ToLower(k), ".")...)
+			if len(p) > len(target) {
+				if slices.Equal(p[:len(target)], target) {
+					issuers[p[len(target)]] = true
+				}
+				continue
+			}
+			if !slices.Equal(p, target[:len(p)]) {
+				continue
+			}
+			if m := yamlMap(val); m != nil {
+				walk(m, p)
+			}
+		}
+	}
+	walk(root, nil)
+	return issuers, nil
+}
+
+// yamlMap returns a decoded YAML mapping with string keys, or nil.
+func yamlMap(val any) map[string]any {
+	switch m := val.(type) {
+	case map[string]any:
+		return m
+	case map[any]any:
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[fmt.Sprint(k)] = v
+		}
+		return out
+	}
+	return nil
+}
+
+// refuseDIDRegistryValuesNotLoadable runs before Unmarshal, for a map read
+// from the file. An issuer whose value, as viper resolves it, is a map or a
+// list is refused here, naming rpc.did_registries.<issuer>; Unmarshal would
+// either drop it (an empty map, or a map of nulls) or stop with an error that
+// does not name the key.
+func refuseDIDRegistryValuesNotLoadable(v *viper.Viper, issuers map[string]bool) error {
+	for _, issuer := range slices.Sorted(maps.Keys(issuers)) {
+		val := v.Get(didRegistriesKey + "." + issuer)
+		if val == nil {
 			continue
 		}
-		if cfg.RPC.DIDRegistries == nil {
-			cfg.RPC.DIDRegistries = map[string]string{}
+		switch reflect.ValueOf(val).Kind() {
+		case reflect.Map:
+			return fmt.Errorf("%s.%s: not an address (a map)", didRegistriesKey, issuer)
+		case reflect.Slice, reflect.Array:
+			return fmt.Errorf("%s.%s: not an address (a list)", didRegistriesKey, issuer)
 		}
-		cfg.RPC.DIDRegistries[issuer] = ""
 	}
+	return nil
+}
+
+// refuseDIDRegistriesNotLoaded runs after Unmarshal, for a map read from the
+// file. An issuer the file names that Unmarshal did not load (it was written
+// with no value or null) is refused, naming rpc.did_registries.<issuer>, so
+// the node never starts with that registry silently off. An issuer Unmarshal
+// loaded, by whatever path, is left as loaded for ValidateDIDRegistries.
+func refuseDIDRegistriesNotLoaded(cfg *NodeConfig, issuers map[string]bool) error {
+	for _, issuer := range slices.Sorted(maps.Keys(issuers)) {
+		if _, ok := cfg.RPC.DIDRegistries[issuer]; !ok {
+			return fmt.Errorf("%s.%s: no address given", didRegistriesKey, issuer)
+		}
+	}
+	return nil
 }
 
 // normalizeDIDRegistries trims the spaces around each registry address, as

@@ -2,6 +2,7 @@ package settings
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -207,43 +208,134 @@ func TestDIDRegistries_InvalidEntryNamesItsSource(t *testing.T) {
 	})
 }
 
-// A registry entry written with no value (superj: with nothing after it) is
-// dropped by viper's Unmarshal. It must still reach the start-up check and be
-// refused there, naming rpc.did_registries.<issuer>, instead of starting with
-// that registry silently off. An empty did_registries: key is still no
-// registries, and the variable still replaces the file's entries.
-func TestDIDRegistries_EntryWithNoValue(t *testing.T) {
+// Every spelling of rpc.did_registries viper reads, crossed with the
+// variable unset and set. With the variable unset, an issuer whose value is
+// not an address (no value, null, an empty string, a map, a list, or a scalar
+// that is not a string) must stop the node naming rpc.did_registries.superj,
+// whatever spelling it is written in; a valid address loads in every
+// spelling. With the variable set, its map replaces the file's whatever the
+// file holds. The outcome is Load's error, or else the start-up check's.
+func TestDIDRegistries_EveryForm(t *testing.T) {
 	const superj = "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8"
-	t.Setenv(didRegistriesEnv, "") // restored after the test
-	if err := os.Unsetenv(didRegistriesEnv); err != nil {
-		t.Fatal(err)
+	const other = "0x0000000000000000000000000000000000000002"
+	const envMap = "superj=" + superj
+	type want int
+	const (
+		refused want = iota // error naming rpc.did_registries.superj
+		loads               // loads, validates; map below
+	)
+	forms := []struct {
+		name, body string
+		unset      want
+		unsetMap   map[string]string // for loads
+	}{
+		{"nested no value", "rpc:\n  did_registries:\n    superj:\n", refused, nil},
+		{"nested ~", "rpc:\n  did_registries:\n    superj: ~\n", refused, nil},
+		{"nested null", "rpc:\n  did_registries:\n    superj: null\n", refused, nil},
+		{"nested empty string", "rpc:\n  did_registries:\n    superj: \"\"\n", refused, nil},
+		{"nested spaces", "rpc:\n  did_registries:\n    superj: \"  \"\n", refused, nil},
+		{"nested empty map", "rpc:\n  did_registries:\n    superj: {}\n", refused, nil},
+		{"nested map of null", "rpc:\n  did_registries:\n    superj: {a: ~}\n", refused, nil},
+		{"nested map", "rpc:\n  did_registries:\n    superj: {a: x}\n", refused, nil},
+		{"nested empty list", "rpc:\n  did_registries:\n    superj: []\n", refused, nil},
+		{"nested list", "rpc:\n  did_registries:\n    superj: [\"" + superj + "\"]\n", refused, nil},
+		{"nested int", "rpc:\n  did_registries:\n    superj: 123\n", refused, nil},
+		{"nested bool", "rpc:\n  did_registries:\n    superj: true\n", refused, nil},
+		{"nested unquoted short hex", "rpc:\n  did_registries:\n    superj: 0x0000000000000000000000000000000000000003\n", refused, nil},
+		{"nested no value beside good", "rpc:\n  did_registries:\n    other: \"" + other + "\"\n    superj:\n", refused, nil},
+		{"upper-case no value", "rpc:\n  did_registries:\n    SuperJ:\n", refused, nil},
+		{"dotted root no value", "rpc.did_registries.superj:\n", refused, nil},
+		{"dotted root no value beside rpc keys", "rpc:\n  batch:\n    max_size: 10\nrpc.did_registries.superj:\n", refused, nil},
+		{"dotted root empty map", "rpc.did_registries.superj: {}\n", refused, nil},
+		{"dotted root deeper no value", "rpc.did_registries.superj.a:\n", refused, nil},
+		{"dotted root map no value", "rpc.did_registries:\n  superj:\n", refused, nil},
+		{"dotted under rpc no value", "rpc:\n  did_registries.superj:\n", refused, nil},
+		{"dotted under rpc empty map", "rpc:\n  did_registries.superj: {}\n", refused, nil},
+		{"upper-case dotted root no value", "RPC.Did_Registries.SuperJ:\n", refused, nil},
+		{"nested valid", "rpc:\n  did_registries:\n    superj: \"" + superj + "\"\n", loads, map[string]string{"superj": superj}},
+		{"upper-case valid", "rpc:\n  did_registries:\n    SuperJ: \"" + superj + "\"\n", loads, map[string]string{"superj": superj}},
+		{"dotted root valid", "rpc.did_registries.superj: \"" + superj + "\"\n", loads, map[string]string{"superj": superj}},
+		{"dotted under rpc valid", "rpc:\n  did_registries.superj: \"" + superj + "\"\n", loads, map[string]string{"superj": superj}},
+		{"empty key", "rpc:\n  did_registries:\n", loads, map[string]string{}},
+		{"null key", "rpc:\n  did_registries: ~\n", loads, map[string]string{}},
+		{"empty map key", "rpc:\n  did_registries: {}\n", loads, map[string]string{}},
+		{"no key", "rpc:\n  batch:\n    max_size: 10\n", loads, map[string]string{}},
 	}
-	for name, body := range map[string]string{
-		"alone":       "rpc:\n  did_registries:\n    superj:\n",
-		"tilde":       "rpc:\n  did_registries:\n    superj: ~\n",
-		"beside good": "rpc:\n  did_registries:\n    other: \"" + superj + "\"\n    superj:\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			err := loadFromTempConfig(t, body).ValidateDIDRegistries()
-			if err == nil || !strings.Contains(err.Error(), "rpc.did_registries.superj") {
-				t.Fatalf("want a refusal naming rpc.did_registries.superj, got %v", err)
+	sameMap := func(got, want map[string]string) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for k, v := range want {
+			if got[k] != v {
+				return false
+			}
+		}
+		return true
+	}
+	outcome := func(t *testing.T, body string) (*NodeConfig, error) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "jmdn.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(dir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chdir(wd)
+			globalCfg = nil
+		})
+		cfg, err := Load()
+		if err != nil {
+			return nil, err
+		}
+		return cfg, cfg.ValidateDIDRegistries()
+	}
+	for _, f := range forms {
+		t.Run("unset/"+f.name, func(t *testing.T) {
+			t.Setenv(didRegistriesEnv, "") // restored after the test
+			if err := os.Unsetenv(didRegistriesEnv); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := outcome(t, f.body)
+			switch f.unset {
+			case refused:
+				if err == nil || !strings.Contains(err.Error(), "rpc.did_registries.superj") {
+					got := map[string]string(nil)
+					if cfg != nil {
+						got = cfg.RPC.DIDRegistries
+					}
+					t.Fatalf("want a refusal naming rpc.did_registries.superj, got err=%v map=%v", err, got)
+				}
+			case loads:
+				if err != nil || !sameMap(cfg.RPC.DIDRegistries, f.unsetMap) {
+					t.Fatalf("want %v loaded and valid, got err=%v", f.unsetMap, err)
+				}
+			}
+		})
+		t.Run("set/"+f.name, func(t *testing.T) {
+			t.Setenv(didRegistriesEnv, envMap)
+			cfg, err := outcome(t, f.body)
+			if err != nil || !sameMap(cfg.RPC.DIDRegistries, map[string]string{"superj": superj}) {
+				t.Fatalf("want the variable's map, got err=%v", err)
 			}
 		})
 	}
-	t.Run("empty key", func(t *testing.T) {
-		cfg := loadFromTempConfig(t, "rpc:\n  did_registries:\n")
-		if len(cfg.RPC.DIDRegistries) != 0 || cfg.ValidateDIDRegistries() != nil {
-			t.Fatalf("empty did_registries: got %v", cfg.RPC.DIDRegistries)
+	// The undocumented per-key variable viper's AutomaticEnv honours for a key
+	// the file names: an issuer it supplies is loaded, never overwritten.
+	t.Run("unset/per-key variable over no value", func(t *testing.T) {
+		t.Setenv(didRegistriesEnv, "") // restored after the test
+		if err := os.Unsetenv(didRegistriesEnv); err != nil {
+			t.Fatal(err)
 		}
-	})
-	t.Run("variable set", func(t *testing.T) {
-		t.Setenv(didRegistriesEnv, "superj="+superj)
-		cfg := loadFromTempConfig(t, "rpc:\n  did_registries:\n    other:\n")
-		if got := cfg.RPC.DIDRegistries; len(got) != 1 || got["superj"] != superj {
-			t.Fatalf("did_registries %v, want only superj from the variable", got)
-		}
-		if err := cfg.ValidateDIDRegistries(); err != nil {
-			t.Fatalf("variable set: %v", err)
+		t.Setenv(didRegistriesEnv+"_SUPERJ", superj)
+		cfg, err := outcome(t, "rpc:\n  did_registries:\n    superj:\n")
+		if err != nil || !sameMap(cfg.RPC.DIDRegistries, map[string]string{"superj": superj}) {
+			t.Fatalf("want superj from the per-key variable, got err=%v", err)
 		}
 	})
 }
