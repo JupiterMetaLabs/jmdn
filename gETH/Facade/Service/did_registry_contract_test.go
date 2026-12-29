@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
@@ -18,7 +19,9 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/core/vm/runtime"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
+	"github.com/holiman/uint256"
 )
 
 // evmRegistry runs the compiled DIDRegistry in an in-memory EVM and serves it
@@ -32,15 +35,49 @@ type evmRegistry struct {
 	now     uint64
 }
 
-func (e *evmRegistry) cfg(from common.Address) *runtime.Config {
-	return &runtime.Config{State: e.state, Origin: from, Time: e.now, GasLimit: 30_000_000}
+const evmGas = 30_000_000
+
+// evmChainConfig activates every fork up to Cancun from genesis; the contract
+// is compiled for shanghai.
+func evmChainConfig() *params.ChainConfig {
+	zero := uint64(0)
+	return &params.ChainConfig{
+		ChainID: big.NewInt(7000700), HomesteadBlock: new(big.Int), EIP150Block: new(big.Int),
+		EIP155Block: new(big.Int), EIP158Block: new(big.Int), ByzantiumBlock: new(big.Int),
+		ConstantinopleBlock: new(big.Int), PetersburgBlock: new(big.Int), IstanbulBlock: new(big.Int),
+		MuirGlacierBlock: new(big.Int), BerlinBlock: new(big.Int), LondonBlock: new(big.Int),
+		TerminalTotalDifficulty: new(big.Int), ShanghaiTime: &zero, CancunTime: &zero,
+	}
+}
+
+// evm returns an EVM over the registry state with from as the transaction origin.
+func (e *evmRegistry) evm(from common.Address) *vm.EVM {
+	blockCtx := vm.BlockContext{
+		CanTransfer: func(db vm.StateDB, a common.Address, v *uint256.Int) bool { return db.GetBalance(a).Cmp(v) >= 0 },
+		Transfer:    func(vm.StateDB, common.Address, common.Address, *uint256.Int, *params.Rules) {},
+		GetHash:     func(uint64) common.Hash { return common.Hash{} },
+		BlockNumber: big.NewInt(1),
+		Time:        e.now,
+		Difficulty:  new(big.Int),
+		GasLimit:    evmGas,
+		Random:      new(common.Hash),
+		BaseFee:     new(big.Int),
+	}
+	evm := vm.NewEVM(blockCtx, e.state, evmChainConfig(), vm.Config{})
+	evm.SetTxContext(vm.TxContext{Origin: from, GasPrice: uint256.NewInt(0)})
+	return evm
+}
+
+func (e *evmRegistry) call(from, to common.Address, input []byte) ([]byte, error) {
+	ret, _, err := e.evm(from).Call(from, to, input, vm.NewGasBudget(evmGas, 0), uint256.NewInt(0))
+	return ret, err
 }
 
 func (e *evmRegistry) ExecuteContract(_ context.Context, req *proto.ExecuteContractRequest) (*proto.ExecuteContractResponse, error) {
 	snap := e.state.Snapshot()
 	defer e.state.RevertToSnapshot(snap)
 	to := common.HexToAddress(req.GetContractAddress())
-	ret, _, err := runtime.Call(to, common.FromHex(req.GetInput()), e.cfg(common.HexToAddress(req.GetCaller())))
+	ret, err := e.call(common.HexToAddress(req.GetCaller()), to, common.FromHex(req.GetInput()))
 	res := &proto.ExecutionResult{ReturnData: hexutil.Encode(ret), Success: err == nil}
 	if err != nil {
 		res.Error = err.Error()
@@ -55,7 +92,7 @@ func (e *evmRegistry) send(from common.Address, method string, args ...any) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if _, _, err := runtime.Call(e.address, input, e.cfg(from)); err != nil {
+	if _, err := e.call(from, e.address, input); err != nil {
 		e.t.Fatalf("%s: %v", method, err)
 	}
 	e.state.Finalise(true)
@@ -67,7 +104,7 @@ func (e *evmRegistry) didFor(wallet common.Address) string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	ret, _, err := runtime.Call(e.address, input, e.cfg(common.Address{}))
+	ret, err := e.call(common.Address{}, e.address, input)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -107,7 +144,7 @@ func deployRegistry(t *testing.T, relayer common.Address) *evmRegistry {
 	}
 	e := &evmRegistry{t: t, abi: parsed, state: st, now: uint64(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Unix())}
 	owner := common.HexToAddress("0x00000000000000000000000000000000000000A1")
-	_, addr, _, err := runtime.Create(append(common.FromHex(art.Bytecode), ctorArgs...), e.cfg(owner))
+	_, addr, _, err := e.evm(owner).Create(owner, append(common.FromHex(art.Bytecode), ctorArgs...), vm.NewGasBudget(evmGas, 0), uint256.NewInt(0))
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
