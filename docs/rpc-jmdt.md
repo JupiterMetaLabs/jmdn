@@ -61,17 +61,17 @@ or `JMDN_RPC_DID_REGISTRIES="superj=0x…,other=0x…"`, which replaces the map.
 
 The node checks that the registry's `controllerWallet` is the address in the DID and that its `didHash` is keccak256 of the canonical DID; a mismatch is `-32000`.
 
-jmdn refuses to start when an issuer is not `[a-z0-9]+`, when the issuer is `metamask` (its DIDs are only in the account row), or when an address is not a non-zero 20-byte hex address. The compiled default is empty, which answers from the account row only. The setting is local to each RPC node and is not part of consensus, so nodes can be upgraded one at a time; each RPC node needs it in its own `jmdn.yaml`. A redeployed registry needs its new address there.
+jmdn refuses to start when an issuer is not `[a-z0-9]+`, when the issuer is `metamask` (its DIDs are only in the account row), or when an address is not a non-zero 20-byte hex address. Spaces around an address are removed when the settings load. The error names `JMDN_RPC_DID_REGISTRIES` when the map came from that variable, and `rpc.did_registries` otherwise. The compiled default is empty, which answers from the account row only. The setting is local to each RPC node and is not part of consensus, so nodes can be upgraded one at a time; each RPC node needs it in its own `jmdn.yaml` (or `JMDN_RPC_DID_REGISTRIES`). A redeployed registry needs its new address there.
 
-**Params:** `[did]`, a string that starts with `did:`, at most 256 bytes, printable ASCII with no spaces. Any DID method is accepted; the node only stores `did:jmdt:<issuer>:<address>` and, from the genesis seed, `did:jmdn:<address>`, so any other DID returns `null`. A DID whose address has an account with another DID (another issuer, or the legacy form) also returns `null`.
+**Params:** `[did]`, a string that starts with `did:`, at most 256 bytes, printable ASCII with no spaces. Any DID method is accepted; the node only stores `did:jmdt:<issuer>:<address>` and, from the genesis seed, `did:jmdn:<address>`, so any other DID returns `null`. A DID whose address has an account with another DID (another issuer, or the legacy form) also returns `null`, unless its issuer is listed in `rpc.did_registries` and that registry holds the DID (see DID registries above).
 
-**Result:** `null` when no account has that DID, otherwise:
+**Result:** `null` when neither the account row nor, for an issuer listed in `rpc.did_registries`, its registry holds that DID; otherwise:
 
 | Field | Value |
 |---|---|
-| `did` | The DID as the node stored it. The lookup ignores case, so this can differ in case from the DID asked for: a resolver should compare the method and issuer exactly and the address without case. |
-| `address` | The account address, EIP-55 checksummed. |
-| `accountType` | `did` or `publickey`. |
+| `did` | The DID as the node stored it. The lookup ignores case, so this can differ in case from the DID asked for: a resolver should compare the method and issuer exactly and the address without case. For a DID answered from a registry only, the canonical form `did:jmdt:<issuer>:<EIP-55 address>`, issuer lower-case. |
+| `address` | The account address, EIP-55 checksummed (for a DID answered from a registry only, the address the DID ends in). |
+| `accountType` | `did` or `publickey`; always `did` for a DID answered from a registry only. |
 | `created` | When the account was created, RFC 3339 UTC to the second. Left out when not stored. |
 | `updated` | When the account last changed, same format. Left out when not stored. For a DID answered from a registry only, `created` and `updated` are the registry's times. |
 | `deactivated` | `true` when the issuer's registry reports the DID revoked. Left out otherwise, so an active DID's answer is unchanged. |
