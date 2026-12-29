@@ -73,6 +73,9 @@ type RPCSettings struct {
 	// registry needs its new address here. Validated at start by
 	// ValidateDIDRegistries. Env: JMDN_RPC_DID_REGISTRIES ("issuer=0x...,...").
 	DIDRegistries map[string]string `mapstructure:"did_registries" yaml:"did_registries"`
+	// didRegistriesFromEnv is set by Load when JMDN_RPC_DID_REGISTRIES supplied
+	// DIDRegistries, so ValidateDIDRegistries names the variable, not the key.
+	didRegistriesFromEnv bool
 }
 
 // RPCLogsSettings bounds eth_getLogs.

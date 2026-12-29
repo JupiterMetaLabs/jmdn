@@ -174,3 +174,35 @@ func TestDIDRegistries_PaddedAddress(t *testing.T) {
 		t.Fatal("a padded address that did not come through Load was accepted")
 	}
 }
+
+// A well-formed JMDN_RPC_DID_REGISTRIES entry that is not a valid registry is
+// refused at start with an error naming the variable, not the yaml key the
+// operator never set. The same entry from the file still names the key.
+func TestDIDRegistries_InvalidEntryNamesItsSource(t *testing.T) {
+	bad := map[string]string{
+		"short address": "superj=0x1234",
+		"empty issuer":  "=0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8",
+		"zero address":  "superj=0x0000000000000000000000000000000000000000",
+		"metamask":      "metamask=0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8",
+		"issuer dash":   "super-j=0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8",
+	}
+	for name, v := range bad {
+		t.Run("env "+name, func(t *testing.T) {
+			t.Setenv(didRegistriesEnv, v)
+			err := loadFromTempConfig(t, "rpc:\n  did_registries:\n    other: \"0x0000000000000000000000000000000000000002\"\n").ValidateDIDRegistries()
+			if err == nil || !strings.Contains(err.Error(), didRegistriesEnv) {
+				t.Fatalf("%q: want an error naming %s, got %v", v, didRegistriesEnv, err)
+			}
+		})
+	}
+	t.Run("file short address", func(t *testing.T) {
+		t.Setenv(didRegistriesEnv, "") // restored after the test
+		if err := os.Unsetenv(didRegistriesEnv); err != nil {
+			t.Fatal(err)
+		}
+		err := loadFromTempConfig(t, "rpc:\n  did_registries:\n    superj: \"0x1234\"\n").ValidateDIDRegistries()
+		if err == nil || !strings.Contains(err.Error(), "rpc.did_registries.superj") || strings.Contains(err.Error(), didRegistriesEnv) {
+			t.Fatalf("want an error naming rpc.did_registries.superj only, got %v", err)
+		}
+	})
+}

@@ -33,8 +33,16 @@ func normalizeDIDRegistries(cfg *NodeConfig) {
 // every new account, so the account row is its only source); each address must
 // be a non-zero 20-byte hex address. A bad entry stops the node rather than
 // being skipped, so a typo cannot silently turn the lookup off. Each address
-// is checked exactly as the lookup will use it (Load has trimmed it).
+// is checked exactly as the lookup will use it (Load has trimmed it). Errors
+// name where the map came from: JMDN_RPC_DID_REGISTRIES when Load took it from
+// the variable, rpc.did_registries otherwise.
 func (c *NodeConfig) ValidateDIDRegistries() error {
+	source := "rpc.did_registries"
+	entry := func(issuer string) string { return source + "." + issuer }
+	if c.RPC.didRegistriesFromEnv {
+		source = didRegistriesEnv
+		entry = func(issuer string) string { return source + ": " + issuer }
+	}
 	issuers := make([]string, 0, len(c.RPC.DIDRegistries))
 	for issuer := range c.RPC.DIDRegistries {
 		issuers = append(issuers, issuer)
@@ -43,16 +51,16 @@ func (c *NodeConfig) ValidateDIDRegistries() error {
 	for _, issuer := range issuers {
 		addr := c.RPC.DIDRegistries[issuer]
 		if !didIssuerRe.MatchString(issuer) {
-			return fmt.Errorf("rpc.did_registries: issuer %q must be lower-case letters and digits ([a-z0-9]+)", issuer)
+			return fmt.Errorf("%s: issuer %q must be lower-case letters and digits ([a-z0-9]+)", source, issuer)
 		}
 		if issuer == "metamask" {
-			return fmt.Errorf("rpc.did_registries: issuer %q cannot have a registry: block apply writes its DIDs to the account row, which is its only source", issuer)
+			return fmt.Errorf("%s: issuer %q cannot have a registry: block apply writes its DIDs to the account row, which is its only source", source, issuer)
 		}
 		if !hexAddressRe.MatchString(addr) {
-			return fmt.Errorf("rpc.did_registries.%s: %q is not a 20-byte hex address (0x + 40 hex digits)", issuer, addr)
+			return fmt.Errorf("%s: %q is not a 20-byte hex address (0x + 40 hex digits)", entry(issuer), addr)
 		}
 		if strings.EqualFold(addr, zeroHexAddress) {
-			return fmt.Errorf("rpc.did_registries.%s: the zero address is not a registry", issuer)
+			return fmt.Errorf("%s: the zero address is not a registry", entry(issuer))
 		}
 	}
 	return nil

@@ -162,6 +162,7 @@ func Load() (*NodeConfig, error) {
 	if didRegistriesSet {
 		// Replaces the file's entries rather than merging with them.
 		cfg.RPC.DIDRegistries = didRegistries
+		cfg.RPC.didRegistriesFromEnv = true
 	}
 	normalizeDIDRegistries(&cfg)
 
