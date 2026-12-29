@@ -262,7 +262,7 @@ if ! done_phase 03-deps || ! done_phase 07-config; then
   fi
   python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' "$CANARY_YAML" || die "$CANARY_YAML does not parse"
   findings=$(EXPECT="$EXPECT_CONSENSUS" SET_KEYS="$BOOTSTRAP_SET_KEYS" python3 - "$CANARY_YAML" <<'PY'
-import os, sys, yaml
+import os, re, sys, yaml
 
 def repeated_key(path):
     # A key repeated exactly in one mapping: jmdn's yaml parser refuses the
@@ -332,9 +332,22 @@ def dup_settings(node, canon="", at="", seen=None, counter=None, held=None):
         for name, val in sorted(((str(k), v) for k, v in node.items()), key=lambda kv: kv[0]):
             setting = f"{canon}.{name.lower()}" if canon else name.lower()
             section = isinstance(val, dict)
+            first = None
+            # Each leading part of a dotted key is a section of that setting
+            # (consensus.x: 1 makes consensus a section). A null or scalar key
+            # for it (a consensus: with every line commented out) counts: jmdn
+            # would read that key over the dotted one on some starts. The part
+            # is not held by this mapping, so two dotted siblings still pass.
+            parts = name.split(".")
+            for i in range(1, len(parts)):
+                prefix = ".".join(parts[:i]).lower()
+                prefix = f"{canon}.{prefix}" if canon else prefix
+                if prefix not in seen:
+                    seen[prefix] = (name, at, True)
+                elif not seen[prefix][2]:
+                    out.append(f"keys {spelled(*seen[prefix][:2])} and {spelled(name, at)} both set {prefix}; jmdn refuses such a config (it would keep only one of them): merge them into one")
             # A second key for a setting counts when its own mapping already
             # holds one, or when either is a value rather than a section.
-            first = None
             if setting not in seen:
                 seen[setting] = (name, at, section)
             elif (setting, mapping) in held:
@@ -367,6 +380,27 @@ if rep:
 doc = yaml.safe_load(open(sys.argv[1])) or {}
 if not isinstance(doc, dict):
     sys.exit("the template is not a yaml mapping")
+
+class Yaml12Loader(yaml.SafeLoader):
+    # Booleans as jmdn's yaml parser reads them: only true/false (any of
+    # true, True, TRUE), not YAML 1.1's yes/no/on/off, which jmdn reads as
+    # strings. Used where a value's off-ness decides (the removed keys).
+    pass
+Yaml12Loader.yaml_implicit_resolvers = {
+    k: [(tag, rx) for tag, rx in v if tag != "tag:yaml.org,2002:bool"]
+    for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+Yaml12Loader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+doc12 = yaml.load(open(sys.argv[1]), Loader=Yaml12Loader) or {}
+
+def switch_off(v):
+    # A former boolean switch's off value as jmdn reads it
+    # (config/settings/loader.go switchOff): null, false, an empty string, a
+    # string strconv.ParseBool reads as false, or a zero number.
+    if v is None or v is False:
+        return True
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v == 0
+    return isinstance(v, str) and v in ("", "0", "f", "F", "false", "False", "FALSE")
 bad = dup_settings(doc)
 for pair in os.environ["EXPECT"].split():
     key, want = pair.split("=", 1)
@@ -381,6 +415,15 @@ for pair in os.environ["EXPECT"].split():
 for key, use in (("reward_split_enabled", "reward_split_from_height"),):
     if values(doc, "consensus." + key):
         bad.append(f"consensus.{key}: removed (jmdn refuses to start when it is true, and warns when it is false); remove it and use consensus.{use}")
+# consensus.legacy_follow.enabled follows jmdn's rule exactly, since earlier
+# shipped files (and so fleet templates) carry it at false: any value that is
+# not off stops here; at its off value the bootstrap goes on and says that
+# jmdn will warn on every start.
+legacy = values(doc12, "consensus.legacy_follow.enabled")
+if any(not switch_off(v) for v in legacy):
+    bad.append("consensus.legacy_follow.enabled: removed (jmdn refuses to start unless it is false); delete the consensus.legacy_follow block")
+elif legacy:
+    print("warning: consensus.legacy_follow.enabled is false in the template; jmdn ignores it with a warning on every start: delete the consensus.legacy_follow block", file=sys.stderr)
 # The per-node keys this script writes (steps 3 and 7) are edited as nested,
 # lower-case lines: written dotted or in another letter case in the template,
 # they would get a second, nested spelling, and jmdn refuses the file.

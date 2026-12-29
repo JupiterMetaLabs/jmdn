@@ -50,16 +50,22 @@ SET_KEYS="$(sed -n 's/^BOOTSTRAP_SET_KEYS="\(.*\)"$/\1/p' "${SCRIPT}")"
 BASE=$'consensus:\n  tx_gas_rules_height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
 
 fails=0
-# check NAME WANT BODY: WANT is "ok" (the check prints nothing) or a substring
-# the check must print.
+# check NAME WANT BODY: WANT is "ok" (the check prints nothing), "warn:TEXT"
+# (no finding; TEXT on stderr, where the bootstrap shows it and goes on) or a
+# substring the check must print as a finding.
 check() {
-    local name="$1" want="$2" body="$3" out
+    local name="$1" want="$2" body="$3" out err
     printf '%s' "${body}" > "${WORK}/t.yaml"
-    if ! out="$(EXPECT="${EXPECT}" SET_KEYS="${SET_KEYS}" python3 "${CHECK}" "${WORK}/t.yaml" 2>&1)"; then
-        out="EXIT!=0: ${out}"
+    if ! out="$(EXPECT="${EXPECT}" SET_KEYS="${SET_KEYS}" python3 "${CHECK}" "${WORK}/t.yaml" 2>"${WORK}/err")"; then
+        out="EXIT!=0: ${out}$(cat "${WORK}/err")"
     fi
+    err="$(cat "${WORK}/err")"
     if [ "${want}" = ok ]; then
-        if [ -n "${out}" ]; then echo "FAIL ${name}: want no finding, got: ${out}"; fails=$((fails + 1)); return; fi
+        if [ -n "${out}${err}" ]; then echo "FAIL ${name}: want no finding, got: ${out}${err}"; fails=$((fails + 1)); return; fi
+    elif [[ "${want}" == warn:* ]]; then
+        if [ -n "${out}" ] || [[ "${err}" != *"${want#warn:}"* ]]; then
+            echo "FAIL ${name}: want only the warning '${want#warn:}', got: ${out} | ${err}"; fails=$((fails + 1)); return
+        fi
     elif [[ "${out}" != *"${want}"* ]]; then
         echo "FAIL ${name}: want output containing '${want}', got: ${out}"; fails=$((fails + 1)); return
     fi
@@ -123,6 +129,33 @@ check "case sections in one mapping, after a nested one" "keys 'consensus.Flags'
 check "case sections in one mapping, after a dotted one" "keys 'Flags' ${UC} and 'flags' ${UC} both set consensus.flags;" $'Consensus.flags:\n  agg_cert: false\n'"${BASE}"$'  Flags:\n    enforce_block_linkage: false\n  flags:\n    enforce_body_binding: false\n'
 check "case sections in one mapping, deeper" "keys 'security.Services' ${T} and 'security.services' ${T} both set security.services;" "${BASE}"$'security:\n  services:\n    explorer_api:\n      tls: true\nsecurity.Services:\n  cli_admin:\n    rate_limit: 7\nsecurity.services:\n  did_service:\n    rate_limit: 9\n'
 check "dotted value beside a section" "keys 'flags' (under consensus) and 'consensus.flags' ${T} both set consensus.flags;" "${BASE}${FLAGS}"$'consensus.flags: 5\n'
+# consensus.legacy_follow.enabled, jmdn's rule: any value that is not off
+# stops the bootstrap; at its off value it goes on with a warning.
+LF="consensus.legacy_follow.enabled: removed (jmdn refuses to start unless it is false)"
+LFW="warn:consensus.legacy_follow.enabled is false in the template"
+check "legacy follow nested true" "${LF}" "${BASE}"$'  legacy_follow:\n    enabled: true\n    main_sequencer: ""\n'
+check "legacy follow dotted true" "${LF}" "${BASE}"$'consensus.legacy_follow.enabled: true\n'
+check "legacy follow mixed case true" "${LF}" "${BASE}"$'  Legacy_Follow:\n    Enabled: TRUE\n'
+check "legacy follow yes (a string to jmdn)" "${LF}" "${BASE}"$'  legacy_follow:\n    enabled: yes\n'
+check "legacy follow off (a string to jmdn)" "${LF}" "${BASE}"$'  legacy_follow:\n    enabled: off\n'
+check "legacy follow nested false" "${LFW}" "${BASE}"$'  legacy_follow:\n    enabled: false\n    main_sequencer: ""\n    until_height: 0\n'
+check "legacy follow dotted false" "${LFW}" "${BASE}"$'consensus.legacy_follow.enabled: false\n'
+check "legacy follow null" "${LFW}" "${BASE}"$'  legacy_follow:\n    enabled:\n'
+check "legacy follow rest of the block only" ok "${BASE}"$'  legacy_follow:\n    main_sequencer: ""\n'
+# A null or scalar key for a section beside a dotted key below it: jmdn reads
+# the null or scalar over the dotted value on some starts, and refuses it.
+check "empty section, dotted child" "keys 'consensus' ${T} and 'consensus.header_binding_from_height' ${T} both set consensus;" $'consensus:\n  # header_binding_from_height: 24800\nconsensus.header_binding_from_height: 24800\nconsensus.tx_gas_rules_height: 0\nconsensus.reward_split_from_height: 0\n'
+check "null section, dotted child" "keys 'consensus' ${T} and 'consensus.header_binding_from_height' ${T} both set consensus;" $'consensus: ~\nconsensus.header_binding_from_height: 24800\nconsensus.tx_gas_rules_height: 0\nconsensus.reward_split_from_height: 0\n'
+check "scalar section, dotted child" "keys 'consensus' ${T} and 'consensus.header_binding_from_height' ${T} both set consensus;" $'consensus: 5\nconsensus.header_binding_from_height: 24800\nconsensus.tx_gas_rules_height: 0\nconsensus.reward_split_from_height: 0\n'
+check "dotted child first, null section" "keys 'Consensus.Header_Binding_From_Height' ${T} and 'consensus' ${T} both set consensus;" $'Consensus.Header_Binding_From_Height: 24800\nconsensus:\n'
+check "null subsection, deeper dotted child" "keys 'services' (under security) and 'security.services.cli_admin.rate_limit' ${T} both set security.services;" "${BASE}"$'security:\n  services: ~\nsecurity.services.cli_admin.rate_limit: 7\n'
+check "mapping section, dotted child at another leaf" ok "${BASE}"$'consensus.flags.enforce_block_linkage: false\n'
+check "empty-map section, dotted child" ok $'consensus: {}\nconsensus.header_binding_from_height: 24800\nconsensus.tx_gas_rules_height: 0\nconsensus.reward_split_from_height: 0\n'
+for f in jmdn_default.yaml jmdn_exchange.yaml; do
+    SHIPPED="$(cd "$(dirname "${SCRIPT}")" && pwd)/../${f}"
+    out="$(EXPECT="" SET_KEYS="${SET_KEYS}" python3 "${CHECK}" "${SHIPPED}" 2>&1)" || out="EXIT!=0: ${out}"
+    if [ -n "${out}" ]; then echo "FAIL shipped ${f}: want no finding, got: ${out}"; fails=$((fails + 1)); else echo "ok   shipped ${f}"; fi
+done
 # The per-node keys the bootstrap writes as nested lines (steps 3 and 7): any
 # other spelling in the template would get a nested twin, so it stops here.
 SETK="this script sets it as a nested line"

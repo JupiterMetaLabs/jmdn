@@ -472,6 +472,22 @@ func (w *settingsWalk) walk(node any, canon, at string) error {
 		}
 		key := writtenKey{e.name, at}
 		section := isMapping(e.val)
+		// Each leading part of a dotted key is a section of that setting
+		// (consensus.x: 1 makes consensus a section). A null or scalar key for
+		// it (a consensus: with every line commented out) is refused: viper
+		// then reads that key over the dotted one on some starts. The part is
+		// not held by this mapping, so two dotted siblings still load.
+		for i := strings.Index(e.name, "."); i >= 0; i = nextDot(e.name, i) {
+			prefix := strings.ToLower(e.name[:i])
+			if canon != "" {
+				prefix = canon + "." + prefix
+			}
+			if other, ok := w.seen[prefix]; !ok {
+				w.seen[prefix] = seenKey{key, true}
+			} else if !other.section {
+				return duplicateSettingError(other.writtenKey, key, prefix)
+			}
+		}
 		// A second key for a setting is refused when its own mapping already
 		// holds one (viper keeps one of the two), or when either is a value
 		// rather than a section. Sections held by different mappings are read
@@ -502,6 +518,14 @@ func (w *settingsWalk) walk(node any, canon, at string) error {
 
 func duplicateSettingError(first, second writtenKey, setting string) error {
 	return fmt.Errorf("keys %s and %s both set %s; jmdn reads keys regardless of letter case and of nested or dotted form, and would keep only one of them, ignoring the other: merge them into one", first, second, setting)
+}
+
+// nextDot returns the index of the next "." in s after index i, or -1.
+func nextDot(s string, i int) int {
+	if j := strings.Index(s[i+1:], "."); j >= 0 {
+		return i + 1 + j
+	}
+	return -1
 }
 
 // isMapping reports whether v is a yaml mapping as decoded.

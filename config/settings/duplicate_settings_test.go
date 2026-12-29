@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dupHeights is a correct consensus section the duplicate cases build on.
@@ -48,6 +49,16 @@ var duplicateRefusals = []struct{ name, body, first, second, setting string }{
 	{"case sections in one mapping, after a nested one", "consensus:\n  flags:\n    committee_v2: true\nconsensus.Flags:\n  enforce_block_linkage: false\nconsensus.flags:\n  enforce_body_binding: false\n", topKey("consensus.Flags"), topKey("consensus.flags"), "consensus.flags"},
 	{"case sections in one mapping, after a dotted one", "Consensus.flags:\n  agg_cert: false\nconsensus:\n  Flags:\n    enforce_block_linkage: false\n  flags:\n    enforce_body_binding: false\n", underKey("Flags", "consensus"), underKey("flags", "consensus"), "consensus.flags"},
 	{"case sections in one mapping, deeper", "security:\n  services:\n    explorer_api:\n      tls: true\nsecurity.Services:\n  cli_admin:\n    rate_limit: 7\nsecurity.services:\n  did_service:\n    rate_limit: 9\n", topKey("security.Services"), topKey("security.services"), "security.services"},
+	// A null or scalar key for a section beside a dotted key below it
+	// (PP-a373e6): viper reads the null or scalar over the dotted value on
+	// about half of the starts.
+	{"empty section, dotted child", "consensus:\n  # header_binding_from_height: 24800\nconsensus.header_binding_from_height: 24800\n", topKey("consensus"), topKey("consensus.header_binding_from_height"), "consensus"},
+	{"null section, dotted child", "consensus: ~\nconsensus.header_binding_from_height: 24800\n", topKey("consensus"), topKey("consensus.header_binding_from_height"), "consensus"},
+	{"scalar section, dotted child", "consensus: 5\nconsensus.header_binding_from_height: 24800\n", topKey("consensus"), topKey("consensus.header_binding_from_height"), "consensus"},
+	{"dotted child first, null section", "Consensus.Header_Binding_From_Height: 24800\nconsensus:\n", topKey("Consensus.Header_Binding_From_Height"), topKey("consensus"), "consensus"},
+	{"null subsection, deeper dotted child", "security:\n  services: ~\nsecurity.services.cli_admin.rate_limit: 7\n", underKey("services", "security"), topKey("security.services.cli_admin.rate_limit"), "security.services"},
+	{"null section, dotted child in one mapping", "consensus:\n  flags:\n  flags.committee_v2: false\n", underKey("flags", "consensus"), underKey("flags.committee_v2", "consensus"), "consensus.flags"},
+	{"all seven heights dotted beside an empty section", "consensus:\nconsensus.contract_value_rules_height: 29050\nconsensus.tx_gas_rules_height: 0\nconsensus.header_binding_from_height: 24800\nconsensus.compact_certificate_from_height: 22500\nconsensus.period_cap_raise_from_height: 22464\nconsensus.evm_unstamped_account_revert_height: 22464\nconsensus.reward_split_from_height: 0\n", topKey("consensus"), topKey("consensus.compact_certificate_from_height"), "consensus"},
 }
 
 // acceptedSpellings are files jmdn accepts although they spell settings in
@@ -66,6 +77,7 @@ var acceptedSpellings = map[string]string{
 	"sections and a dotted leaf":        "consensus:\n  flags:\n    committee_v2: false\n  flags.enforce_body_binding: false\nconsensus.flags:\n  enforce_block_linkage: false\n",
 	"merge key with an override":        "x-defaults: &d\n  committee_v2: false\n  enforce_block_linkage: true\nconsensus:\n  flags:\n    <<: *d\n    enforce_block_linkage: false\n",
 	"chained merge with an override":    "x-defaults: &d\n  auth_type: none\nsecurity:\n  services:\n    cli: &cli\n      <<: *d\n      auth_type: token\nx-copy:\n  <<: *cli\n",
+	"empty-map section, dotted child":   "consensus: {}\nconsensus.header_binding_from_height: 24800\n",
 	"dotted service beside services":    "security:\n  services:\n    explorer_api:\n      tls: true\nsecurity.services.cli_admin.tls: false\n",
 }
 
@@ -115,9 +127,12 @@ func TestLoad_RefusesDuplicateSettings(t *testing.T) {
 
 // The safety net for the duplicate check: in every file of the two tables
 // that Load accepts, each value written in the file is the value Load returns
-// for that setting. A file in which viper would silently keep one of two
-// spellings fails here even if the duplicate check misses it.
+// for that setting, on every one of netRuns starts (viper's choice between two
+// spellings can depend on map order, so one start is not enough). A file in
+// which viper silently keeps one of two spellings fails here even if the
+// duplicate check misses it.
 func TestLoad_AcceptedFilesLoseNoSetting(t *testing.T) {
+	const netRuns = 20
 	bodies := map[string]string{}
 	for name, body := range acceptedSpellings {
 		bodies["accepted/"+name] = body
@@ -127,39 +142,98 @@ func TestLoad_AcceptedFilesLoseNoSetting(t *testing.T) {
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
-			cfg, err := loadOrErrFromTempConfig(t, body)
-			if err != nil {
-				if strings.HasPrefix(name, "accepted/") {
-					t.Fatalf("Load refused an accepted file: %v", err)
+			for run := 0; run < netRuns; run++ {
+				if !loadLosesNoSetting(t, body) {
+					if strings.HasPrefix(name, "accepted/") {
+						t.Fatal("Load refused an accepted file")
+					}
+					return
 				}
-				return
-			}
-			raw, err := readConfigFile("jmdn.yaml")
-			if err != nil {
-				t.Fatal(err)
-			}
-			leaves := map[string][]any{}
-			collectLeaves(raw, "", leaves)
-			checked := 0
-			for setting, vals := range leaves {
-				if len(vals) > 1 {
-					t.Errorf("%s is written %d times in an accepted file: %v", setting, len(vals), vals)
-					continue
+				if t.Failed() {
+					t.Fatalf("lost a setting on start %d of %d", run+1, netRuns)
 				}
-				got, ok := settingField(reflect.ValueOf(*cfg), strings.Split(setting, "."))
-				if !ok {
-					continue // not a jmdn setting (an anchor holder, a made-up key)
-				}
-				checked++
-				if fmt.Sprint(got.Interface()) != fmt.Sprint(vals[0]) {
-					t.Errorf("%s: the file writes %v, Load returns %v", setting, vals[0], got.Interface())
-				}
-			}
-			if checked == 0 {
-				t.Fatal("no setting of the file was checked")
 			}
 		})
 	}
+}
+
+// A nested section beside a dotted key below it, at another leaf, loads every
+// value on every start (200 starts, so a map-order dependency would show).
+func TestLoad_SectionBesideDottedChildIsDeterministic(t *testing.T) {
+	for _, name := range []string{"nested and dotted, other settings", "empty-map section, dotted child", "dotted deeper than a section", "dotted section after", "dotted service beside services"} {
+		t.Run(name, func(t *testing.T) {
+			for run := 0; run < 200; run++ {
+				if !loadLosesNoSetting(t, acceptedSpellings[name]) {
+					t.Fatal("Load refused an accepted file")
+				}
+				if t.Failed() {
+					t.Fatalf("lost a setting on start %d of 200", run+1)
+				}
+			}
+		})
+	}
+}
+
+// The shipped configs load as they are, with no warning.
+func TestLoad_ShippedConfigs(t *testing.T) {
+	for _, f := range []string{"jmdn_default.yaml", "jmdn_exchange.yaml", "jmdn_testnet.yaml"} {
+		t.Run(f, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("..", "..", f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadOrErrFromTempConfig(t, string(b)); err != nil {
+				t.Fatalf("Load refused a shipped config: %v", err)
+			}
+			if w := LoadWarnings(); len(w) != 0 {
+				t.Fatalf("warnings for a shipped config: %q", w)
+			}
+		})
+	}
+}
+
+// loadLosesNoSetting runs Load on body once. It returns false when Load
+// refuses the file; otherwise it reports (t.Errorf) every scalar written in
+// the file whose setting Load returns with another value, and every setting
+// written twice.
+func loadLosesNoSetting(t *testing.T, body string) bool {
+	t.Helper()
+	cfg, err := loadOrErrFromTempConfig(t, body)
+	if err != nil {
+		t.Logf("Load: %v", err)
+		return false
+	}
+	raw, err := readConfigFile("jmdn.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaves := map[string][]any{}
+	collectLeaves(raw, "", leaves)
+	checked := 0
+	for setting, vals := range leaves {
+		if len(vals) > 1 {
+			t.Errorf("%s is written %d times in an accepted file: %v", setting, len(vals), vals)
+			continue
+		}
+		got, ok := settingField(reflect.ValueOf(*cfg), strings.Split(setting, "."))
+		if !ok {
+			continue // not a jmdn setting (an anchor holder, a made-up key)
+		}
+		checked++
+		want := fmt.Sprint(vals[0])
+		if d, isDuration := got.Interface().(time.Duration); isDuration {
+			if p, err := time.ParseDuration(want); err == nil && p == d {
+				continue
+			}
+		}
+		if fmt.Sprint(got.Interface()) != want {
+			t.Errorf("%s: the file writes %v, Load returns %v", setting, vals[0], got.Interface())
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no setting of the file was checked")
+	}
+	return true
 }
 
 // loadOrErrFromTempConfig runs Load on body in a temp directory that stays
