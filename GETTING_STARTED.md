@@ -59,7 +59,7 @@ cd jmdn
 To run a specific release:
 
 ```bash
-git checkout v3.0.0-rc.1  # replace with target version
+git checkout v3.0.0-rc.2  # replace with target version
 ```
 
 ---
