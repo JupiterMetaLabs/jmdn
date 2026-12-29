@@ -82,6 +82,8 @@ We thank the researchers below for reporting vulnerabilities responsibly. A repo
 
 | Researcher | Reported | Findings | Fixed in |
 |------------|----------|----------|----------|
+| Ibnu76 | 2026-09-25 | One medium: L1 finality data | jmdn v3.0.0-rc.1 |
+| fuddleyu | 2026-12-10 | One critical: contract execution | jmdn v3.0.0-rc.1 |
 
 To be listed, report through [security@jupitermeta.io](mailto:security@jupitermeta.io) and follow the coordinated disclosure process above.
 
