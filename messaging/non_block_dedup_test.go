@@ -9,6 +9,7 @@ import (
 	"gossipnode/Security"
 	"gossipnode/config"
 	"gossipnode/config/GRO"
+	"gossipnode/config/PubSubMessages"
 	GROHelper "gossipnode/messaging/common"
 	"gossipnode/metrics"
 
@@ -64,19 +65,6 @@ func assertBlockStillAdmitted(t *testing.T, blk *config.ZKBlock, blockKey string
 	if !isMessageProcessed(blockKey) {
 		t.Fatalf("admitted block not marked seen")
 	}
-}
-
-// countedDrops is how many of msgs the shared path drops at the block-only
-// check. A blockless certificate-only envelope returns earlier, at the
-// certificate-only step, without touching the seen list either.
-func countedDrops(msgs map[string]config.BlockMessage) float64 {
-	n := 0
-	for _, m := range msgs {
-		if m.Type != blockCertMessageType {
-			n++
-		}
-	}
-	return float64(n)
 }
 
 func unsupportedDrops() float64 {
@@ -141,11 +129,10 @@ func TestNonBlockOverDirectStreamWithGossipOff(t *testing.T) {
 		_ = s.Close()
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	want := countedDrops(msgs)
+	want := float64(len(msgs))
 	for unsupportedDrops()-before < want && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	time.Sleep(200 * time.Millisecond) // let the certificate-only stream finish too
 	assertBlockStillAdmitted(t, blk, blockKey)
 	if got := unsupportedDrops() - before; got != want {
 		t.Fatalf("direct stream: %v non-block messages dropped as unsupported, want %v", got, want)
@@ -168,7 +155,34 @@ func TestNonBlockOverGossipWithNoSequencerIdentity(t *testing.T) {
 		HandleGossipedBlockMessageFrom(msg, publisher)
 	}
 	assertBlockStillAdmitted(t, blk, blockKey)
-	if got, want := unsupportedDrops()-before, countedDrops(msgs); got != want {
+	if got, want := unsupportedDrops()-before, float64(len(msgs)); got != want {
 		t.Fatalf("gossip: %v non-block messages dropped as unsupported, want %v", got, want)
+	}
+}
+
+// A certificate-only envelope for a cached proposal becomes a block message
+// before the block-only check and reaches the certificate gate. Its
+// certificate here is below quorum, so the gate refuses it and times the
+// sender out: that timeout is the proof it got there.
+func TestCertOnlyEnvelopeReachesCertificateGate(t *testing.T) {
+	blk, blockKey := dedupTestBlock(t, 53)
+	cm := (&PubSubMessages.ConsensusMessage{ZKBlock: blk}).SetGloalVarCacheConsensusMessage()
+	t.Cleanup(func() { cm.RemoveGloalVarCacheConsensusMessage() })
+
+	const sender = "cert-only-gate-test-peer"
+	cert := blockBoundCert(t, blk, "peerA")
+	cert["status"] = "verified"
+	env := config.BlockMessage{Type: blockCertMessageType, Block: stripProof(blk), Data: cert}
+	before := unsupportedDrops()
+	HandleReceivedBlockMessage(env, sender, false)
+
+	if got := unsupportedDrops() - before; got != 0 {
+		t.Fatalf("certificate-only envelope dropped as unsupported (%v)", got)
+	}
+	if !isPeerTimedOut(sender) {
+		t.Fatal("certificate-only envelope did not reach the certificate gate")
+	}
+	if isMessageProcessed(blockKey) {
+		t.Fatal("a block refused by the certificate gate entered the seen list")
 	}
 }

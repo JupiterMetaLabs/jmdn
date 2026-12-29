@@ -407,6 +407,9 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 	// a cert-only envelope is never forwarded.
 	if msg.Type == blockCertMessageType {
 		if msg.Block == nil {
+			metrics.BlocksRejectedCounter.WithLabelValues("unsupported_message", "local").Inc()
+			broadcastLogger().Debug(context.Background(), "Dropping certificate-only message with no block",
+				ion.String("from", remotePeer))
 			return
 		}
 		cm := PubSubMessages.LookupConsensusMessageByBlockHash(msg.Block.BlockHash.Hex())
