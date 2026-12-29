@@ -317,6 +317,10 @@ func (s *ServiceImpl) BlockByHash(ctx context.Context, hash string, fullTx bool)
 	// No ZK proof read; see DB_OPs.GetZKBlockByHashForRPC.
 	ZKBlock, err := DB_OPs.GetZKBlockByHashForRPC(opCtx, hash)
 	if err != nil {
+		if blockHashUnknown(err) {
+			logger().Debug(opCtx, "BlockByHash: no block with this hash", ion.String("hash", hash))
+			return nil, err
+		}
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("BlockByHash failed: %v", err), "BlockByHash", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log BlockByHash error", logErr)
 		}
@@ -697,20 +701,50 @@ func (s *ServiceImpl) TxByHash(ctx context.Context, hash string) (*Types.Tx, err
 		// unknown hash.
 		//
 		// This branch is inert unless tx_status.pending_tx_by_hash is enabled:
-		// PendingTxByHash returns (nil, nil) when the feature is off, so the
+		// pendingLookup returns no transaction when the feature is off, so the
 		// original error is returned exactly as before.
-		if pending, perr := s.PendingTxByHash(opCtx, normalizedHash); perr == nil && pending != nil {
+		//
+		// The answers are the same whatever the level. DEBUG is only for a hash
+		// this node does not know (txUnknown) when the status lookup, if it
+		// ran, was conclusive or never reached the mempool (rate limited,
+		// breaker open: counted by jmdn_tx_status_mempool_lookup_total, and
+		// one line per request would defeat those limits). A mempool that was
+		// asked and did not answer is WARN; the circuit breaker bounds how
+		// often. A failed chain-store read, a transaction whose block cannot
+		// be read, and a failed status lookup are ERROR.
+		pending := s.pendingLookup(opCtx, normalizedHash)
+		if pending.tx != nil {
 			if logErr := Logger.LogData(opCtx, fmt.Sprintf("TxByHash served pending tx from mempool: %s", hash), "TxByHash", 1); logErr != nil {
 				logger().Error(opCtx, "Failed to log TxByHash pending result", logErr)
 			}
-			return pending, nil
-		} else if pendingTxByHashEnabled() {
-			if logErr := Logger.LogData(opCtx, fmt.Sprintf("TxByHash: hash not in a block and not queued (returning null): %s", hash), "TxByHash", -1); logErr != nil {
-				logger().Error(opCtx, "Failed to log TxByHash miss", logErr)
+			return pending.tx, nil
+		}
+		if pendingTxByHashEnabled() {
+			switch {
+			case !txUnknown(err):
+				if logErr := Logger.LogData(opCtx, fmt.Sprintf("TxByHash failed to get block (returning null): %v", err), "TxByHash", -1); logErr != nil {
+					logger().Error(opCtx, "Failed to log TxByHash error", logErr)
+				}
+			case pending.err != nil:
+				if logErr := Logger.LogData(opCtx, fmt.Sprintf("TxByHash: pending lookup failed (returning null): %v", pending.err), "TxByHash", -1); logErr != nil {
+					logger().Error(opCtx, "Failed to log TxByHash error", logErr)
+				}
+			case pending.mempoolFailed:
+				logger().Warn(opCtx, "TxByHash: hash not in a block, mempool lookup inconclusive (returning null)",
+					ion.String("hash", hash), ion.String("detail", pending.detail))
+			case !pending.conclusive:
+				logger().Debug(opCtx, "TxByHash: hash not in a block, mempool lookup inconclusive (returning null)",
+					ion.String("hash", hash), ion.String("detail", pending.detail))
+			default:
+				logger().Debug(opCtx, "TxByHash: hash not in a block and not queued (returning null)", ion.String("hash", hash))
 			}
 			return nil, nil
 		}
 
+		if txUnknown(err) {
+			logger().Debug(opCtx, "TxByHash: hash not in a block", ion.String("hash", hash))
+			return nil, err
+		}
 		if logErr := Logger.LogData(opCtx, fmt.Sprintf("TxByHash failed to get block: %v", err), "TxByHash", -1); logErr != nil {
 			logger().Error(opCtx, "Failed to log TxByHash error", logErr)
 		}
@@ -768,12 +802,18 @@ func (s *ServiceImpl) ReceiptByHash(ctx context.Context, hash string) (map[strin
 	// Get the receipt from the database
 	receipt, err := DB_OPs.GetReceiptByHash(nil, hash)
 	if err != nil {
-		// Check if error is "transaction not found"
 		// Per EIP-1474: eth_getTransactionReceipt MUST return result:null (not a JSON-RPC error)
 		// when the tx is not yet mined. An error response causes MetaMask to stop polling
-		// and permanently show the tx as "submitted".
-		if err.Error() == "transaction not found" {
-			if logErr := Logger.LogData(opCtx, fmt.Sprintf("ReceiptByHash: tx not yet mined (returning null): %s", hash), "ReceiptByHash", -1); logErr != nil {
+		// and permanently show the tx as "submitted". Wallets poll this until the
+		// transaction is in a block, so the unknown hash is logged at DEBUG.
+		if receiptTxUnknown(err) {
+			logger().Debug(opCtx, "ReceiptByHash: tx not yet mined (returning null)", ion.String("hash", hash))
+			return nil, nil
+		}
+		// The lookup failed before it could tell. The answer stays null, as
+		// it was before this case was told apart, but it is a fault.
+		if errors.Is(err, DB_OPs.ErrTxLookupFailed) {
+			if logErr := Logger.LogData(opCtx, fmt.Sprintf("ReceiptByHash failed (returning null): %v", err), "ReceiptByHash", -1); logErr != nil {
 				logger().Error(opCtx, "Failed to log ReceiptByHash error", logErr)
 			}
 			return nil, nil

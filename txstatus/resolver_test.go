@@ -766,3 +766,83 @@ func (countingObserver) ObserveResolve(string, string, bool, time.Duration) {}
 func (countingObserver) ObserveMempoolLookup(string, time.Duration)         {}
 func (countingObserver) ObserveBreakerTrips(int64)                          {}
 func (countingObserver) ObserveNegativeCache(string)                        {}
+
+// recordingObserver keeps the outcome label of every mempool lookup.
+type recordingObserver struct {
+	countingObserver
+	mu       sync.Mutex
+	outcomes []string
+}
+
+func (o *recordingObserver) ObserveMempoolLookup(outcome string, _ time.Duration) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.outcomes = append(o.outcomes, outcome)
+}
+
+// The outcome labels are the series names of jmdn_tx_status_mempool_lookup_total
+// and Result.MempoolLookup is what the RPC facade picks a log level from
+// (only "degraded", a lookup that was sent and failed, is a WARN), so both are
+// pinned to their literal values. A lookup that is not configured is not
+// counted.
+func TestResolve_MempoolLookupOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mempool MempoolLookup
+		cfg     func(*Config)
+		// warmup calls first, so the call under test is limited or blocked.
+		warmup int
+		want   string // Result.MempoolLookup and the label of the last lookup
+		label  bool   // whether that lookup is counted
+	}{
+		{name: "found", mempool: &fakeMempool{result: queuedResult()}, want: "found", label: true},
+		{name: "absent", mempool: &fakeMempool{result: absentResult()}, want: "absent", label: true},
+		{name: "transport error", mempool: &fakeMempool{err: errors.New("unreachable")}, want: "degraded", label: true},
+		{name: "degraded answer", mempool: &fakeMempool{result: degradedResult()}, want: "degraded", label: true},
+		{name: "no result", mempool: &fakeMempool{}, want: "degraded", label: true},
+		{
+			name: "rate limited", mempool: &fakeMempool{result: absentResult()},
+			cfg:    func(c *Config) { c.RateLimitPerSec, c.RateLimitBurst = 0.001, 1 },
+			warmup: 1, want: "rate_limited", label: true,
+		},
+		{
+			name: "breaker open", mempool: &fakeMempool{err: errors.New("unreachable")},
+			cfg:    func(c *Config) { c.BreakerFailureThreshold, c.BreakerCooldown = 1, time.Hour },
+			warmup: 1, want: "breaker_open", label: true,
+		},
+		{name: "not configured", mempool: nil, want: "not_configured"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := baseCfg()
+			if tc.cfg != nil {
+				tc.cfg(&cfg)
+			}
+			obs := &recordingObserver{}
+			d := Deps{Chain: chainAlways(false), Config: cfg, Observer: obs}
+			if tc.mempool != nil {
+				d.Mempool = tc.mempool
+			}
+			r := NewResolver(d)
+			for i := 0; i < tc.warmup; i++ {
+				if _, err := r.Resolve(context.Background(), unknownHash); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := r.Resolve(context.Background(), testHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.MempoolLookup != tc.want {
+				t.Errorf("Result.MempoolLookup = %q, want %q", res.MempoolLookup, tc.want)
+			}
+			obs.mu.Lock()
+			defer obs.mu.Unlock()
+			if want := tc.warmup; !tc.label && len(obs.outcomes) != want {
+				t.Errorf("lookup labels %v: an unconfigured lookup must not be counted", obs.outcomes)
+			}
+			if tc.label && (len(obs.outcomes) != tc.warmup+1 || obs.outcomes[len(obs.outcomes)-1] != tc.want) {
+				t.Errorf("lookup labels %v, want the last to be %q", obs.outcomes, tc.want)
+			}
+		})
+	}
+}
