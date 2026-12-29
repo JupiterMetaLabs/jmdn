@@ -264,21 +264,34 @@ if ! done_phase 03-deps || ! done_phase 07-config; then
   findings=$(EXPECT="$EXPECT_CONSENSUS" SET_KEYS="$BOOTSTRAP_SET_KEYS" python3 - "$CANARY_YAML" <<'PY'
 import os, sys, yaml
 
-class StrictLoader(yaml.SafeLoader):
+def repeated_key(path):
     # A key repeated exactly in one mapping: jmdn's yaml parser refuses the
-    # file, while PyYAML would keep the last value. A merge key's override is
-    # not a repeat (both parsers resolve it).
-    def construct_mapping(self, node, deep=False):
+    # file, while PyYAML would keep the last value. Checked on the composed
+    # node graph, before construction (which rewrites merged mappings in
+    # place), each node once; a merge key's override is not a repeat (both
+    # parsers resolve it). Returns (key, line) or None.
+    with open(path) as f:
+        root = yaml.compose(f, Loader=yaml.SafeLoader)
+    build = yaml.SafeLoader("")
+    stack, done = ([root] if root is not None else []), set()
+    while stack:
+        node = stack.pop()
+        if id(node) in done:
+            continue
+        done.add(id(node))
         if isinstance(node, yaml.MappingNode):
             keys = []
-            for key_node, _ in node.value:
+            for key_node, val_node in node.value:
+                stack.append(val_node)
                 if key_node.tag == "tag:yaml.org,2002:merge":
                     continue
-                key = self.construct_object(key_node, deep=True)
+                key = build.construct_object(key_node, deep=True)
                 if key in keys:
-                    raise yaml.constructor.ConstructorError(None, None, f"key {key!r} repeated in one mapping (jmdn refuses such a config): keep one", key_node.start_mark)
+                    return key, key_node.start_mark.line + 1
                 keys.append(key)
-        return super().construct_mapping(node, deep)
+        elif isinstance(node, yaml.SequenceNode):
+            stack.extend(node.value)
+    return None
 
 def values(node, key):
     # Every value the template gives key, in each form jmdn reads as that key
@@ -296,7 +309,7 @@ def values(node, key):
                 out += values(val, key[len(name) + 1:])
     return out
 
-def dup_settings(node, canon="", at="", seen=None, counter=None):
+def dup_settings(node, canon="", at="", seen=None, counter=None, held=None):
     # Keys that set the same setting: two letter cases in one mapping
     # (consensus: next to Consensus:) or nested and dotted (consensus: {x: 1}
     # next to consensus.x: 2), at any depth, equal values included. jmdn's
@@ -307,6 +320,7 @@ def dup_settings(node, canon="", at="", seen=None, counter=None):
     # consensus: {flags: {b: 2}}) are read in full; only a setting below them
     # written in both counts.
     seen = {} if seen is None else seen
+    held = {} if held is None else held
     counter = [0] if counter is None else counter
     out = []
     def spelled(name, where):
@@ -318,17 +332,23 @@ def dup_settings(node, canon="", at="", seen=None, counter=None):
         for name, val in sorted(((str(k), v) for k, v in node.items()), key=lambda kv: kv[0]):
             setting = f"{canon}.{name.lower()}" if canon else name.lower()
             section = isinstance(val, dict)
+            # A second key for a setting counts when its own mapping already
+            # holds one, or when either is a value rather than a section.
+            first = None
             if setting not in seen:
-                seen[setting] = (name, at, mapping, section)
-            else:
-                o_name, o_at, o_mapping, o_section = seen[setting]
-                if not (o_section and section and o_mapping != mapping):
-                    out.append(f"keys {spelled(o_name, o_at)} and {spelled(name, at)} both set {setting}; jmdn refuses such a config (it would keep only one of them): merge them into one")
+                seen[setting] = (name, at, section)
+            elif (setting, mapping) in held:
+                first = held[(setting, mapping)]
+            elif not (seen[setting][2] and section):
+                first = seen[setting][:2]
+            if first:
+                out.append(f"keys {spelled(*first)} and {spelled(name, at)} both set {setting}; jmdn refuses such a config (it would keep only one of them): merge them into one")
+            held[(setting, mapping)] = (name, at)
             seg = f'"{name}"' if "." in name else name
-            out += dup_settings(val, setting, f"{at}.{seg}" if at else seg, seen, counter)
+            out += dup_settings(val, setting, f"{at}.{seg}" if at else seg, seen, counter, held)
     elif isinstance(node, list):
         for i, val in enumerate(node):
-            out += dup_settings(val, f"{canon}[{i}]", f"{at}[{i}]", seen, counter)
+            out += dup_settings(val, f"{canon}[{i}]", f"{at}[{i}]", seen, counter, held)
     return out
 
 def nested(node, key):
@@ -340,11 +360,11 @@ def nested(node, key):
         node = node[part]
     return True
 
-try:
-    doc = yaml.load(open(sys.argv[1]), Loader=StrictLoader) or {}
-except yaml.constructor.ConstructorError as e:
-    print(f"{e.problem} (line {e.problem_mark.line + 1})" if e.problem_mark else e.problem)
+rep = repeated_key(sys.argv[1])
+if rep:
+    print(f"key {rep[0]!r} repeated in one mapping (jmdn refuses such a config): keep one (line {rep[1]})")
     sys.exit(0)
+doc = yaml.safe_load(open(sys.argv[1])) or {}
 if not isinstance(doc, dict):
     sys.exit("the template is not a yaml mapping")
 bad = dup_settings(doc)

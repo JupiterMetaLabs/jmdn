@@ -117,6 +117,11 @@ FLAGS=$'  flags:\n    committee_v2: false\n'
 check "dotted section after, distinct settings" ok "${BASE}${FLAGS}"$'consensus.flags:\n  enforce_block_linkage: false\n'
 check "dotted section first, distinct settings" ok $'consensus.flags:\n  enforce_block_linkage: false\n'"${BASE}${FLAGS}"
 check "dotted section, same setting" "keys 'committee_v2' (under consensus.flags) and 'committee_v2' (under \"consensus.flags\") both set consensus.flags.committee_v2;" "${BASE}${FLAGS}"$'consensus.flags:\n  committee_v2: true\n'
+# One section in two letter cases inside one mapping, after the setting was
+# seen from another mapping: jmdn keeps one of the two.
+check "case sections in one mapping, after a nested one" "keys 'consensus.Flags' ${T} and 'consensus.flags' ${T} both set consensus.flags;" "${BASE}${FLAGS}"$'consensus.Flags:\n  enforce_block_linkage: false\nconsensus.flags:\n  enforce_body_binding: false\n'
+check "case sections in one mapping, after a dotted one" "keys 'Flags' ${UC} and 'flags' ${UC} both set consensus.flags;" $'Consensus.flags:\n  agg_cert: false\n'"${BASE}"$'  Flags:\n    enforce_block_linkage: false\n  flags:\n    enforce_body_binding: false\n'
+check "case sections in one mapping, deeper" "keys 'security.Services' ${T} and 'security.services' ${T} both set security.services;" "${BASE}"$'security:\n  services:\n    explorer_api:\n      tls: true\nsecurity.Services:\n  cli_admin:\n    rate_limit: 7\nsecurity.services:\n  did_service:\n    rate_limit: 9\n'
 check "dotted value beside a section" "keys 'flags' (under consensus) and 'consensus.flags' ${T} both set consensus.flags;" "${BASE}${FLAGS}"$'consensus.flags: 5\n'
 # The per-node keys the bootstrap writes as nested lines (steps 3 and 7): any
 # other spelling in the template would get a nested twin, so it stops here.
@@ -132,6 +137,7 @@ check "node-local keys nested" ok "${BASE}"$'  reward_address: ""\ncheckpoint:\n
 check "exact repeated key" "key 'node' repeated in one mapping (jmdn refuses such a config): keep one" "${BASE}"$'node:\n  alias: a\nnode:\n  alias: b\n'
 check "exact repeated leaf" "key 'tx_gas_rules_height' repeated in one mapping" "${BASE}"$'  tx_gas_rules_height: 0\n'
 check "yes and Yes keys" "repeated in one mapping" "${BASE}"$'x:\n  yes: 1\n  Yes: 2\n'
+check "chained merge with an override, anchor deeper" ok "${BASE}"$'x-defaults: &d\n  auth_type: none\nsecurity:\n  services:\n    cli: &cli\n      <<: *d\n      auth_type: token\nx-copy:\n  <<: *cli\n'
 check "merge key override" ok $'defaults: &d\n  tx_gas_rules_height: 5\nconsensus:\n  <<: *d\n  tx_gas_rules_height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
 # Not a mapping: the check fails, so the bootstrap stops.
 check "template is a list" "EXIT!=0" $'- a\n- b\n'

@@ -1,45 +1,76 @@
 package settings
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-// Without the duplicate check, viper keeps only one of two keys that set the
-// same setting: of two letter cases the upper-case one replaces the other
-// whole (a correct consensus section next to a "Consensus:" one runs its
-// heights at 0), and of a nested and a dotted spelling it reads one value.
-// Load must refuse such a file, naming both keys, where they are, and the
-// setting.
+// dupHeights is a correct consensus section the duplicate cases build on.
+const dupHeights = "consensus:\n  header_binding_from_height: 24800\n  compact_certificate_from_height: 22500\n"
+
+func topKey(k string) string       { return `"` + k + `" (at the top level)` }
+func underKey(k, at string) string { return `"` + k + `" (under ` + at + `)` }
+
+// duplicateRefusals are files that set one setting twice. Without the check,
+// viper keeps only one of the two keys: of two letter cases in one mapping the
+// upper-case one replaces the other whole (a correct consensus section next to
+// a "Consensus:" one runs its heights at 0), and of a nested and a dotted
+// spelling it reads one value.
+var duplicateRefusals = []struct{ name, body, first, second, setting string }{
+	// Letter case.
+	{"section, upper second", dupHeights + "Consensus:\n  max_validators: 7\n", topKey("Consensus"), topKey("consensus"), "consensus"},
+	{"section, upper first", "Consensus:\n  max_validators: 7\n" + dupHeights, topKey("Consensus"), topKey("consensus"), "consensus"},
+	{"section, same height", dupHeights + "Consensus:\n  header_binding_from_height: 24800\n", topKey("Consensus"), topKey("consensus"), "consensus"},
+	{"section, all upper", dupHeights + "CONSENSUS:\n  header_binding_from_height: 24800\n", topKey("CONSENSUS"), topKey("consensus"), "consensus"},
+	{"leaf, upper second", dupHeights + "  Header_Binding_From_Height: 5\n", underKey("Header_Binding_From_Height", "consensus"), underKey("header_binding_from_height", "consensus"), "consensus.header_binding_from_height"},
+	{"leaf, upper first", "consensus:\n  HEADER_BINDING_FROM_HEIGHT: 24800\n  header_binding_from_height: 24800\n", underKey("HEADER_BINDING_FROM_HEIGHT", "consensus"), underKey("header_binding_from_height", "consensus"), "consensus.header_binding_from_height"},
+	{"dotted keys", "consensus.header_binding_from_height: 24800\nConsensus.Header_Binding_From_Height: 1\n", topKey("Consensus.Header_Binding_From_Height"), topKey("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
+	{"deeper", "security:\n  services:\n    explorer_api:\n      tls: true\n    Explorer_API:\n      tls: false\n", underKey("Explorer_API", "security.services"), underKey("explorer_api", "security.services"), "security.services.explorer_api"},
+	{"under a mixed-case parent", "Security:\n  Services:\n    a:\n      tls: true\n    A:\n      tls: false\n", underKey("A", "Security.Services"), underKey("a", "Security.Services"), "security.services.a"},
+	// Nested and dotted.
+	{"nested then dotted, other value", dupHeights + "consensus.header_binding_from_height: 1\n", underKey("header_binding_from_height", "consensus"), topKey("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
+	{"dotted then nested, other value", "consensus.header_binding_from_height: 1\n" + dupHeights, underKey("header_binding_from_height", "consensus"), topKey("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
+	{"nested and dotted, same value", dupHeights + "consensus.header_binding_from_height: 24800\n", underKey("header_binding_from_height", "consensus"), topKey("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
+	{"dotted upper-case, nested", dupHeights + "Consensus.Header_Binding_From_Height: 24800\n", topKey("Consensus.Header_Binding_From_Height"), underKey("header_binding_from_height", "consensus"), "consensus.header_binding_from_height"},
+	{"dotted inside a section", "security:\n  services.explorer_api.tls: true\n  services:\n    explorer_api:\n      tls: true\n", underKey("tls", "security.services.explorer_api"), underKey("services.explorer_api.tls", "security"), "security.services.explorer_api.tls"},
+	{"deep dotted at the top level", "security.services.explorer_api.tls: false\nsecurity:\n  services:\n    explorer_api:\n      tls: true\n", underKey("tls", "security.services.explorer_api"), topKey("security.services.explorer_api.tls"), "security.services.explorer_api.tls"},
+	{"section and a dotted value", "consensus:\n  flags:\n    enforce_block_linkage: true\nconsensus.flags: 5\n", underKey("flags", "consensus"), topKey("consensus.flags"), "consensus.flags"},
+	{"dotted section and nested, same leaf", "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags:\n  committee_v2: true\n", underKey("committee_v2", "consensus.flags"), underKey("committee_v2", `"consensus.flags"`), "consensus.flags.committee_v2"},
+	{"dotted section and nested, same leaf deeper", "a:\n  b:\n    c:\n      d: 1\na.b:\n  c:\n    d: 2\n", underKey("d", "a.b.c"), underKey("d", `"a.b".c`), "a.b.c.d"},
+	{"two dotted spellings", "consensus.flags.enforce_block_linkage: true\nconsensus:\n  flags.enforce_block_linkage: false\n", underKey("flags.enforce_block_linkage", "consensus"), topKey("consensus.flags.enforce_block_linkage"), "consensus.flags.enforce_block_linkage"},
+	// One section in two letter cases inside one mapping, when the setting
+	// was first seen from another mapping (PP-421e8d): viper keeps one of the
+	// two, so a value written in the other is lost.
+	{"case sections in one mapping, after a nested one", "consensus:\n  flags:\n    committee_v2: true\nconsensus.Flags:\n  enforce_block_linkage: false\nconsensus.flags:\n  enforce_body_binding: false\n", topKey("consensus.Flags"), topKey("consensus.flags"), "consensus.flags"},
+	{"case sections in one mapping, after a dotted one", "Consensus.flags:\n  agg_cert: false\nconsensus:\n  Flags:\n    enforce_block_linkage: false\n  flags:\n    enforce_body_binding: false\n", underKey("Flags", "consensus"), underKey("flags", "consensus"), "consensus.flags"},
+	{"case sections in one mapping, deeper", "security:\n  services:\n    explorer_api:\n      tls: true\nsecurity.Services:\n  cli_admin:\n    rate_limit: 7\nsecurity.services:\n  did_service:\n    rate_limit: 9\n", topKey("security.Services"), topKey("security.services"), "security.services"},
+}
+
+// acceptedSpellings are files jmdn accepts although they spell settings in
+// more than one way (letter case, nested and dotted, merge keys): no setting
+// is written twice where viper would keep only one.
+var acceptedSpellings = map[string]string{
+	"one mixed-case section":            "Consensus:\n  Header_Binding_From_Height: 24800\n",
+	"nested and dotted, other settings": "consensus:\n  compact_certificate_from_height: 22500\nconsensus.header_binding_from_height: 24800\n",
+	"similar names":                     "consensus:\n  header_binding_from_height: 24800\nconsensus2: {}\n",
+	"dotted section after":              "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags:\n  enforce_block_linkage: false\n",
+	"dotted section first":              "consensus.flags:\n  enforce_block_linkage: false\nconsensus:\n  flags:\n    committee_v2: false\n",
+	"dotted, other case":                "Consensus.Flags:\n  enforce_block_linkage: false\nconsensus:\n  flags:\n    committee_v2: false\n",
+	"dotted inside section":             "consensus:\n  flags:\n    committee_v2: false\n  flags.x: {}\nconsensus.flags:\n  enforce_block_linkage: false\n",
+	"empty dotted section":              "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags: {}\n",
+	"dotted deeper than a section":      "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags.enforce_block_linkage: false\n",
+	"sections and a dotted leaf":        "consensus:\n  flags:\n    committee_v2: false\n  flags.enforce_body_binding: false\nconsensus.flags:\n  enforce_block_linkage: false\n",
+	"merge key with an override":        "x-defaults: &d\n  committee_v2: false\n  enforce_block_linkage: true\nconsensus:\n  flags:\n    <<: *d\n    enforce_block_linkage: false\n",
+	"chained merge with an override":    "x-defaults: &d\n  auth_type: none\nsecurity:\n  services:\n    cli: &cli\n      <<: *d\n      auth_type: token\nx-copy:\n  <<: *cli\n",
+	"dotted service beside services":    "security:\n  services:\n    explorer_api:\n      tls: true\nsecurity.services.cli_admin.tls: false\n",
+}
+
 func TestLoad_RefusesDuplicateSettings(t *testing.T) {
-	const heights = "consensus:\n  header_binding_from_height: 24800\n  compact_certificate_from_height: 22500\n"
-	top := func(k string) string { return `"` + k + `" (at the top level)` }
-	under := func(k, at string) string { return `"` + k + `" (under ` + at + `)` }
-	for _, c := range []struct{ name, body, first, second, setting string }{
-		// Letter case.
-		{"section, upper second", heights + "Consensus:\n  max_validators: 7\n", top("Consensus"), top("consensus"), "consensus"},
-		{"section, upper first", "Consensus:\n  max_validators: 7\n" + heights, top("Consensus"), top("consensus"), "consensus"},
-		{"section, same height", heights + "Consensus:\n  header_binding_from_height: 24800\n", top("Consensus"), top("consensus"), "consensus"},
-		{"section, all upper", heights + "CONSENSUS:\n  header_binding_from_height: 24800\n", top("CONSENSUS"), top("consensus"), "consensus"},
-		{"leaf, upper second", heights + "  Header_Binding_From_Height: 5\n", under("Header_Binding_From_Height", "consensus"), under("header_binding_from_height", "consensus"), "consensus.header_binding_from_height"},
-		{"leaf, upper first", "consensus:\n  HEADER_BINDING_FROM_HEIGHT: 24800\n  header_binding_from_height: 24800\n", under("HEADER_BINDING_FROM_HEIGHT", "consensus"), under("header_binding_from_height", "consensus"), "consensus.header_binding_from_height"},
-		{"dotted keys", "consensus.header_binding_from_height: 24800\nConsensus.Header_Binding_From_Height: 1\n", top("Consensus.Header_Binding_From_Height"), top("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
-		{"deeper", "security:\n  services:\n    explorer_api:\n      tls: true\n    Explorer_API:\n      tls: false\n", under("Explorer_API", "security.services"), under("explorer_api", "security.services"), "security.services.explorer_api"},
-		{"under a mixed-case parent", "Security:\n  Services:\n    a:\n      tls: true\n    A:\n      tls: false\n", under("A", "Security.Services"), under("a", "Security.Services"), "security.services.a"},
-		// Nested and dotted.
-		{"nested then dotted, other value", heights + "consensus.header_binding_from_height: 1\n", under("header_binding_from_height", "consensus"), top("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
-		{"dotted then nested, other value", "consensus.header_binding_from_height: 1\n" + heights, under("header_binding_from_height", "consensus"), top("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
-		{"nested and dotted, same value", heights + "consensus.header_binding_from_height: 24800\n", under("header_binding_from_height", "consensus"), top("consensus.header_binding_from_height"), "consensus.header_binding_from_height"},
-		{"dotted upper-case, nested", heights + "Consensus.Header_Binding_From_Height: 24800\n", top("Consensus.Header_Binding_From_Height"), under("header_binding_from_height", "consensus"), "consensus.header_binding_from_height"},
-		{"dotted inside a section", "security:\n  services.explorer_api.tls: true\n  services:\n    explorer_api:\n      tls: true\n", under("tls", "security.services.explorer_api"), under("services.explorer_api.tls", "security"), "security.services.explorer_api.tls"},
-		{"deep dotted at the top level", "security.services.explorer_api.tls: false\nsecurity:\n  services:\n    explorer_api:\n      tls: true\n", under("tls", "security.services.explorer_api"), top("security.services.explorer_api.tls"), "security.services.explorer_api.tls"},
-		{"section and a dotted value", "consensus:\n  flags:\n    enforce_block_linkage: true\nconsensus.flags: 5\n", under("flags", "consensus"), top("consensus.flags"), "consensus.flags"},
-		{"dotted section and nested, same leaf", "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags:\n  committee_v2: true\n", under("committee_v2", "consensus.flags"), under("committee_v2", `"consensus.flags"`), "consensus.flags.committee_v2"},
-		{"dotted section and nested, same leaf deeper", "a:\n  b:\n    c:\n      d: 1\na.b:\n  c:\n    d: 2\n", under("d", "a.b.c"), under("d", `"a.b".c`), "a.b.c.d"},
-		{"two dotted spellings", "consensus.flags.enforce_block_linkage: true\nconsensus:\n  flags.enforce_block_linkage: false\n", under("flags.enforce_block_linkage", "consensus"), top("consensus.flags.enforce_block_linkage"), "consensus.flags.enforce_block_linkage"},
-	} {
+	for _, c := range duplicateRefusals {
 		t.Run(c.name, func(t *testing.T) {
 			err := loadErrFromTempConfig(t, c.body)
 			if err == nil {
@@ -56,46 +87,165 @@ func TestLoad_RefusesDuplicateSettings(t *testing.T) {
 		})
 	}
 	// One spelling per setting, whatever its case or form, loads.
-	for name, body := range map[string]string{
-		"one mixed-case section":            "Consensus:\n  Header_Binding_From_Height: 24800\n",
-		"nested and dotted, other settings": "consensus:\n  compact_certificate_from_height: 22500\nconsensus.header_binding_from_height: 24800\n",
-		"similar names":                     "consensus:\n  header_binding_from_height: 24800\nconsensus2: {}\n",
-	} {
+	for _, name := range []string{"one mixed-case section", "nested and dotted, other settings", "similar names"} {
 		t.Run(name, func(t *testing.T) {
-			if got := loadFromTempConfig(t, body).Consensus.HeaderBindingFromHeight; got != 24800 {
+			if got := loadFromTempConfig(t, acceptedSpellings[name]).Consensus.HeaderBindingFromHeight; got != 24800 {
 				t.Fatalf("header_binding_from_height=%d, want 24800", got)
 			}
 		})
 	}
 	// Two sections of one setting in different mappings (a dotted
 	// consensus.flags: {...} beside the nested one) with distinct settings
-	// below them: viper reads both, in either order.
-	for name, body := range map[string]string{
-		"dotted section after":  "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags:\n  enforce_block_linkage: false\n",
-		"dotted section first":  "consensus.flags:\n  enforce_block_linkage: false\nconsensus:\n  flags:\n    committee_v2: false\n",
-		"dotted, other case":    "Consensus.Flags:\n  enforce_block_linkage: false\nconsensus:\n  flags:\n    committee_v2: false\n",
-		"dotted inside section": "consensus:\n  flags:\n    committee_v2: false\n  flags.x: {}\nconsensus.flags:\n  enforce_block_linkage: false\n",
-	} {
+	// below them: viper reads both, in either order; so does a dotted setting
+	// below a nested section.
+	for _, name := range []string{"dotted section after", "dotted section first", "dotted, other case", "dotted inside section", "dotted deeper than a section"} {
 		t.Run(name, func(t *testing.T) {
-			cfg := loadFromTempConfig(t, body)
+			cfg := loadFromTempConfig(t, acceptedSpellings[name])
 			if cfg.Consensus.Flags.CommitteeV2 || cfg.Consensus.Flags.EnforceBlockLinkage {
 				t.Fatalf("flags %+v, want committee_v2 and enforce_block_linkage both false", cfg.Consensus.Flags)
 			}
 		})
 	}
 	t.Run("empty dotted section", func(t *testing.T) {
-		cfg := loadFromTempConfig(t, "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags: {}\n")
-		if cfg.Consensus.Flags.CommitteeV2 {
+		if cfg := loadFromTempConfig(t, acceptedSpellings["empty dotted section"]); cfg.Consensus.Flags.CommitteeV2 {
 			t.Fatalf("flags %+v, want committee_v2 false", cfg.Consensus.Flags)
 		}
 	})
-	// A dotted setting below a nested section is a distinct setting: both load.
-	t.Run("dotted deeper than a section", func(t *testing.T) {
-		cfg := loadFromTempConfig(t, "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags.enforce_block_linkage: false\n")
-		if cfg.Consensus.Flags.CommitteeV2 || cfg.Consensus.Flags.EnforceBlockLinkage {
-			t.Fatalf("flags %+v, want committee_v2 and enforce_block_linkage both false", cfg.Consensus.Flags)
-		}
+}
+
+// The safety net for the duplicate check: in every file of the two tables
+// that Load accepts, each value written in the file is the value Load returns
+// for that setting. A file in which viper would silently keep one of two
+// spellings fails here even if the duplicate check misses it.
+func TestLoad_AcceptedFilesLoseNoSetting(t *testing.T) {
+	bodies := map[string]string{}
+	for name, body := range acceptedSpellings {
+		bodies["accepted/"+name] = body
+	}
+	for _, c := range duplicateRefusals {
+		bodies["refused/"+c.name] = c.body
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := loadOrErrFromTempConfig(t, body)
+			if err != nil {
+				if strings.HasPrefix(name, "accepted/") {
+					t.Fatalf("Load refused an accepted file: %v", err)
+				}
+				return
+			}
+			raw, err := readConfigFile("jmdn.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaves := map[string][]any{}
+			collectLeaves(raw, "", leaves)
+			checked := 0
+			for setting, vals := range leaves {
+				if len(vals) > 1 {
+					t.Errorf("%s is written %d times in an accepted file: %v", setting, len(vals), vals)
+					continue
+				}
+				got, ok := settingField(reflect.ValueOf(*cfg), strings.Split(setting, "."))
+				if !ok {
+					continue // not a jmdn setting (an anchor holder, a made-up key)
+				}
+				checked++
+				if fmt.Sprint(got.Interface()) != fmt.Sprint(vals[0]) {
+					t.Errorf("%s: the file writes %v, Load returns %v", setting, vals[0], got.Interface())
+				}
+			}
+			if checked == 0 {
+				t.Fatal("no setting of the file was checked")
+			}
+		})
+	}
+}
+
+// loadOrErrFromTempConfig runs Load on body in a temp directory that stays
+// the working directory until the test ends.
+func loadOrErrFromTempConfig(t *testing.T, body string) (*NodeConfig, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "jmdn.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(wd)
+		globalCfg = nil
 	})
+	return Load()
+}
+
+// collectLeaves records under its setting path (lower-case, dot-separated)
+// every scalar value raw holds; null values, lists and empty sections are
+// skipped.
+func collectLeaves(node any, canon string, out map[string][]any) {
+	visit := func(name string, val any) {
+		setting := strings.ToLower(name)
+		if canon != "" {
+			setting = canon + "." + setting
+		}
+		switch val.(type) {
+		case nil, []any:
+		case map[string]any, map[any]any:
+			collectLeaves(val, setting, out)
+		default:
+			out[setting] = append(out[setting], val)
+		}
+	}
+	switch m := node.(type) {
+	case map[string]any:
+		for k, v := range m {
+			visit(k, v)
+		}
+	case map[any]any:
+		for k, v := range m {
+			visit(fmt.Sprintf("%v", k), v)
+		}
+	}
+}
+
+// settingField returns the field of v (a NodeConfig, walked by mapstructure
+// tag and map key) that holds the setting at path, when it is a scalar.
+func settingField(v reflect.Value, path []string) (reflect.Value, bool) {
+	for _, seg := range path {
+		switch v.Kind() {
+		case reflect.Struct:
+			found := false
+			for i := 0; i < v.NumField(); i++ {
+				if tag, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("mapstructure"), ","); tag == seg {
+					v, found = v.Field(i), true
+					break
+				}
+			}
+			if !found {
+				return reflect.Value{}, false
+			}
+		case reflect.Map:
+			if v.Type().Key().Kind() != reflect.String {
+				return reflect.Value{}, false
+			}
+			v = v.MapIndex(reflect.ValueOf(seg).Convert(v.Type().Key()))
+			if !v.IsValid() {
+				return reflect.Value{}, false
+			}
+		default:
+			return reflect.Value{}, false
+		}
+	}
+	switch v.Kind() {
+	case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array, reflect.Pointer, reflect.Interface:
+		return reflect.Value{}, false
+	}
+	return v, true
 }
 
 // checkDuplicateSettings also walks lists of maps and maps with non-string
