@@ -275,31 +275,34 @@ def values(node, key):
                 out += values(val, key[len(name) + 1:])
     return out
 
-def case_dups(node, at=""):
-    # Keys, in any mapping, that differ only in letter case. jmdn's loader
-    # would keep only one of them and drop the other (a whole consensus
-    # section included, so its heights would run at 0), and jmdn refuses such
-    # a file (config/settings/loader.go checkKeyCase).
+def dup_settings(node, canon="", at="", seen=None):
+    # Keys that set the same setting: two letter cases (consensus: next to
+    # Consensus:) or nested and dotted (consensus: {x: 1} next to
+    # consensus.x: 2), at any depth, equal values included. jmdn's loader would
+    # keep only one of them (for letter case a whole section, so its heights
+    # would run at 0), and jmdn refuses such a file
+    # (config/settings/loader.go checkDuplicateSettings).
+    seen = {} if seen is None else seen
     out = []
+    def spelled(name, where):
+        return f"{name!r} ({'under ' + where if where else 'at the top level'})"
     if isinstance(node, dict):
-        seen = {}
         for name in sorted(k for k in node if isinstance(k, str)):
-            if name.lower() in seen:
-                where = f"under {at}" if at else "at the top level"
-                out.append(f"keys {seen[name.lower()]!r} and {name!r} {where} differ only in letter case; jmdn refuses such a config (it would keep only one of them): merge them into one")
+            setting = f"{canon}.{name.lower()}" if canon else name.lower()
+            if setting in seen:
+                out.append(f"keys {spelled(*seen[setting])} and {spelled(name, at)} both set {setting}; jmdn refuses such a config (it would keep only one of them): merge them into one")
             else:
-                seen[name.lower()] = name
-        for name, val in node.items():
-            out += case_dups(val, f"{at}.{name}" if at else str(name))
+                seen[setting] = (name, at)
+            out += dup_settings(node[name], setting, f"{at}.{name}" if at else name, seen)
     elif isinstance(node, list):
         for i, val in enumerate(node):
-            out += case_dups(val, f"{at}[{i}]")
+            out += dup_settings(val, f"{canon}[{i}]", f"{at}[{i}]", seen)
     return out
 
 doc = yaml.safe_load(open(sys.argv[1])) or {}
 if not isinstance(doc, dict):
     sys.exit("the template is not a yaml mapping")
-bad = case_dups(doc)
+bad = dup_settings(doc)
 for pair in os.environ["EXPECT"].split():
     key, want = pair.split("=", 1)
     # Absent means the code default, 0. Every occurrence must match: with

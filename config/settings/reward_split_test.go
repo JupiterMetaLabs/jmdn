@@ -214,7 +214,7 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 	const (
 		refuseFile = "refuse file"
 		refuseEnv  = "refuse env"
-		refuseCase = "refuse case"
+		refuseDup  = "refuse duplicate"
 		warnFile   = "warn file"
 		warnBoth   = "warn file and env"
 		none       = "no warning"
@@ -230,14 +230,15 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 		{"dotted=0", "", "consensus.reward_split_enabled: 0\n", warnFile},
 		{"dotted=null", "", "consensus.reward_split_enabled:\n", warnFile},
 		{"dotted=~", "", "consensus.reward_split_enabled: ~\n", warnFile},
-		// Nested and dotted together, in both orders in the file.
-		{"nested=true,dotted=false", "", "consensus:\n  reward_split_enabled: true\nconsensus.reward_split_enabled: false\n", refuseFile},
-		{"dotted=false,nested=true", "", "consensus.reward_split_enabled: false\nconsensus:\n  reward_split_enabled: true\n", refuseFile},
-		{"nested=false,dotted=true", "", "consensus:\n  reward_split_enabled: false\nconsensus.reward_split_enabled: true\n", refuseFile},
-		{"dotted=true,nested=false", "", "consensus.reward_split_enabled: true\nconsensus:\n  reward_split_enabled: false\n", refuseFile},
-		{"nested=null,dotted=true", "", "consensus:\n  reward_split_enabled:\nconsensus.reward_split_enabled: true\n", refuseFile},
-		{"nested=false,dotted=false", "", "consensus:\n  reward_split_enabled: false\nconsensus.reward_split_enabled: false\n", warnFile},
-		{"nested=null,dotted=false", "", "consensus:\n  reward_split_enabled:\nconsensus.reward_split_enabled: false\n", warnFile},
+		// Nested and dotted together, in both orders in the file: one setting
+		// written twice, refused whatever the values (TestLoad_RefusesDuplicateSettings).
+		{"nested=true,dotted=false", "", "consensus:\n  reward_split_enabled: true\nconsensus.reward_split_enabled: false\n", refuseDup},
+		{"dotted=false,nested=true", "", "consensus.reward_split_enabled: false\nconsensus:\n  reward_split_enabled: true\n", refuseDup},
+		{"nested=false,dotted=true", "", "consensus:\n  reward_split_enabled: false\nconsensus.reward_split_enabled: true\n", refuseDup},
+		{"dotted=true,nested=false", "", "consensus.reward_split_enabled: true\nconsensus:\n  reward_split_enabled: false\n", refuseDup},
+		{"nested=null,dotted=true", "", "consensus:\n  reward_split_enabled:\nconsensus.reward_split_enabled: true\n", refuseDup},
+		{"nested=false,dotted=false", "", "consensus:\n  reward_split_enabled: false\nconsensus.reward_split_enabled: false\n", refuseDup},
+		{"nested=null,dotted=false", "", "consensus:\n  reward_split_enabled:\nconsensus.reward_split_enabled: false\n", refuseDup},
 		// Letter case.
 		{"upper nested=true", "", "CONSENSUS:\n  REWARD_SPLIT_ENABLED: true\n", refuseFile},
 		{"mixed dotted=true", "", "Consensus.Reward_Split_Enabled: true\n", refuseFile},
@@ -245,13 +246,13 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 		{"upper nested=false", "", "CONSENSUS:\n  REWARD_SPLIT_ENABLED: false\n", warnFile},
 		{"mixed dotted=null", "", "Consensus.Reward_Split_Enabled:\n", warnFile},
 		// Two case variants in one file: viper keeps only one of them, so the
-		// file is refused whatever they hold (TestLoad_RefusesKeysDifferingOnlyInCase).
-		{"consensus=false,Consensus=true", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: true\n", refuseCase},
-		{"Consensus=true,consensus=false", "", "Consensus:\n  reward_split_enabled: true\nconsensus:\n  reward_split_enabled: false\n", refuseCase},
-		{"consensus=true,Consensus=false", "", "consensus:\n  reward_split_enabled: true\nConsensus:\n  reward_split_enabled: false\n", refuseCase},
-		{"leaf=false,LEAF=true", "", "consensus:\n  reward_split_enabled: false\n  REWARD_SPLIT_ENABLED: true\n", refuseCase},
-		{"leaf=true,LEAF=false", "", "consensus:\n  reward_split_enabled: true\n  REWARD_SPLIT_ENABLED: false\n", refuseCase},
-		{"consensus=false,Consensus=false", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: false\n", refuseCase},
+		// file is refused whatever they hold (TestLoad_RefusesDuplicateSettings).
+		{"consensus=false,Consensus=true", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: true\n", refuseDup},
+		{"Consensus=true,consensus=false", "", "Consensus:\n  reward_split_enabled: true\nconsensus:\n  reward_split_enabled: false\n", refuseDup},
+		{"consensus=true,Consensus=false", "", "consensus:\n  reward_split_enabled: true\nConsensus:\n  reward_split_enabled: false\n", refuseDup},
+		{"leaf=false,LEAF=true", "", "consensus:\n  reward_split_enabled: false\n  REWARD_SPLIT_ENABLED: true\n", refuseDup},
+		{"leaf=true,LEAF=false", "", "consensus:\n  reward_split_enabled: true\n  REWARD_SPLIT_ENABLED: false\n", refuseDup},
+		{"consensus=false,Consensus=false", "", "consensus:\n  reward_split_enabled: false\nConsensus:\n  reward_split_enabled: false\n", refuseDup},
 		// A section that also has a non-string key decodes as map[any]any.
 		{"section with a numeric key, true", "", "consensus:\n  1: x\n  reward_split_enabled: true\n", refuseFile},
 		{"section with a numeric key, false", "", "consensus:\n  1: x\n  reward_split_enabled: false\n", warnFile},
@@ -261,7 +262,7 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 		{"env=true,dotted=null", "true", "consensus.reward_split_enabled:\n", refuseEnv},
 		{"env=false,dotted=false", "false", "consensus.reward_split_enabled: false\n", warnBoth},
 		{"env=False,dotted=null", "False", "consensus.reward_split_enabled:\n", warnBoth},
-		{"env=false,nested=false,dotted=false", "false", "consensus:\n  reward_split_enabled: false\nconsensus.reward_split_enabled: false\n", warnBoth},
+		{"env=false,nested=false,dotted=false", "false", "consensus:\n  reward_split_enabled: false\nconsensus.reward_split_enabled: false\n", refuseDup},
 		{"env=fAlSe", "fAlSe", "consensus:\n  reward_split_from_height: 0\n", refuseEnv},
 		// Not the key.
 		{"dotted other key", "", "consensus.reward_split_from_height: 0\n", none},
@@ -275,9 +276,9 @@ func TestRemovedRewardSplitEnabled_EveryForm(t *testing.T) {
 				t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", c.env)
 			}
 			switch c.want {
-			case refuseCase:
-				if err := loadErrFromTempConfig(t, c.body); err == nil || !strings.Contains(err.Error(), "differ only in letter case") {
-					t.Fatalf("want a refusal for keys differing only in case, got %v", err)
+			case refuseDup:
+				if err := loadErrFromTempConfig(t, c.body); err == nil || !strings.Contains(err.Error(), "both set consensus") {
+					t.Fatalf("want a refusal for one setting written twice, got %v", err)
 				}
 			case refuseFile, refuseEnv:
 				err := loadErrFromTempConfig(t, c.body)

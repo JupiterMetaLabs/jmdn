@@ -90,17 +90,24 @@ check "height dotted only" ok $'consensus.header_binding_from_height: 24800\n'
 check "height dotted wrong" "consensus.reward_split_from_height: template has 5, this release needs 0" "${BASE}consensus.reward_split_from_height: 5"$'\n'
 check "height mixed-case wrong" "consensus.reward_split_from_height: template has 5, this release needs 0" $'Consensus:\n  Reward_Split_From_Height: 5\n  header_binding_from_height: 24800\n'
 check "height nested right, dotted wrong" "consensus.header_binding_from_height: template has 1, this release needs 24800" "${BASE}consensus.header_binding_from_height: 1"$'\n'
-# Keys that differ only in letter case, in either order, at the top level and
-# nested: jmdn keeps only one (a whole section included) and refuses the file.
-CASE="differ only in letter case"
-check "case-variant section after, right value" "keys 'Consensus' and 'consensus' at the top level ${CASE}" "${BASE}Consensus:"$'\n'"  header_binding_from_height: 24800"$'\n'
-check "case-variant section after, other key" "keys 'Consensus' and 'consensus' at the top level ${CASE}" "${BASE}Consensus:"$'\n'"  max_validators: 7"$'\n'
-check "case-variant section first" "keys 'CONSENSUS' and 'consensus' at the top level ${CASE}" $'CONSENSUS:\n  max_validators: 7\n'"${BASE}"
-check "case-variant leaf, same value" "keys 'Tx_Gas_Rules_Height' and 'tx_gas_rules_height' under consensus ${CASE}" "${BASE}  Tx_Gas_Rules_Height: 0"$'\n'
-check "case-variant leaf first" "keys 'TX_GAS_RULES_HEIGHT' and 'tx_gas_rules_height' under consensus ${CASE}" $'consensus:\n  TX_GAS_RULES_HEIGHT: 0\n  tx_gas_rules_height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
-check "case-variant dotted keys" "keys 'Consensus.Tx_Gas_Rules_Height' and 'consensus.tx_gas_rules_height' at the top level ${CASE}" "${BASE}consensus.tx_gas_rules_height: 0"$'\n'"Consensus.Tx_Gas_Rules_Height: 0"$'\n'
-check "case-variant keys deeper" "keys 'Explorer_API' and 'explorer_api' under security.services ${CASE}" "${BASE}"$'security:\n  services:\n    explorer_api:\n      tls: true\n    Explorer_API:\n      tls: false\n'
+# One setting written twice, in any spelling (two letter cases, or nested and
+# dotted), in either order, at the top level and nested: jmdn keeps only one
+# (for letter case a whole section) and refuses the file.
+T="(at the top level)"
+UC="(under consensus)"
+check "case-variant section after, right value" "keys 'Consensus' ${T} and 'consensus' ${T} both set consensus;" "${BASE}Consensus:"$'\n'"  header_binding_from_height: 24800"$'\n'
+check "case-variant section after, other key" "keys 'Consensus' ${T} and 'consensus' ${T} both set consensus;" "${BASE}Consensus:"$'\n'"  max_validators: 7"$'\n'
+check "case-variant section first" "keys 'CONSENSUS' ${T} and 'consensus' ${T} both set consensus;" $'CONSENSUS:\n  max_validators: 7\n'"${BASE}"
+check "case-variant leaf, same value" "keys 'Tx_Gas_Rules_Height' ${UC} and 'tx_gas_rules_height' ${UC} both set consensus.tx_gas_rules_height;" "${BASE}  Tx_Gas_Rules_Height: 0"$'\n'
+check "case-variant leaf first" "keys 'TX_GAS_RULES_HEIGHT' ${UC} and 'tx_gas_rules_height' ${UC} both set consensus.tx_gas_rules_height;" $'consensus:\n  TX_GAS_RULES_HEIGHT: 0\n  tx_gas_rules_height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
+check "case-variant dotted keys" "keys 'Consensus.Tx_Gas_Rules_Height' ${T} and 'consensus.tx_gas_rules_height' ${T} both set consensus.tx_gas_rules_height;" "${BASE}consensus.tx_gas_rules_height: 0"$'\n'"Consensus.Tx_Gas_Rules_Height: 0"$'\n'
+check "case-variant keys deeper" "keys 'Explorer_API' (under security.services) and 'explorer_api' (under security.services) both set security.services.explorer_api;" "${BASE}"$'security:\n  services:\n    explorer_api:\n      tls: true\n    Explorer_API:\n      tls: false\n'
+check "nested then dotted, same value" "keys 'tx_gas_rules_height' ${UC} and 'consensus.tx_gas_rules_height' ${T} both set consensus.tx_gas_rules_height;" "${BASE}consensus.tx_gas_rules_height: 0"$'\n'
+check "dotted then nested" "keys 'tx_gas_rules_height' ${UC} and 'consensus.tx_gas_rules_height' ${T} both set consensus.tx_gas_rules_height;" $'consensus.tx_gas_rules_height: 0\n'"${BASE}"
+check "nested and dotted, a key no check reads" "keys 'tls' (under security.services.explorer_api) and 'security.services.explorer_api.tls' ${T} both set security.services.explorer_api.tls;" "${BASE}"$'security:\n  services:\n    explorer_api:\n      tls: true\nsecurity.services.explorer_api.tls: true\n'
+check "dotted inside a section" "keys 'tls' (under security.services.explorer_api) and 'services.explorer_api.tls' (under security) both set security.services.explorer_api.tls;" "${BASE}"$'security:\n  services.explorer_api.tls: true\n  services:\n    explorer_api:\n      tls: true\n'
 check "one mixed-case section only" ok $'Consensus:\n  Tx_Gas_Rules_Height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
+check "nested and dotted, other settings" ok "${BASE}"$'consensus.flags.enforce_block_linkage: true\nsecurity:\n  services:\n    explorer_api:\n      tls: true\nsecurity.services.explorer_api.auth_type: hybrid\n'
 # Not a mapping: the check fails, so the bootstrap stops.
 check "template is a list" "EXIT!=0" $'- a\n- b\n'
 

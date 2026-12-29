@@ -146,11 +146,11 @@ func Load() (*NodeConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading config file %s: %w", v.ConfigFileUsed(), err)
 	}
-	// Two keys that differ only in letter case: viper keeps one of them and
-	// drops the other without a word, a whole section included, so settings
-	// in the dropped one (consensus heights among them) would run at their
-	// defaults on this node.
-	if err := checkKeyCase(raw, ""); err != nil {
+	// One setting written twice (in two letter cases, or nested and dotted):
+	// viper keeps one of them and drops the other without a word, for letter
+	// case a whole section included, so settings in the dropped one (consensus
+	// heights among them) would run at another value or their defaults.
+	if err := checkDuplicateSettings(raw); err != nil {
 		return nil, fmt.Errorf("config file %s: %w", v.ConfigFileUsed(), err)
 	}
 	// A removed key must not be ignored silently: viper drops unknown keys, so
@@ -331,9 +331,9 @@ func checkRemovedKeys(file string, raw map[string]any) ([]string, error) {
 // file (path ""). It decodes the file with the yaml package and call viper's
 // own yaml codec uses, but keeps what viper's view loses: viper lower-cases
 // keys in place, so of two keys that differ only in letter case one silently
-// replaces the other (checkKeyCase refuses that), and its longest-prefix Get
-// returns one form of a key written both nested (consensus: {k: v}) and dotted
-// (consensus.k: v). A check that must see every occurrence of a key
+// replaces the other, and its longest-prefix Get returns one form of a key
+// written both nested (consensus: {k: v}) and dotted (consensus.k: v)
+// (checkDuplicateSettings refuses both). A check that must see every occurrence of a key
 // (appendKeyValues) therefore cannot use v.Get or v.InConfig; v.Get also
 // returns a non-empty environment variable first.
 func readConfigFile(path string) (map[string]any, error) {
@@ -351,12 +351,34 @@ func readConfigFile(path string) (map[string]any, error) {
 	return raw, nil
 }
 
-// checkKeyCase returns an error naming the first two keys, in any mapping of
-// node (at depth `at`, "" for the top level), that differ only in letter case.
-// It walks maps and lists as viper's key lower-casing does. A non-string key is
-// named with %v, as viper names it (through cast) for every key that can spell
-// a setting.
-func checkKeyCase(node any, at string) error {
+// checkDuplicateSettings returns an error naming the first two keys of raw,
+// the config file as written, that set the same setting: two keys that differ
+// only in letter case (consensus: next to Consensus:), or a setting written
+// both nested and dotted (consensus: {x: 1} next to consensus.x: 2), at any
+// depth, equal values included. viper keeps one of them and ignores the other,
+// so jmdn would silently run one of two values. A section written twice in
+// such spellings counts too; distinct settings under one section, written one
+// nested and one dotted, do not.
+func checkDuplicateSettings(raw map[string]any) error {
+	return walkSettings(raw, "", "", make(map[string]writtenKey))
+}
+
+// writtenKey is a key as written in the config file and where it is.
+type writtenKey struct{ name, at string }
+
+func (k writtenKey) String() string {
+	if k.at == "" {
+		return fmt.Sprintf("%q (at the top level)", k.name)
+	}
+	return fmt.Sprintf("%q (under %s)", k.name, k.at)
+}
+
+// walkSettings records in seen, by setting path (lower-case, dot-separated),
+// every key node holds: canon is node's setting path and at its path as
+// written ("" for the top level). It walks maps and lists as viper's key
+// lower-casing does; a non-string key is named with %v, as viper names it
+// (through cast) for every key that can spell a setting.
+func walkSettings(node any, canon, at string, seen map[string]writtenKey) error {
 	type entry struct {
 		name string
 		val  any
@@ -373,7 +395,8 @@ func checkKeyCase(node any, at string) error {
 		}
 	case []any:
 		for i, v := range n {
-			if err := checkKeyCase(v, fmt.Sprintf("%s[%d]", at, i)); err != nil {
+			idx := fmt.Sprintf("[%d]", i)
+			if err := walkSettings(v, canon+idx, at+idx, seen); err != nil {
 				return err
 			}
 		}
@@ -383,24 +406,21 @@ func checkKeyCase(node any, at string) error {
 	}
 	// Sorted, so the error names the same pair on every run.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
-	seen := make(map[string]string, len(entries))
 	for _, e := range entries {
-		lower := strings.ToLower(e.name)
-		if other, ok := seen[lower]; ok {
-			where := "at the top level"
-			if at != "" {
-				where = "under " + at
-			}
-			return fmt.Errorf("keys %q and %q %s differ only in letter case; jmdn reads keys regardless of case and would keep only one of them, ignoring the other: merge them into one", other, e.name, where)
+		setting := strings.ToLower(e.name)
+		if canon != "" {
+			setting = canon + "." + setting
 		}
-		seen[lower] = e.name
-	}
-	for _, e := range entries {
+		key := writtenKey{e.name, at}
+		if other, ok := seen[setting]; ok {
+			return fmt.Errorf("keys %s and %s both set %s; jmdn reads keys regardless of letter case and of nested or dotted form, and would keep only one of them, ignoring the other: merge them into one", other, key, setting)
+		}
+		seen[setting] = key
 		path := e.name
 		if at != "" {
 			path = at + "." + e.name
 		}
-		if err := checkKeyCase(e.val, path); err != nil {
+		if err := walkSettings(e.val, setting, path, seen); err != nil {
 			return err
 		}
 	}
