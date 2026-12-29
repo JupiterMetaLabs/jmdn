@@ -35,7 +35,9 @@ func TestLoad_RefusesDuplicateSettings(t *testing.T) {
 		{"dotted upper-case, nested", heights + "Consensus.Header_Binding_From_Height: 24800\n", top("Consensus.Header_Binding_From_Height"), under("header_binding_from_height", "consensus"), "consensus.header_binding_from_height"},
 		{"dotted inside a section", "security:\n  services.explorer_api.tls: true\n  services:\n    explorer_api:\n      tls: true\n", under("tls", "security.services.explorer_api"), under("services.explorer_api.tls", "security"), "security.services.explorer_api.tls"},
 		{"deep dotted at the top level", "security.services.explorer_api.tls: false\nsecurity:\n  services:\n    explorer_api:\n      tls: true\n", under("tls", "security.services.explorer_api"), top("security.services.explorer_api.tls"), "security.services.explorer_api.tls"},
-		{"section and a dotted value", "consensus:\n  flags:\n    enforce_block_linkage: true\nconsensus.flags: {}\n", under("flags", "consensus"), top("consensus.flags"), "consensus.flags"},
+		{"section and a dotted value", "consensus:\n  flags:\n    enforce_block_linkage: true\nconsensus.flags: 5\n", under("flags", "consensus"), top("consensus.flags"), "consensus.flags"},
+		{"dotted section and nested, same leaf", "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags:\n  committee_v2: true\n", under("committee_v2", "consensus.flags"), under("committee_v2", `"consensus.flags"`), "consensus.flags.committee_v2"},
+		{"dotted section and nested, same leaf deeper", "a:\n  b:\n    c:\n      d: 1\na.b:\n  c:\n    d: 2\n", under("d", "a.b.c"), under("d", `"a.b".c`), "a.b.c.d"},
 		{"two dotted spellings", "consensus.flags.enforce_block_linkage: true\nconsensus:\n  flags.enforce_block_linkage: false\n", under("flags.enforce_block_linkage", "consensus"), top("consensus.flags.enforce_block_linkage"), "consensus.flags.enforce_block_linkage"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -65,6 +67,28 @@ func TestLoad_RefusesDuplicateSettings(t *testing.T) {
 			}
 		})
 	}
+	// Two sections of one setting in different mappings (a dotted
+	// consensus.flags: {...} beside the nested one) with distinct settings
+	// below them: viper reads both, in either order.
+	for name, body := range map[string]string{
+		"dotted section after":  "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags:\n  enforce_block_linkage: false\n",
+		"dotted section first":  "consensus.flags:\n  enforce_block_linkage: false\nconsensus:\n  flags:\n    committee_v2: false\n",
+		"dotted, other case":    "Consensus.Flags:\n  enforce_block_linkage: false\nconsensus:\n  flags:\n    committee_v2: false\n",
+		"dotted inside section": "consensus:\n  flags:\n    committee_v2: false\n  flags.x: {}\nconsensus.flags:\n  enforce_block_linkage: false\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := loadFromTempConfig(t, body)
+			if cfg.Consensus.Flags.CommitteeV2 || cfg.Consensus.Flags.EnforceBlockLinkage {
+				t.Fatalf("flags %+v, want committee_v2 and enforce_block_linkage both false", cfg.Consensus.Flags)
+			}
+		})
+	}
+	t.Run("empty dotted section", func(t *testing.T) {
+		cfg := loadFromTempConfig(t, "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags: {}\n")
+		if cfg.Consensus.Flags.CommitteeV2 {
+			t.Fatalf("flags %+v, want committee_v2 false", cfg.Consensus.Flags)
+		}
+	})
 	// A dotted setting below a nested section is a distinct setting: both load.
 	t.Run("dotted deeper than a section", func(t *testing.T) {
 		cfg := loadFromTempConfig(t, "consensus:\n  flags:\n    committee_v2: false\nconsensus.flags.enforce_block_linkage: false\n")
@@ -82,13 +106,16 @@ func TestCheckDuplicateSettings(t *testing.T) {
 		node map[string]any
 		want string
 	}{
-		"nil":                {nil, ""},
-		"no duplicates":      {map[string]any{"a": map[string]any{"b": 1, "c": 2}, "a.d": 3, "d": []any{1, "x"}}, ""},
-		"list of maps":       {map[string]any{"peers": []any{map[string]any{"id": 1}, map[string]any{"ID": 1, "id": 2}}}, `keys "ID" (under peers[1]) and "id" (under peers[1]) both set peers[1].id`},
-		"list, dotted":       {map[string]any{"peers": []any{map[string]any{"a": map[string]any{"b": 1}, "a.b": 2}}}, `keys "b" (under peers[0].a) and "a.b" (under peers[0]) both set peers[0].a.b`},
-		"non-string key":     {map[string]any{"s": map[any]any{1: "x", "Name": 1, "name": 2}}, `keys "Name" (under s) and "name" (under s) both set s.name`},
-		"top level":          {map[string]any{"Node": 1, "node": 2}, `keys "Node" (at the top level) and "node" (at the top level) both set node`},
-		"dotted and section": {map[string]any{"a": map[string]any{"b": 1}, "a.b": 1}, `keys "b" (under a) and "a.b" (at the top level) both set a.b`},
+		"nil":                        {nil, ""},
+		"no duplicates":              {map[string]any{"a": map[string]any{"b": 1, "c": 2}, "a.d": 3, "d": []any{1, "x"}}, ""},
+		"list of maps":               {map[string]any{"peers": []any{map[string]any{"id": 1}, map[string]any{"ID": 1, "id": 2}}}, `keys "ID" (under peers[1]) and "id" (under peers[1]) both set peers[1].id`},
+		"list, dotted":               {map[string]any{"peers": []any{map[string]any{"a": map[string]any{"b": 1}, "a.b": 2}}}, `keys "b" (under peers[0].a) and "a.b" (under peers[0]) both set peers[0].a.b`},
+		"non-string key":             {map[string]any{"s": map[any]any{1: "x", "Name": 1, "name": 2}}, `keys "Name" (under s) and "name" (under s) both set s.name`},
+		"top level":                  {map[string]any{"Node": 1, "node": 2}, `keys "Node" (at the top level) and "node" (at the top level) both set node`},
+		"dotted and section":         {map[string]any{"a": map[string]any{"b": 1}, "a.b": 1}, `keys "b" (under a) and "a.b" (at the top level) both set a.b`},
+		"two sections, distinct":     {map[string]any{"a": map[string]any{"b": map[string]any{"c": 1}}, "a.b": map[string]any{"d": 2}}, ""},
+		"two sections, same leaf":    {map[string]any{"a": map[string]any{"b": map[string]any{"c": 1}}, "a.b": map[string]any{"c": 2}}, `keys "c" (under a.b) and "c" (under "a.b") both set a.b.c`},
+		"case sections, one mapping": {map[string]any{"a": map[string]any{"x": 1}, "A": map[string]any{"y": 2}}, `keys "A" (at the top level) and "a" (at the top level) both set a`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := checkDuplicateSettings(c.node)

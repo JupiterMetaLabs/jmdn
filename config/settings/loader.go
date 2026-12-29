@@ -353,14 +353,17 @@ func readConfigFile(path string) (map[string]any, error) {
 
 // checkDuplicateSettings returns an error naming the first two keys of raw,
 // the config file as written, that set the same setting: two keys that differ
-// only in letter case (consensus: next to Consensus:), or a setting written
-// both nested and dotted (consensus: {x: 1} next to consensus.x: 2), at any
-// depth, equal values included. viper keeps one of them and ignores the other,
-// so jmdn would silently run one of two values. A section written twice in
-// such spellings counts too; distinct settings under one section, written one
-// nested and one dotted, do not.
+// only in letter case in one mapping (consensus: next to Consensus:), or a
+// setting written both nested and dotted (consensus: {x: 1} next to
+// consensus.x: 2), at any depth, equal values included. viper keeps one of
+// them and ignores the other, so jmdn would silently run one of two values.
+// Two sections of one setting held by different mappings (consensus.flags:
+// {a: 1} next to consensus: {flags: {b: 2}}) are not a duplicate: viper reads
+// both, so only a setting below them written in both is refused, as is a
+// section next to a value of the same setting.
 func checkDuplicateSettings(raw map[string]any) error {
-	return walkSettings(raw, "", "", make(map[string]writtenKey))
+	mappings := 0
+	return walkSettings(raw, "", "", make(map[string]seenKey), &mappings)
 }
 
 // writtenKey is a key as written in the config file and where it is.
@@ -373,12 +376,22 @@ func (k writtenKey) String() string {
 	return fmt.Sprintf("%q (under %s)", k.name, k.at)
 }
 
+// seenKey is the first key found for a setting: where it is written, which
+// mapping of the file holds it (numbered as walked), and whether its value is
+// a section (a mapping).
+type seenKey struct {
+	writtenKey
+	mapping int
+	section bool
+}
+
 // walkSettings records in seen, by setting path (lower-case, dot-separated),
 // every key node holds: canon is node's setting path and at its path as
-// written ("" for the top level). It walks maps and lists as viper's key
-// lower-casing does; a non-string key is named with %v, as viper names it
-// (through cast) for every key that can spell a setting.
-func walkSettings(node any, canon, at string, seen map[string]writtenKey) error {
+// written ("" for the top level); *mappings numbers the mappings walked. It
+// walks maps and lists as viper's key lower-casing does; a non-string key is
+// named with %v, as viper names it (through cast) for every key that can spell
+// a setting.
+func walkSettings(node any, canon, at string, seen map[string]seenKey, mappings *int) error {
 	type entry struct {
 		name string
 		val  any
@@ -396,7 +409,7 @@ func walkSettings(node any, canon, at string, seen map[string]writtenKey) error 
 	case []any:
 		for i, v := range n {
 			idx := fmt.Sprintf("[%d]", i)
-			if err := walkSettings(v, canon+idx, at+idx, seen); err != nil {
+			if err := walkSettings(v, canon+idx, at+idx, seen, mappings); err != nil {
 				return err
 			}
 		}
@@ -404,6 +417,8 @@ func walkSettings(node any, canon, at string, seen map[string]writtenKey) error 
 	default:
 		return nil
 	}
+	mapping := *mappings
+	*mappings++
 	// Sorted, so the error names the same pair on every run.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
 	for _, e := range entries {
@@ -412,19 +427,35 @@ func walkSettings(node any, canon, at string, seen map[string]writtenKey) error 
 			setting = canon + "." + setting
 		}
 		key := writtenKey{e.name, at}
-		if other, ok := seen[setting]; ok {
-			return fmt.Errorf("keys %s and %s both set %s; jmdn reads keys regardless of letter case and of nested or dotted form, and would keep only one of them, ignoring the other: merge them into one", other, key, setting)
+		section := isMapping(e.val)
+		if other, ok := seen[setting]; !ok {
+			seen[setting] = seenKey{key, mapping, section}
+		} else if !other.section || !section || other.mapping == mapping {
+			return fmt.Errorf("keys %s and %s both set %s; jmdn reads keys regardless of letter case and of nested or dotted form, and would keep only one of them, ignoring the other: merge them into one", other.writtenKey, key, setting)
 		}
-		seen[setting] = key
+		// A dotted key is quoted in the written path, so the two spellings of
+		// one section read apart: under consensus.flags vs "consensus.flags".
 		path := e.name
-		if at != "" {
-			path = at + "." + e.name
+		if strings.Contains(path, ".") {
+			path = strconv.Quote(path)
 		}
-		if err := walkSettings(e.val, setting, path, seen); err != nil {
+		if at != "" {
+			path = at + "." + path
+		}
+		if err := walkSettings(e.val, setting, path, seen, mappings); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// isMapping reports whether v is a yaml mapping as decoded.
+func isMapping(v any) bool {
+	switch v.(type) {
+	case map[string]any, map[any]any:
+		return true
+	}
+	return false
 }
 
 // appendKeyValues appends to out every value node holds for the lower-case,

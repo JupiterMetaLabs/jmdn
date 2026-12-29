@@ -45,6 +45,8 @@ awk '
 grep -q 'def values' "${CHECK}" || { echo "extracted check has no values(): ${CHECK}" >&2; exit 1; }
 
 EXPECT="tx_gas_rules_height=0 reward_split_from_height=0 header_binding_from_height=24800"
+SET_KEYS="$(sed -n 's/^BOOTSTRAP_SET_KEYS="\(.*\)"$/\1/p' "${SCRIPT}")"
+[ -n "${SET_KEYS}" ] || { echo "BOOTSTRAP_SET_KEYS not found in ${SCRIPT}" >&2; exit 1; }
 BASE=$'consensus:\n  tx_gas_rules_height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
 
 fails=0
@@ -53,7 +55,7 @@ fails=0
 check() {
     local name="$1" want="$2" body="$3" out
     printf '%s' "${body}" > "${WORK}/t.yaml"
-    if ! out="$(EXPECT="${EXPECT}" python3 "${CHECK}" "${WORK}/t.yaml" 2>&1)"; then
+    if ! out="$(EXPECT="${EXPECT}" SET_KEYS="${SET_KEYS}" python3 "${CHECK}" "${WORK}/t.yaml" 2>&1)"; then
         out="EXIT!=0: ${out}"
     fi
     if [ "${want}" = ok ]; then
@@ -85,7 +87,7 @@ check "dotted prefix only" ok "${BASE}consensus.reward_split: true"$'\n'
 check "height absent reads 0" ok $'consensus:\n  header_binding_from_height: 24800\n'
 check "height absent, want non-zero" "consensus.header_binding_from_height: template has 0, this release needs 24800" $'consensus:\n  tx_gas_rules_height: 0\n'
 check "height nested wrong" "consensus.header_binding_from_height: template has 1, this release needs 24800" $'consensus:\n  header_binding_from_height: 1\n'
-check "height null" "consensus.tx_gas_rules_height: template has None" "${BASE}"$'  tx_gas_rules_height:\n'
+check "height null" "consensus.tx_gas_rules_height: template has None" $'consensus:\n  tx_gas_rules_height:\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
 check "height dotted only" ok $'consensus.header_binding_from_height: 24800\n'
 check "height dotted wrong" "consensus.reward_split_from_height: template has 5, this release needs 0" "${BASE}consensus.reward_split_from_height: 5"$'\n'
 check "height mixed-case wrong" "consensus.reward_split_from_height: template has 5, this release needs 0" $'Consensus:\n  Reward_Split_From_Height: 5\n  header_binding_from_height: 24800\n'
@@ -108,8 +110,55 @@ check "nested and dotted, a key no check reads" "keys 'tls' (under security.serv
 check "dotted inside a section" "keys 'tls' (under security.services.explorer_api) and 'services.explorer_api.tls' (under security) both set security.services.explorer_api.tls;" "${BASE}"$'security:\n  services.explorer_api.tls: true\n  services:\n    explorer_api:\n      tls: true\n'
 check "one mixed-case section only" ok $'Consensus:\n  Tx_Gas_Rules_Height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
 check "nested and dotted, other settings" ok "${BASE}"$'consensus.flags.enforce_block_linkage: true\nsecurity:\n  services:\n    explorer_api:\n      tls: true\nsecurity.services.explorer_api.auth_type: hybrid\n'
+# Two sections of one setting in different mappings (a dotted consensus.flags:
+# beside the nested one): jmdn reads both, so only a setting written in both
+# stops the bootstrap.
+FLAGS=$'  flags:\n    committee_v2: false\n'
+check "dotted section after, distinct settings" ok "${BASE}${FLAGS}"$'consensus.flags:\n  enforce_block_linkage: false\n'
+check "dotted section first, distinct settings" ok $'consensus.flags:\n  enforce_block_linkage: false\n'"${BASE}${FLAGS}"
+check "dotted section, same setting" "keys 'committee_v2' (under consensus.flags) and 'committee_v2' (under \"consensus.flags\") both set consensus.flags.committee_v2;" "${BASE}${FLAGS}"$'consensus.flags:\n  committee_v2: true\n'
+check "dotted value beside a section" "keys 'flags' (under consensus) and 'consensus.flags' ${T} both set consensus.flags;" "${BASE}${FLAGS}"$'consensus.flags: 5\n'
+# The per-node keys the bootstrap writes as nested lines (steps 3 and 7): any
+# other spelling in the template would get a nested twin, so it stops here.
+SETK="this script sets it as a nested line"
+check "node-local key dotted" "checkpoint.boot_fail_closed: written dotted or in another letter case; ${SETK}" "${BASE}"$'checkpoint.boot_fail_closed: false\n'
+check "node-local key, section in another case" "checkpoint.signer_bls_pub: written dotted or in another letter case; ${SETK}" "${BASE}"$'Checkpoint:\n  signer_bls_pub: ""\n'
+check "node-local key, leaf in another case" "consensus.reward_address: written dotted or in another letter case; ${SETK}" "${BASE}"$'  Reward_Address: ""\n'
+check "node-local key, three levels dotted" "database.redis.password: written dotted or in another letter case; ${SETK}" "${BASE}"$'database.redis.password: ""\n'
+check "node-local keys nested" ok "${BASE}"$'  reward_address: ""\ncheckpoint:\n  signer_bls_pub: ""\n  boot_fail_closed: false\ndatabase:\n  redis:\n    password: ""\n'
+# A key repeated exactly in one mapping: jmdn's parser refuses it, so the
+# bootstrap does too (PyYAML alone keeps the last value). A merge key's
+# override is not a repeat.
+check "exact repeated key" "key 'node' repeated in one mapping (jmdn refuses such a config): keep one" "${BASE}"$'node:\n  alias: a\nnode:\n  alias: b\n'
+check "exact repeated leaf" "key 'tx_gas_rules_height' repeated in one mapping" "${BASE}"$'  tx_gas_rules_height: 0\n'
+check "yes and Yes keys" "repeated in one mapping" "${BASE}"$'x:\n  yes: 1\n  Yes: 2\n'
+check "merge key override" ok $'defaults: &d\n  tx_gas_rules_height: 5\nconsensus:\n  <<: *d\n  tx_gas_rules_height: 0\n  reward_split_from_height: 0\n  header_binding_from_height: 24800\n'
 # Not a mapping: the check fails, so the bootstrap stops.
 check "template is a list" "EXIT!=0" $'- a\n- b\n'
+
+# The real step-1 block (from the template parse to its die), with die stubbed:
+# a duplicate of a setting no height check reads must end in the generic
+# template message, not in one about consensus heights.
+STEP1="${WORK}/step1.sh"
+awk '
+    index($0, "python3 -c '"'"'import yaml,sys; yaml.safe_load(open(sys.argv[1]))'"'"' \"$CANARY_YAML\"") { on = 1 }
+    on { print }
+    on && index($0, "[ -z \"$findings\" ]") { exit }
+' "${SCRIPT}" > "${STEP1}"
+grep -q 'findings' "${STEP1}" || { echo "could not extract the step-1 block from ${SCRIPT}" >&2; exit 1; }
+step1() {
+    local name="$1" want="$2" body="$3" out
+    printf '%s' "${body}" > "${WORK}/t.yaml"
+    out="$(CANARY_YAML="${WORK}/t.yaml" EXPECT_CONSENSUS="${EXPECT}" BOOTSTRAP_SET_KEYS="${SET_KEYS}" CONFIG_S3=s3://bucket/template.yaml \
+        bash -c 'die() { echo "DIE: $*"; exit 3; }; set -euo pipefail; source "$1"; echo "PASSED"' _ "${STEP1}" 2>&1)" || true
+    if [[ "${out}" != *"${want}"* ]] || { [ "${want}" != PASSED ] && [[ "${out}" == *"consensus heights differ"* ]]; }; then
+        echo "FAIL ${name}: want output containing '${want}', got: ${out}"; fails=$((fails + 1)); return
+    fi
+    echo "ok   ${name}"
+}
+step1 "step 1: clean template passes" "PASSED" "${BASE}"
+step1 "step 1: unrelated duplicate, generic message" "DIE: the config template does not match what this release accepts (above)" "${BASE}"$'security:\n  services:\n    explorer_api:\n      tls: true\n    Explorer_API:\n      tls: false\n'
+step1 "step 1: wrong height, generic message" "DIE: the config template does not match what this release accepts" $'consensus:\n  header_binding_from_height: 1\n'
 
 if [ "${fails}" -ne 0 ]; then
     echo "${fails} case(s) failed"
