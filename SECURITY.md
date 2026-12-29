@@ -92,7 +92,7 @@ To be listed, report through [security@jupitermeta.io](mailto:security@jupiterme
 | Version | Supported |
 |---------|-----------|
 | v3.0.x (release candidates on `release/3.0.x`; `main`) | ✅ Reports accepted |
-| v2.0.x | ✅ Until v3 is released |
+| v2.0.x | ❌ No |
 | v1.x   | ❌ No |
 
 ## Contact
