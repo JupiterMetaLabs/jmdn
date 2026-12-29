@@ -47,7 +47,6 @@ import (
 	"gossipnode/CA/tlsca"
 	cli "gossipnode/CLI"
 	"gossipnode/DB_OPs"
-	NodeInfo "gossipnode/DB_OPs/Nodeinfo"
 	"gossipnode/DB_OPs/backend"
 	"gossipnode/DB_OPs/cassata"
 	"gossipnode/DB_OPs/contractDB"
@@ -55,7 +54,6 @@ import (
 	"gossipnode/DB_OPs/thebegateway"
 	"gossipnode/DB_OPs/thebeprofile"
 	"gossipnode/DID"
-	"gossipnode/FastsyncV2"
 	"gossipnode/Pubsub"
 	"gossipnode/Security"
 	"gossipnode/Sequencer"
@@ -84,7 +82,6 @@ import (
 	"gossipnode/thebesync"
 
 	ion "github.com/JupiterMetaLabs/ion"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/libp2p/go-libp2p/core/host"
 	_ "github.com/mattn/go-sqlite3"
@@ -132,14 +129,6 @@ func goMaybeTracked(
 	}
 	return localMgr.Go(threadName, fn, opts...)
 }
-
-// Global variables for easier access
-var (
-	// legacyFastsyncServer retains the FastsyncV2 /fastsync/v1 serving engine when
-	// serve_legacy=true (sequencer only), keeping its stream handlers alive.
-	// Write-only by design (held for lifetime, never read).
-	legacyFastsyncServer *FastsyncV2.FastsyncV2 //nolint:unused // retained on purpose, see comment
-)
 
 // Global connection pools
 var (
@@ -1671,23 +1660,6 @@ func main() {
 	// synchronously by the gateway at block apply). The former SQLite
 	// tx-address index and its hand-maintained account counter were retired.
 
-	// ── Account Sync Worker (Redis Stream) ───────────────────────────────────
-	// WriteAccounts and BatchUpdateAccounts enqueue to a Redis Stream and return
-	// immediately, decoupling callers from synchronous DB commit latency.
-	// The worker drains the stream and writes batches to ThebeDB asynchronously.
-	// Required before FastsyncV2 starts — it calls WriteAccounts during sync.
-	if cfg.Database.Redis.URL == "" {
-		log.Warn().Msg("[AccountSyncWorker] database.redis.url not configured — WriteAccounts/BatchUpdateAccounts will fall back to synchronous direct ThebeDB writes (no async queue); set url in jmdn.yaml or JMDN_DATABASE_REDIS_URL to enable the async Redis-backed path")
-	} else {
-		redisClient := redis.NewClient(&redis.Options{
-			Addr:     cfg.Database.Redis.URL,
-			Password: cfg.Database.Redis.Password,
-		})
-		accountStreamer := NodeInfo.NewRedisStreamer(redisClient)
-		NodeInfo.StartAccountSyncWorker(logger_ctx, accountStreamer, NodeInfo.DefaultWorkerConfig())
-		log.Info().Str("redis_url", cfg.Database.Redis.URL).Msg("[accountqueue] installed — WriteAccounts is now async, worker starts lazily")
-	}
-
 	// Discover Yggdrasil address BEFORE creating the node
 	fmt.Println("Discovering Yggdrasil address...")
 	ipv6, err := helper.GetTun0GlobalIPv6()
@@ -1947,47 +1919,10 @@ func main() {
 	// process-wide ThebeHandle (DB_OPs.SetGlobalHandle above); helpers
 	// take a nil conn and resolve getHandle(nil) internally.
 
-	// Legacy follow mode (migration from main): keep this node applying the
-	// mainnet sequencer's blocks until the cutover. See messaging/legacy_follow.go.
-	if cfg.Consensus.LegacyFollow.Enabled {
-		follower, lerr := thebesync.NewLegacyFollower(n.Host, cfg.Consensus.LegacyFollow)
-		if lerr != nil {
-			fmt.Fprintf(os.Stderr, "FATAL legacy follow: %v\n", lerr) //nolint:forbidigo // CLI output: fatal boot error printed before exit; the logger may not be up yet.
-			os.Exit(1)
-		}
-		messaging.SetLegacyCatchUpNudge(follower.Nudge)
-		if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.LegacyFollowThread, func(ctx context.Context) error {
-			follower.Run(ctx)
-			return nil
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "FATAL legacy follow: could not start: %v\n", err) //nolint:forbidigo // CLI output: fatal boot error printed before exit.
-			os.Exit(1)
-		}
-		if logger := mainLogger(); logger != nil {
-			logger.Info(context.Background(), "[legacy-follow] following the main-branch sequencer",
-				ion.String("main_sequencer", cfg.Consensus.LegacyFollow.MainSequencer),
-				ion.Uint64("until_height", cfg.Consensus.LegacyFollow.UntilHeight))
-		}
-	}
-
-	// Sync engine: ThebeSync (FastSync v4). FastsyncV2 is retired — serving is via
+	// Sync engine: ThebeSync (FastSync v4). Serving is via
 	// the thebesync handlers registered in node.go, catch-up via thebesync.CatchUp.
 	if !cfg.FastSync.Enabled {
 		log.Info().Msg("[Sync] disabled by config — sync monitor not started")
-	}
-
-	// Legacy interop: register the retired FastsyncV2 (/fastsync/v1) SERVING
-	// handlers so legacy ImmuDB + old-FastSync nodes can still pull. Set
-	// serve_legacy=true ONLY on the sequencer — the sole authoritative source
-	// legacy nodes sync from. Serve-only: this path never pulls. The engine object
-	// is retained so its stream handlers stay live for the node's lifetime.
-	if cfg.FastSync.ServeLegacy {
-		if legacyServer, err := FastsyncV2.NewFastsyncV2(ctx, n.Host, cfg.FastSync.SyncTimeout); err != nil {
-			log.Error().Err(err).Msg("[FastSync-legacy] failed to register /fastsync/v1 serving handlers")
-		} else {
-			legacyFastsyncServer = legacyServer
-			log.Info().Msg("[FastSync-legacy] serving /fastsync/v1 for legacy ImmuDB nodes (sequencer)")
-		}
 	}
 
 	// SeedMonitor: every node with sync enabled reports its Merkle root to the

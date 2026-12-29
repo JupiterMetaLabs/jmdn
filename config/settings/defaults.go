@@ -132,7 +132,6 @@ func DefaultConfig() NodeConfig {
 			Enabled:           false,
 			EnablePulling:     true,
 			EnableCatchup:     false,
-			ServeLegacy:       false, // set true ONLY on the sequencer (legacy ImmuDB nodes)
 			SyncTimeout:       10 * time.Minute,
 			CatchUpFromBlock:  0,
 			SyncCheckInterval: 10 * time.Minute,
@@ -266,7 +265,6 @@ func DefaultConfig() NodeConfig {
 			PeriodCapRaiseFromHeight:        0,
 			NewRecipientGasFromHeight:       0,
 			VotePeriodSlack:                 16,
-			LegacyFollow:                    LegacyFollowSettings{CatchUpInterval: 30 * time.Second},
 			EVMUnstampedAccountRevertHeight: 0,
 			ContractValueRulesHeight:        0,
 			TxGasRulesHeight:                0,

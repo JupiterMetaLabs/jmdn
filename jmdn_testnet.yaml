@@ -48,7 +48,7 @@ binds:
 
 # ── Database ─────────────────────────────────────────────
 # ThebeDB is embedded (BadgerDB KV + SQL projection) — no address/credentials.
-# redis: account sync worker queue.
+# redis: no longer read by jmdn; kept for the install tooling.
 database:
   redis:
     url: "127.0.0.1:6379"
@@ -270,15 +270,6 @@ consensus:
   # into consensus (docs/STAKING-REWARDS-DESIGN.md, "Open before activation").
   # Replaces the removed reward_split_enabled, which now stops jmdn at start.
   reward_split_from_height: 0
-  # Migration only: follow the mainnet sequencer that still runs the main
-  # branch. Legacy blocks (<= until_height; all while 0) are accepted only from
-  # main_sequencer (full multiaddr with /p2p/<id>); missed blocks are fetched
-  # over /fastsync/v4 (main needs fastsync.serve_v4). Remove after cutover.
-  legacy_follow:
-    enabled: false
-    main_sequencer: ""
-    until_height: 0
-    catch_up_interval: 30s
   # Stage 2 (RANDAO+VDF beacon) has no rule switches: reveals are BLS and the VDF
   # has one valid output per input, always. It requires
   # committee_anchor_activation_height and refuses to install without it.

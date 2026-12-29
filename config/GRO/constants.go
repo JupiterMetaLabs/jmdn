@@ -46,8 +46,7 @@ const (
 	ConnectionPoolLocal = "local:connection:pool"
 	AddPeersCacheLocal  = "local:add:peers:cache"
 
-	DB_OPsLocal           = "local:db:ops"
-	DB_OPsImmuclientLocal = "local:db:ops:immuclient"
+	DB_OPsLocal = "local:db:ops"
 
 	ExplorerBlockOpsLocal = "local:explorer:block:ops"
 
@@ -69,7 +68,6 @@ const (
 
 	CheckpointFullVerifyThread = "thread:checkpoint:full:verify"
 	LightLogPrunerThread       = "thread:storage:light:prune"
-	LegacyFollowThread         = "thread:sync:legacy:follow"
 
 	StartupSyncThread = "thread:startup:sync"
 
@@ -137,7 +135,6 @@ const (
 	AddPeersCacheThread  = "thread:add:peers:cache"
 
 	DB_OPsAccountsThread          = "thread:db:ops:accounts"
-	DB_OPsImmuclientThread        = "thread:db:ops:immuclient"
 	DB_OPsMainDBConnectionsThread = "thread:db:ops:main:db:connections"
 	ExplorerBlockOpsThread        = "thread:explorer:block:ops"
 
@@ -185,7 +182,6 @@ var (
 	BFTWaitGroup                     = "waitgroup:bft"
 	SequencerVoteCollectionWaitGroup = "waitgroup:sequencer:vote:collection"
 	AddPeersCacheWaitGroup           = "waitgroup:add:peers:cache"
-	DB_OPsImmuclientWG               = "waitgroup:db:ops:immuclient"
 	ExplorerBlockOpsWaitGroup        = "waitgroup:explorer:block:ops"
 	BroadcastForwardWG               = "waitgroup:messaging:broadcast:forward"
 	BroadcastVoteTriggerWG           = "waitgroup:messaging:broadcast:vote:trigger"
