@@ -927,6 +927,13 @@ func main() {
 		fmt.Printf("Refusing to start: %v\n", err)
 		os.Exit(1)
 	}
+	// jmdt_getDID registry lookups (rpc.did_registries or
+	// JMDN_RPC_DID_REGISTRIES): a bad issuer or address stops the node instead
+	// of silently turning the lookup off. The error names the source.
+	if err := cfg.ValidateDIDRegistries(); err != nil {
+		mainLogger().Error(context.Background(), "Refusing to start: invalid DID registry setting", err)
+		os.Exit(1)
+	}
 	// Buddy staking rewards: the reward address is optional, but a NON-empty one
 	// must be well-formed (a malformed address would be silently padded by
 	// common.HexToAddress and could mis-credit rewards). Fail closed at boot.

@@ -125,3 +125,20 @@ func TestGetDID_MaxLengthAccepted(t *testing.T) {
 		t.Fatalf("want a lookup for a %d-byte DID, got %+v", len(did), resp)
 	}
 }
+
+// A revoked DID carries "deactivated": true; an active one leaves the field
+// out (TestGetDID_Found shows the bytes are unchanged).
+func TestGetDID_Deactivated(t *testing.T) {
+	svc := &didService{rec: &Types.DIDRecord{
+		DID:         "did:jmdt:superj:0x06516aE1375B691e3c45aE62658627CF3aada181",
+		Address:     "0x06516aE1375B691e3c45aE62658627CF3aada181",
+		AccountType: "did",
+		Created:     time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC),
+		Deactivated: true,
+	}}
+	resp := callGetDID(t, svc, "did:jmdt:superj:0x06516aE1375B691e3c45aE62658627CF3aada181")
+	want := `{"did":"did:jmdt:superj:0x06516aE1375B691e3c45aE62658627CF3aada181","address":"0x06516aE1375B691e3c45aE62658627CF3aada181","accountType":"did","created":"2026-07-01T10:00:00Z","deactivated":true}`
+	if resp.Error != nil || string(*resp.Result) != want {
+		t.Fatalf("got %+v / %s, want %s", resp.Error, string(*resp.Result), want)
+	}
+}

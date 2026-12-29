@@ -144,12 +144,42 @@ func Load() (*NodeConfig, error) {
 		return nil, err
 	}
 
+	// JMDN_RPC_DID_REGISTRIES is a list viper cannot decode into the
+	// rpc.did_registries map, yet with AutomaticEnv viper hands its raw string
+	// to Unmarshal whenever it knows that key, as it does when the file leaves
+	// did_registries: empty. Parse it here, set an empty map as the override
+	// (which wins over the variable), and apply the parsed list after Unmarshal.
+	didRegistries, didRegistriesSet, err := didRegistriesFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	var fileDIDRegistryIssuers map[string]bool
+	if didRegistriesSet {
+		v.Set("rpc.did_registries", map[string]any{})
+	} else {
+		// From the file: every issuer it names must load as an address.
+		if fileDIDRegistryIssuers, err = didRegistryIssuersInFile(v); err != nil {
+			return nil, fmt.Errorf("reading rpc.did_registries from %s: %w", v.ConfigFileUsed(), err)
+		}
+		if err := refuseDIDRegistryValuesNotLoadable(v, fileDIDRegistryIssuers); err != nil {
+			return nil, err
+		}
+	}
+
 	// 6. Unmarshal into struct
 	cfg := DefaultConfig()
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
 	}
 	normalizeThebeConfig(&cfg)
+	if didRegistriesSet {
+		// Replaces the file's entries rather than merging with them.
+		cfg.RPC.DIDRegistries = didRegistries
+		cfg.RPC.didRegistriesFromEnv = true
+	} else if err := refuseDIDRegistriesNotLoaded(&cfg, fileDIDRegistryIssuers); err != nil {
+		return nil, err
+	}
+	normalizeDIDRegistries(&cfg)
 
 	// 7. Generic Map Merge for Services
 	// Fix Viper's map unmarshaling bug: it replaces map values entirely instead of deep merging.
