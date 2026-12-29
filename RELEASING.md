@@ -20,7 +20,7 @@ taking features, then `vMAJOR.MINOR.PATCH-rc.N` once it is frozen.
 ```
 main             active development, all features merge here; betas are tagged here
 release/3.0.x    next release line, branched from main at the first release candidate
-release/2.0.x    previous release line, receives cherry-picked patches only
+release/2.0.x    previous release line, closed: no further patches
 ```
 
 - `main` is always the source of truth for new development
