@@ -32,6 +32,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -39,6 +40,7 @@ import (
 	"time"
 
 	"github.com/JupiterMetaLabs/ThebeDB/pkg/cache"
+	"github.com/JupiterMetaLabs/ThebeDB/pkg/kv"
 	"github.com/lib/pq"
 )
 
@@ -1226,13 +1228,16 @@ func (r *thebeReader) GetContractReceipt(ctx context.Context, txHash string) (*C
 }
 
 // IsTxProcessing returns true if txHash has a "-1" in-flight flag in KV.
-// A missing key or empty tombstone both return false.
+// A missing key or empty tombstone both return false. Any other read error is
+// returned: it does not say the transaction is not in flight.
 // Time: O(1) — KV direct read (no SQL, no cache)
 func (r *thebeReader) IsTxProcessing(_ context.Context, txHash string) (bool, error) {
 	val, err := r.kv.Get(kvTxProcessingKey(txHash))
 	if err != nil {
-		// key not found → not processing
-		return false, nil
+		if errors.Is(err, kv.ErrKeyNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("IsTxProcessing %s: %w", txHash, err)
 	}
 	// empty tombstone = cleared
 	return len(val) > 0, nil

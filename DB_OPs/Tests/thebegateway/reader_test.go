@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/JupiterMetaLabs/ThebeDB/pkg/cache"
+	"github.com/JupiterMetaLabs/ThebeDB/pkg/kv"
 
 	"gossipnode/DB_OPs/thebegateway"
 )
@@ -294,5 +297,39 @@ func TestGetContractReceipt_CacheKeyDistinct(t *testing.T) {
 	hash := "0xabc"
 	if thebegateway.ContractReceiptKey(hash) == thebegateway.TransactionKey(hash) {
 		t.Errorf("ContractReceiptKey and TransactionKey must differ for hash %q", hash)
+	}
+}
+
+// getKV answers every Get with the same value and error.
+type getKV struct {
+	val []byte
+	err error
+}
+
+func (g getKV) Get([]byte) ([]byte, error) { return g.val, g.err }
+func (getKV) PutWorm(_, _ []byte) error    { return nil }
+func (getKV) PutDerived(_, _ []byte) error { return nil }
+
+// Only a missing key means "not in flight". A failed read must reach the
+// caller: GetReceiptByHash turns it into a logged fault instead of reading it
+// as "transaction not found".
+func TestIsTxProcessing_ReadErrors(t *testing.T) {
+	readErr := errors.New("badger: read failure")
+	for _, tc := range []struct {
+		name    string
+		kv      getKV
+		want    bool
+		wantErr error
+	}{
+		{"flag set", getKV{val: []byte("-1")}, true, nil},
+		{"cleared (empty tombstone)", getKV{val: []byte{}}, false, nil},
+		{"no flag", getKV{err: kv.ErrKeyNotFound}, false, nil},
+		{"no flag, wrapped", getKV{err: fmt.Errorf("get: %w", kv.ErrKeyNotFound)}, false, nil},
+		{"failed read", getKV{err: readErr}, false, readErr},
+	} {
+		got, err := newReader(tc.kv, nil).IsTxProcessing(context.Background(), "0xabc")
+		if got != tc.want || !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
+			t.Errorf("%s: (%v, %v), want (%v, %v)", tc.name, got, err, tc.want, tc.wantErr)
+		}
 	}
 }

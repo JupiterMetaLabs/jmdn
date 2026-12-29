@@ -45,3 +45,32 @@ var (
 	ErrTokenExpired    = errors.New("authentication token expired")
 	ErrNoAvailableConn = errors.New("no available connections in pool")
 )
+
+// Transaction lookups by hash (GetTransactionBlock, GetReceiptByHash).
+var (
+	// ErrTxNotFound means this node's chain store has no transaction with the
+	// hash. For GetReceiptByHash it also means the hash is not flagged in
+	// flight. An RPC method answers a client's unknown hash this way.
+	//
+	// The texts callers see are kept as they were: GetTransactionBlock's error
+	// reads "GetTransactionBlock: tx not found: <cause>" (the Block API puts it
+	// in its 404 body), and GetReceiptByHash's reads "transaction not found".
+	ErrTxNotFound = errors.New("tx not found")
+	// ErrTxLookupFailed means GetReceiptByHash could not tell whether the
+	// transaction exists: a read failed.
+	ErrTxLookupFailed = errors.New("transaction lookup failed")
+
+	// errReceiptTxNotFound is ErrTxNotFound in the words GetReceiptByHash has
+	// always returned.
+	errReceiptTxNotFound error = wordedError{text: "transaction not found", err: ErrTxNotFound}
+)
+
+// wordedError is err with its own text, for a sentinel that must keep an
+// existing message.
+type wordedError struct {
+	text string
+	err  error
+}
+
+func (e wordedError) Error() string { return e.text }
+func (e wordedError) Unwrap() error { return e.err }

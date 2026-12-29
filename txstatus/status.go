@@ -133,7 +133,27 @@ type Result struct {
 	// Degraded is true when some part of the resolution could not be completed.
 	// A degraded Result is never proof of absence.
 	Degraded bool
+	// MempoolLookup is how this resolution's mempool lookup ended, one of the
+	// Lookup* values, or empty when none ran (mined, or a negative-cache hit).
+	// It lets a caller tell a mempool that failed to answer (LookupDegraded)
+	// from a lookup that was never sent. It is not part of the RPC answer.
+	MempoolLookup string
 }
+
+// Mempool lookup outcomes. All but LookupNotConfigured are the outcome label
+// of jmdn_tx_status_mempool_lookup_total.
+const (
+	LookupFound  = "found"
+	LookupAbsent = "absent"
+	// LookupDegraded: the lookup was sent and the mempool did not answer
+	// (transport error, deadline, throttled, no result). The circuit breaker
+	// bounds how often this can happen.
+	LookupDegraded = "degraded"
+	// LookupBreakerOpen and LookupRateLimited: the lookup was not sent.
+	LookupBreakerOpen   = "breaker_open"
+	LookupRateLimited   = "rate_limited"
+	LookupNotConfigured = "not_configured"
+)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Ports

@@ -29,7 +29,12 @@ func WriteContractReceipt(conn *config.PooledConnection, rec *thebegateway.Contr
 	return h.WriteContractReceipt(ctx, rec)
 }
 
-// GetReceiptByHash retrieves a transaction receipt by its hash
+// GetReceiptByHash retrieves a transaction receipt by its hash.
+//
+// (nil, nil) means the transaction is flagged in flight. ErrTxNotFound means
+// the store has no such transaction and it is not in flight. An error wrapping
+// ErrTxLookupFailed means a read failed before that could be decided. Any other
+// error is a failure to build the receipt of a transaction that exists.
 func GetReceiptByHash(mainDBClient *config.PooledConnection, hash string) (*config.Receipt, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -74,19 +79,29 @@ func GetReceiptByHash(mainDBClient *config.PooledConnection, hash string) (*conf
 		return receipt, nil
 	}
 
+	// A failed read is not "not found": the transaction may exist.
+	if err != nil && !IsNotFound(err) {
+		return nil, fmt.Errorf("%w: %w", ErrTxLookupFailed, err)
+	}
+
 	// Transaction not found - SECOND: Check KV for in-flight processing flag ("-1" sentinel).
 	// SetTxProcessing writes this flag when a tx enters the mempool/processing queue.
 	// If the flag is present, the tx is still being processed → return null receipt (not an error).
-	if h, hErr := getHandle(mainDBClient); hErr == nil {
-		if processing, _ := h.IsTxProcessing(ctx, normalizedHash); processing {
-			return nil, nil
-		}
+	h, hErr := getHandle(mainDBClient)
+	if hErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrTxLookupFailed, hErr)
+	}
+	processing, pErr := h.IsTxProcessing(ctx, normalizedHash)
+	if pErr != nil {
+		return nil, fmt.Errorf("%w: in-flight flag: %w", ErrTxLookupFailed, pErr)
+	}
+	if processing {
+		return nil, nil
 	}
 
-	// THIRD: Transaction not found and tx_processing is not -1 (or doesn't exist)
-
-	// Return error that will be formatted as "transaction not found" in JSON-RPC
-	return nil, fmt.Errorf("transaction not found")
+	// THIRD: Transaction not found and tx_processing is not -1 (or doesn't exist).
+	// The RPC layer answers null (EIP-1474: not yet mined).
+	return nil, errReceiptTxNotFound
 }
 
 // reconstructedGasUsed is the FALLBACK gas-used value used only when a tx has no

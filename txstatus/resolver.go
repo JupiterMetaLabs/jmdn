@@ -161,7 +161,8 @@ func (r *Resolver) Resolve(ctx context.Context, hash string) (*Result, error) {
 	r.note("miss")
 
 	// ── 3. Mempool ───────────────────────────────────────────────────────────
-	mem := r.lookupMempool(ctx, key)
+	mem, outcome := r.lookupMempool(ctx, key)
+	res.MempoolLookup = outcome
 
 	if mem != nil && mem.Found {
 		// C3 — re-check the chain store before reporting `queued`.
@@ -283,21 +284,22 @@ func (r *Resolver) isMined(ctx context.Context, hash string) (bool, error) {
 //
 // It never returns an error. Every failure mode — rate limited, breaker open,
 // deadline, transport error — comes back as a degraded MempoolResult, because a
-// status query must not fail just because the mempool is unwell.
-func (r *Resolver) lookupMempool(ctx context.Context, hash string) *MempoolResult {
+// status query must not fail just because the mempool is unwell. The outcome
+// says which (one of the Lookup* values).
+func (r *Resolver) lookupMempool(ctx context.Context, hash string) (*MempoolResult, string) {
 	if r.mempool == nil {
-		return &MempoolResult{Degraded: true, Detail: "mempool lookup is not configured"}
+		return &MempoolResult{Degraded: true, Detail: "mempool lookup is not configured"}, LookupNotConfigured
 	}
 
 	if !r.limiter.allow() {
-		r.observeLookup("rate_limited", 0)
-		return &MempoolResult{Degraded: true, Detail: "status lookup rate limit exceeded"}
+		r.observeLookup(LookupRateLimited, 0)
+		return &MempoolResult{Degraded: true, Detail: "status lookup rate limit exceeded"}, LookupRateLimited
 	}
 
 	if !r.breaker.allow() {
-		r.observeLookup("breaker_open", 0)
+		r.observeLookup(LookupBreakerOpen, 0)
 		r.reportTrips()
-		return &MempoolResult{Degraded: true, Detail: "mempool lookup circuit breaker is open"}
+		return &MempoolResult{Degraded: true, Detail: "mempool lookup circuit breaker is open"}, LookupBreakerOpen
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, r.cfg.MempoolTimeout)
@@ -311,26 +313,26 @@ func (r *Resolver) lookupMempool(ctx context.Context, hash string) *MempoolResul
 	case err != nil:
 		r.breaker.recordFailure()
 		r.reportTrips()
-		r.observeLookup("degraded", elapsed)
-		return &MempoolResult{Degraded: true, Detail: "mempool lookup failed: " + err.Error()}
+		r.observeLookup(LookupDegraded, elapsed)
+		return &MempoolResult{Degraded: true, Detail: "mempool lookup failed: " + err.Error()}, LookupDegraded
 	case out == nil:
 		r.breaker.recordFailure()
 		r.reportTrips()
-		r.observeLookup("degraded", elapsed)
-		return &MempoolResult{Degraded: true, Detail: "mempool lookup returned no result"}
+		r.observeLookup(LookupDegraded, elapsed)
+		return &MempoolResult{Degraded: true, Detail: "mempool lookup returned no result"}, LookupDegraded
 	case out.Degraded:
 		r.breaker.recordFailure()
 		r.reportTrips()
-		r.observeLookup("degraded", elapsed)
-		return out
+		r.observeLookup(LookupDegraded, elapsed)
+		return out, LookupDegraded
 	case out.Found:
 		r.breaker.recordSuccess()
-		r.observeLookup("found", elapsed)
-		return out
+		r.observeLookup(LookupFound, elapsed)
+		return out, LookupFound
 	default:
 		r.breaker.recordSuccess()
-		r.observeLookup("absent", elapsed)
-		return out
+		r.observeLookup(LookupAbsent, elapsed)
+		return out, LookupAbsent
 	}
 }
 

@@ -40,6 +40,8 @@ func GetTransactionByHash(_ *config.PooledConnection, hash string) (*config.Tran
 }
 
 // GetTransactionBlock retrieves the block containing a specific transaction.
+// The error wraps ErrTxNotFound only when the store has no such transaction;
+// a transaction whose block cannot be read is a different error.
 func GetTransactionBlock(ctx context.Context, _ *config.PooledConnection, txHash string) (*config.ZKBlock, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -50,6 +52,9 @@ func GetTransactionBlock(ctx context.Context, _ *config.PooledConnection, txHash
 	}
 	rec, err := h.GetTransaction(ctx, txHash)
 	if err != nil {
+		if IsNotFound(err) {
+			return nil, fmt.Errorf("GetTransactionBlock: %w: %w", ErrTxNotFound, err)
+		}
 		return nil, fmt.Errorf("GetTransactionBlock: tx not found: %w", err)
 	}
 	return GetZKBlockByNumber(nil, rec.BlockNumber)

@@ -3,6 +3,7 @@ package Service
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"strings"
 	"sync"
@@ -146,20 +147,53 @@ func (s *ServiceImpl) TxStatus(ctx context.Context, hash string) (*txstatus.Resu
 // This never returns an error for a mempool problem: an unreachable mempool
 // yields (nil, nil), and eth_getTransactionByHash then answers null rather than
 // failing. A status query must not be able to break a standard RPC method.
+// TxByHash uses pendingLookup, which also says why nothing was found.
 func (s *ServiceImpl) PendingTxByHash(ctx context.Context, hash string) (*Types.Tx, error) {
+	return s.pendingLookup(ctx, hash).tx, nil
+}
+
+// pendingOutcome is a pending lookup with what TxByHash needs to log a miss at
+// the right level. The answer itself is only tx.
+type pendingOutcome struct {
+	tx *Types.Tx
+	// err is the resolver's own failure: the chain store could not be read.
+	err error
+	// conclusive is true when the resolver's answer was not degraded.
+	conclusive bool
+	// mempoolFailed is true when a mempool lookup was sent and the mempool
+	// did not answer (txstatus.LookupDegraded), as opposed to a lookup the
+	// rate limiter or the open circuit breaker never sent.
+	mempoolFailed bool
+	// detail is the resolver's note on a degraded answer.
+	detail string
+}
+
+// pendingLookup is PendingTxByHash with its outcome. Disabled, it returns a
+// conclusive empty outcome without asking the resolver.
+func (s *ServiceImpl) pendingLookup(ctx context.Context, hash string) pendingOutcome {
 	if !pendingTxByHashEnabled() {
-		return nil, nil
+		return pendingOutcome{conclusive: true}
 	}
 
 	res, err := s.TxStatus(ctx, hash)
-	if err != nil || res == nil {
-		return nil, nil
+	switch {
+	case errors.Is(err, txstatus.ErrDisabled):
+		// Switched off since the check above.
+		return pendingOutcome{conclusive: true}
+	case err != nil:
+		return pendingOutcome{err: err}
+	case res == nil:
+		return pendingOutcome{detail: "resolver returned no result"}
 	}
-	if res.Status != txstatus.StatusQueued || res.Tx == nil {
-		return nil, nil
+	out := pendingOutcome{
+		conclusive:    !res.Degraded,
+		mempoolFailed: res.Degraded && res.MempoolLookup == txstatus.LookupDegraded,
+		detail:        res.Detail,
 	}
-
-	return pendingTxToFacadeTx(res.Tx, s.GetChainIDValue()), nil
+	if res.Status == txstatus.StatusQueued && res.Tx != nil {
+		out.tx = pendingTxToFacadeTx(res.Tx, s.GetChainIDValue())
+	}
+	return out
 }
 
 // pendingTxToFacadeTx converts a mempool transaction body to the facade's Tx.
