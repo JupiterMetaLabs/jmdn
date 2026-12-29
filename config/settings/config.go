@@ -726,8 +726,9 @@ type ConsensusSettings struct {
 	// default) = off, and the only value this release accepts: the boot check
 	// (messaging.ValidateRewardSplitConfig) refuses any other value until the
 	// paid signer set is bound into consensus.
-	// Replaces the removed boolean consensus.reward_split_enabled, which a
-	// node now refuses to start with (loader.go).
+	// Replaces the removed boolean consensus.reward_split_enabled: a node
+	// refuses to start with it set to true, and ignores it with a warning when
+	// it is false or empty (loader.go).
 	RewardSplitFromHeight uint64 `mapstructure:"reward_split_from_height" yaml:"reward_split_from_height"`
 
 	// Flags are the consensus/committee rollout switches that used to be

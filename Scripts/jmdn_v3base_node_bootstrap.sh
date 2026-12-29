@@ -265,10 +265,12 @@ for pair in os.environ["EXPECT"].split():
     got = c.get(key, 0)
     if str(got) != want:
         bad.append(f"consensus.{key}: template has {got!r}, this release needs {want}")
-# Keys jmdn refuses to start with (config/settings/loader.go removedKeys).
+# Removed keys (config/settings/loader.go removedKeys): jmdn refuses to start
+# with them set to true and warns on every start when they are false, so the
+# template must not carry them at all.
 for key, use in (("reward_split_enabled", "reward_split_from_height"),):
     if key in c:
-        bad.append(f"consensus.{key}: removed, jmdn refuses to start with it; remove it and use consensus.{use}")
+        bad.append(f"consensus.{key}: removed (jmdn refuses to start when it is true, and warns when it is false); remove it and use consensus.{use}")
 print("\n".join(bad))
 PY
 ) || die "could not read consensus heights from $CANARY_YAML"

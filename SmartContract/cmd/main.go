@@ -42,6 +42,11 @@ func main() {
 		defaultCfg := settings.DefaultConfig()
 		cfg = &defaultCfg
 	}
+	if l := logger(); l != nil {
+		for _, w := range settings.LoadWarnings() {
+			l.Warn(ctx, w)
+		}
+	}
 
 	port := cfg.Ports.Smart
 	chainID := cfg.Network.ChainID

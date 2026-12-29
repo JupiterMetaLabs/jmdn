@@ -119,10 +119,12 @@ to start when the height is set and any of these is missing
 it, the selection period of the block before it chain-anchored, compact
 certificates active at or below that block, committee v2 and thebe. The old
 boolean `reward_split_enabled` (env `JMDN_CONSENSUS_REWARD_SPLIT_ENABLED`) was
-removed: a node with either still set refuses to start, because a switch that
-applies to every height cannot be turned on safely on a running chain (nodes in
-different states reject each other's blocks, and history built with an empty
-split would be re-checked against addresses bound later).
+removed: a node with either still set to true refuses to start, because a
+switch that applies to every height cannot be turned on safely on a running
+chain (nodes in different states reject each other's blocks, and history built
+with an empty split would be re-checked against addresses bound later). Set to
+false, or to an empty variable, it is ignored with a warning: off is what this
+release does.
 Constants (`config/`, consensus-critical, network-uniform): `BaselineWeight`, `WeightScaleWei`, `WeightCap`.
 
 ## Phased tasks (jmdn)

@@ -14,6 +14,9 @@ import (
 // globalCfg holds the loaded configuration for package-level access.
 var globalCfg *NodeConfig
 
+// loadWarnings holds the warnings of the last successful Load; see LoadWarnings.
+var loadWarnings []string
+
 // Load reads configuration from file, environment, and returns a populated NodeConfig.
 // It also stores the config for package-level access via Get().
 // Call this once at startup, after CLI flags are parsed.
@@ -21,6 +24,7 @@ var globalCfg *NodeConfig
 // Config file search paths: ./jmdn.yaml, /etc/jmdn/jmdn.yaml
 // Environment prefix: JMDN_ (e.g. JMDN_NODE_CHAIN_ID, JMDN_LOGGING_OTEL_ENDPOINT)
 func Load() (*NodeConfig, error) {
+	loadWarnings = nil
 	v := viper.New()
 
 	// 1. Set defaults from our DefaultConfig
@@ -134,10 +138,12 @@ func Load() (*NodeConfig, error) {
 		}
 	}
 
-	// A removed key must stop the node rather than be ignored: viper drops
-	// unknown keys silently, so without this a stale setting would quietly
-	// mean "off" on this node while the rest of the fleet runs it.
-	if err := refuseRemovedKeys(v); err != nil {
+	// A removed key must not be ignored silently: viper drops unknown keys, so
+	// without this a stale setting would quietly mean "off" on this node while
+	// the rest of the fleet runs it. Set to anything but its old off value, it
+	// stops the node; at that off value it is ignored with a warning.
+	warnings, err := checkRemovedKeys(v)
+	if err != nil {
 		return nil, err
 	}
 	if err := refuseLegacyFollow(v); err != nil {
@@ -202,7 +208,14 @@ func Load() (*NodeConfig, error) {
 	cfg.Security.ResolveTokens()
 
 	globalCfg = &cfg
+	loadWarnings = warnings
 	return &cfg, nil
+}
+
+// LoadWarnings returns the warnings of the last successful Load, for the caller
+// to log once its logger is up (Load runs before it).
+func LoadWarnings() []string {
+	return append([]string(nil), loadWarnings...)
 }
 
 // IsLoaded reports whether Load() has populated the global config. Lets hot
@@ -246,32 +259,96 @@ func RewardSplitFromHeight() uint64 {
 // environment variable that used to set it and what replaces it.
 type removedKey struct {
 	key, env, use string
+	// offIgnored marks a former boolean switch whose off value (false, 0 or
+	// empty, as the old release read it) behaves exactly like this release:
+	// that value is ignored with a warning, and any other value stops the node.
+	// Without it, any value stops the node.
+	offIgnored bool
 }
 
-// removedKeys lists keys whose presence must stop the node. Each is a
-// consensus setting whose meaning changed: honouring it, or ignoring it, could
-// put this node on a different rule from the rest of the fleet.
+// removedKeys lists keys this release no longer accepts. Each is a consensus
+// setting whose meaning changed: honouring it, or ignoring a value that asks
+// for something this release does not do, could put this node on a different
+// rule from the rest of the fleet.
 var removedKeys = []removedKey{
 	{
-		key: "consensus.reward_split_enabled",
-		env: "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
-		use: "consensus.reward_split_from_height: 0 (off; the only value this release accepts)",
+		key:        "consensus.reward_split_enabled",
+		env:        "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
+		use:        "consensus.reward_split_from_height: 0 (off; the only value this release accepts)",
+		offIgnored: true,
 	},
 }
 
-// refuseRemovedKeys returns an error naming the replacement when a removed key
+// checkRemovedKeys returns an error naming the replacement when a removed key
 // is set in the config file or its environment variable is present (even
-// empty). IsSet is not used for the file: it also reports defaults.
-func refuseRemovedKeys(v *viper.Viper) error {
+// empty), unless the key is offIgnored and every place that sets it holds its
+// off value; then it returns one warning per key instead. IsSet is not used
+// for the file: it also reports defaults.
+func checkRemovedKeys(v *viper.Viper) ([]string, error) {
+	var warnings []string
 	for _, r := range removedKeys {
+		var where []string
 		if v.InConfig(r.key) {
-			return fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, v.ConfigFileUsed(), r.use)
+			val, err := configFileValue(v, r.key)
+			if err != nil {
+				return nil, fmt.Errorf("reading %s from %s: %w", r.key, v.ConfigFileUsed(), err)
+			}
+			if !r.offIgnored || !switchOff(val) {
+				return nil, fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, v.ConfigFileUsed(), r.use)
+			}
+			where = append(where, v.ConfigFileUsed())
 		}
-		if _, ok := os.LookupEnv(r.env); ok {
-			return fmt.Errorf("environment variable %s (%s) is no longer supported: remove it and set %s", r.env, r.key, r.use)
+		if val, ok := os.LookupEnv(r.env); ok {
+			if !r.offIgnored || !switchOff(val) {
+				return nil, fmt.Errorf("environment variable %s (%s) is no longer supported: remove it and set %s", r.env, r.key, r.use)
+			}
+			where = append(where, "environment variable "+r.env)
+		}
+		if len(where) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s is removed and ignored (set in %s): remove it; use %s", r.key, strings.Join(where, " and "), r.use))
 		}
 	}
-	return nil
+	return warnings, nil
+}
+
+// configFileValue reads key from the config file alone. v.Get cannot be used:
+// with AutomaticEnv it returns a non-empty environment variable first.
+func configFileValue(v *viper.Viper, key string) (any, error) {
+	f := viper.New()
+	f.SetConfigFile(v.ConfigFileUsed())
+	f.SetConfigType("yaml")
+	if err := f.ReadInConfig(); err != nil {
+		return nil, err
+	}
+	return f.Get(key), nil
+}
+
+// switchOff reports whether val is a boolean switch's off value as viper's
+// weakly typed decoding read it in the old release: null, false, an empty
+// string, a string strconv.ParseBool reads as false, or a zero number. Any
+// other value, including one that does not parse, is not off.
+func switchOff(val any) bool {
+	switch x := val.(type) {
+	case nil:
+		return true
+	case bool:
+		return !x
+	case string:
+		if x == "" {
+			return true
+		}
+		b, err := strconv.ParseBool(x)
+		return err == nil && !b
+	case int:
+		return x == 0
+	case int64:
+		return x == 0
+	case uint64:
+		return x == 0
+	case float64:
+		return x == 0
+	}
+	return false
 }
 
 // legacyFollowEnabledKey and legacyFollowEnabledEnv turned on legacy follow

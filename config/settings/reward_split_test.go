@@ -58,16 +58,17 @@ func TestRewardSplitFromHeight_EnvOverride(t *testing.T) {
 	}
 }
 
-// The removed boolean must stop the node whatever its value, in the file or
-// in the environment, and the message must name the replacement.
-func TestRemovedRewardSplitEnabled_RefusesToLoad(t *testing.T) {
-	for _, v := range []string{"true", "false"} {
+// The removed boolean must stop the node when it asks for the split (true, or
+// any value that is not off), in the file or in the environment, and the
+// message must name the replacement.
+func TestRemovedRewardSplitEnabled_OnRefusesToLoad(t *testing.T) {
+	for _, v := range []string{"true", "1", `"yes"`} {
 		err := loadErrFromTempConfig(t, "consensus:\n  reward_split_enabled: "+v+"\n")
 		if err == nil || !strings.Contains(err.Error(), "consensus.reward_split_enabled") || !strings.Contains(err.Error(), "consensus.reward_split_from_height") {
 			t.Fatalf("yaml reward_split_enabled: %s: want a refusal naming both keys, got %v", v, err)
 		}
 	}
-	for _, v := range []string{"true", "false", ""} {
+	for _, v := range []string{"true", "TRUE", "1", "yes", " false"} {
 		t.Run("env="+v, func(t *testing.T) {
 			t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", v)
 			err := loadErrFromTempConfig(t, "consensus:\n  reward_split_from_height: 0\n")
@@ -75,5 +76,82 @@ func TestRemovedRewardSplitEnabled_RefusesToLoad(t *testing.T) {
 				t.Fatalf("env %q: want a refusal naming the variable and the new key, got %v", v, err)
 			}
 		})
+	}
+	// An off value in one place does not hide an on value in the other.
+	t.Run("env=false,yaml=true", func(t *testing.T) {
+		t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", "false")
+		if err := loadErrFromTempConfig(t, "consensus:\n  reward_split_enabled: true\n"); err == nil || !strings.Contains(err.Error(), "consensus.reward_split_enabled in ") {
+			t.Fatalf("yaml true with env false: want the file refusal, got %v", err)
+		}
+	})
+	t.Run("env=true,yaml=false", func(t *testing.T) {
+		t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", "true")
+		if err := loadErrFromTempConfig(t, "consensus:\n  reward_split_enabled: false\n"); err == nil || !strings.Contains(err.Error(), "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED") {
+			t.Fatalf("env true with yaml false: want the env refusal, got %v", err)
+		}
+	})
+	// A refused config leaves no warning behind from an earlier Load.
+	if w := LoadWarnings(); len(w) != 0 {
+		t.Fatalf("warnings after a refused Load: %q", w)
+	}
+}
+
+// At its old off value (false, 0, an empty string or variable) the removed key
+// behaves exactly like this release, so the node starts with the split off and
+// Load returns one warning that names the key, where it is set, and the
+// replacement.
+func TestRemovedRewardSplitEnabled_OffStartsWithWarning(t *testing.T) {
+	check := func(t *testing.T, cfg *NodeConfig, where string) {
+		t.Helper()
+		if cfg.Consensus.RewardSplitFromHeight != 0 {
+			t.Fatalf("split height %d, want 0", cfg.Consensus.RewardSplitFromHeight)
+		}
+		w := LoadWarnings()
+		if len(w) != 1 {
+			t.Fatalf("want one warning, got %q", w)
+		}
+		for _, s := range []string{"consensus.reward_split_enabled is removed and ignored", where, "consensus.reward_split_from_height"} {
+			if !strings.Contains(w[0], s) {
+				t.Fatalf("warning %q does not contain %q", w[0], s)
+			}
+		}
+	}
+	for _, v := range []string{"false", "0", `""`} {
+		t.Run("yaml="+v, func(t *testing.T) {
+			cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled: "+v+"\n")
+			check(t, cfg, "jmdn.yaml")
+		})
+	}
+	for _, v := range []string{"false", "FALSE", "0", ""} {
+		t.Run("env="+v, func(t *testing.T) {
+			t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", v)
+			cfg := loadFromTempConfig(t, "consensus:\n  reward_split_from_height: 0\n")
+			check(t, cfg, "environment variable JMDN_CONSENSUS_REWARD_SPLIT_ENABLED")
+		})
+	}
+	t.Run("env=false,yaml=false", func(t *testing.T) {
+		t.Setenv("JMDN_CONSENSUS_REWARD_SPLIT_ENABLED", "false")
+		cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled: false\n")
+		check(t, cfg, "jmdn.yaml and environment variable JMDN_CONSENSUS_REWARD_SPLIT_ENABLED")
+	})
+	// A key left empty (null) is invisible to viper, like a missing key: the
+	// node starts with the split off.
+	t.Run("yaml=null", func(t *testing.T) {
+		cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled:\n")
+		if cfg.Consensus.RewardSplitFromHeight != 0 {
+			t.Fatalf("split height %d, want 0", cfg.Consensus.RewardSplitFromHeight)
+		}
+	})
+	// A non-zero split height is still refused next to the ignored key.
+	t.Run("yaml=false,height=31000", func(t *testing.T) {
+		cfg := loadFromTempConfig(t, "consensus:\n  reward_split_enabled: false\n  reward_split_from_height: 31000\n")
+		if cfg.Consensus.RewardSplitFromHeight != 31000 {
+			t.Fatalf("split height %d, want 31000 (refused later by the boot check)", cfg.Consensus.RewardSplitFromHeight)
+		}
+	})
+	// Without the key, Load warns about nothing.
+	loadFromTempConfig(t, "consensus:\n  reward_split_from_height: 0\n")
+	if w := LoadWarnings(); len(w) != 0 {
+		t.Fatalf("warnings without the removed key: %q", w)
 	}
 }

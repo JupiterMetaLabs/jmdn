@@ -268,7 +268,8 @@ consensus:
   # once reached. 0 = off, and the only value this release accepts: jmdn
   # refuses to start with any other value until the paid signer set is bound
   # into consensus (docs/STAKING-REWARDS-DESIGN.md, "Open before activation").
-  # Replaces the removed reward_split_enabled, which now stops jmdn at start.
+  # Replaces the removed reward_split_enabled: set to true it stops jmdn at
+  # start; false (or empty) is ignored with a warning.
   reward_split_from_height: 0
   # Stage 2 (RANDAO+VDF beacon) has no rule switches: reveals are BLS and the VDF
   # has one valid output per input, always. It requires
