@@ -146,6 +146,9 @@ func Load() (*NodeConfig, error) {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
 	}
 	normalizeThebeConfig(&cfg)
+	if err := applyDIDRegistriesEnv(&cfg); err != nil {
+		return nil, err
+	}
 
 	// 7. Generic Map Merge for Services
 	// Fix Viper's map unmarshaling bug: it replaces map values entirely instead of deep merging.

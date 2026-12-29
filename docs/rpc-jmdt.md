@@ -5,7 +5,7 @@ jmdn serves these non-Ethereum methods on its JSON-RPC port (`-facade`, default 
 | Method | What it answers |
 |---|---|
 | `jmdt_getBlockHashes` | The hashes of a range of up to 64 heights, read cheaply. See below. |
-| `jmdt_getDID` | The account a DID names (`did:jmdt:…` or the legacy `did:jmdn:…`), or `null`. See below. |
+| `jmdt_getDID` | The account a DID names (`did:jmdt:…` or the legacy `did:jmdn:…`), from the account row or the issuer's DID registry, or `null`. See below. |
 | `jmdt_getCertifiedBlock` | A block with its committee certificate and the strict verification outcome. See [finality.md §2](finality.md#2-what-finalized-promises-phases-12). |
 | `jmdt_getTransactionStatus` | Where a transaction is (mined, queued, processing, failed, unknown). A node without `tx_status.enabled` answers `-32601`. |
 
@@ -43,6 +43,26 @@ Returns the account a DID names, for DID resolvers such as the Universal Resolve
 
 The node takes the address the DID ends in, reads that account with the same indexed read `eth_getBalance` makes, and answers only if the account's stored DID is the DID asked for (compared without case). That is one indexed Postgres read for each DID that ends in an address; it is not cached, so a DID with no account costs the same read. A DID that does not end in `0x` (or `0X`) and 40 hex digits returns `null` with no database read. It does not use `GetDID`'s query (`DB_OPs.GetAccountByDID`), which no index serves for the DID column and so scans the accounts table.
 
+### DID registries (`rpc.did_registries`)
+
+The account row holds one DID per account, and block apply writes `did:jmdt:metamask:<address>` for every new account. An issuer that registers its DIDs in an on-chain registry contract (SuperJ's DIDRegistry) is therefore not always in the row. For such an issuer, list its registry in the node's settings:
+
+```yaml
+rpc:
+  did_registries:
+    superj: "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8"   # mainnet; testnet 0x0435b75757dC36DD78125d7cFBB736a8A51ddd86
+```
+
+or `JMDN_RPC_DID_REGISTRIES="superj=0x…,other=0x…"`, which replaces the map. For `did:jmdt:<issuer>:<address>` whose issuer is listed, the node reads the account row as above and also calls `resolveDID(string)` on the registry, read-only, through the same in-process path `eth_call` uses, with the DID's canonical form `did:jmdt:<issuer>:<EIP-55 address>` (the contract hashes the string). The call is capped at 5 s. Issuers not listed, `did:jmdt:metamask` and the legacy `did:jmdn` cost no contract call.
+
+- The account row holds the DID: the row's answer, plus `"deactivated": true` when the registry reports the DID revoked.
+- Only the registry holds it: `did` (canonical, EIP-55), `address`, `accountType` `did`, `created` and `updated` from the contract, and `"deactivated": true` when revoked.
+- Neither: `null`. Only the registry's `DID__NotFound(bytes32)` revert (selector `0xbcf48fbd`) means "not registered".
+
+The node checks that the registry's `controllerWallet` is the address in the DID and that its `didHash` is keccak256 of the canonical DID; a mismatch is `-32000`.
+
+jmdn refuses to start when an issuer is not `[a-z0-9]+`, when the issuer is `metamask` (its DIDs are only in the account row), or when an address is not a non-zero 20-byte hex address. The compiled default is empty, which answers from the account row only. The setting is local to each RPC node and is not part of consensus, so nodes can be upgraded one at a time; each RPC node needs it in its own `jmdn.yaml`. A redeployed registry needs its new address there.
+
 **Params:** `[did]`, a string that starts with `did:`, at most 256 bytes, printable ASCII with no spaces. Any DID method is accepted; the node only stores `did:jmdt:<issuer>:<address>` and, from the genesis seed, `did:jmdn:<address>`, so any other DID returns `null`. A DID whose address has an account with another DID (another issuer, or the legacy form) also returns `null`.
 
 **Result:** `null` when no account has that DID, otherwise:
@@ -53,11 +73,12 @@ The node takes the address the DID ends in, reads that account with the same ind
 | `address` | The account address, EIP-55 checksummed. |
 | `accountType` | `did` or `publickey`. |
 | `created` | When the account was created, RFC 3339 UTC to the second. Left out when not stored. |
-| `updated` | When the account last changed, same format. Left out when not stored. |
+| `updated` | When the account last changed, same format. Left out when not stored. For a DID answered from a registry only, `created` and `updated` are the registry's times. |
+| `deactivated` | `true` when the issuer's registry reports the DID revoked. Left out otherwise, so an active DID's answer is unchanged. |
 
 The balance and nonce are not returned: read them with `eth_getBalance` and `eth_getTransactionCount`.
 
-**Errors:** invalid params (`-32602`) for no param, a param that is not a string, or a string that does not start with `did:`, is longer than 256 bytes or has a space or a non-ASCII character. A database failure is `-32000`; it is never answered as `null`, so a resolver can tell "no such DID" from "the node could not look".
+**Errors:** invalid params (`-32602`) for no param, a param that is not a string, or a string that does not start with `did:`, is longer than 256 bytes or has a space or a non-ASCII character. A database failure is `-32000`; it is never answered as `null`, so a resolver can tell "no such DID" from "the node could not look". The same holds for a registry lookup: any revert other than `DID__NotFound`, empty or short return data, a missing contract, the contract service being unavailable, a timeout, or a controller or DID hash that does not match is `-32000`, never `null` and never an EVM revert (code `3`).
 
 Example:
 

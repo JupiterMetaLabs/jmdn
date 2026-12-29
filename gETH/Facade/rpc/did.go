@@ -43,6 +43,9 @@ type didRecordJSON struct {
 	AccountType string `json:"accountType"`
 	Created     string `json:"created,omitempty"`
 	Updated     string `json:"updated,omitempty"`
+	// Deactivated is left out when false, so an active DID's answer is the
+	// same bytes as before registries were read.
+	Deactivated bool `json:"deactivated,omitempty"`
 }
 
 // marshalDIDRecord renders a record for jmdt_getDID; nil (no account) renders
@@ -57,6 +60,7 @@ func marshalDIDRecord(rec *Types.DIDRecord) *didRecordJSON {
 		AccountType: rec.AccountType,
 		Created:     didTimeString(rec.Created),
 		Updated:     didTimeString(rec.Updated),
+		Deactivated: rec.Deactivated,
 	}
 }
 

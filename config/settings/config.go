@@ -64,6 +64,15 @@ type NodeConfig struct {
 type RPCSettings struct {
 	Logs  RPCLogsSettings  `mapstructure:"logs" yaml:"logs"`
 	Batch RPCBatchSettings `mapstructure:"batch" yaml:"batch"`
+	// DIDRegistries maps a DID issuer (the <issuer> of did:jmdt:<issuer>:<address>)
+	// to the address of its on-chain DID registry contract. jmdt_getDID also
+	// asks that contract (resolveDID) for DIDs of a listed issuer, so a DID the
+	// issuer registered resolves even when the account row holds another DID.
+	// Issuers not listed cost no contract call. Empty (the compiled default)
+	// keeps the account-row-only answer. Local to each RPC node; a redeployed
+	// registry needs its new address here. Validated at start by
+	// ValidateDIDRegistries. Env: JMDN_RPC_DID_REGISTRIES ("issuer=0x...,...").
+	DIDRegistries map[string]string `mapstructure:"did_registries" yaml:"did_registries"`
 }
 
 // RPCLogsSettings bounds eth_getLogs.

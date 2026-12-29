@@ -45,6 +45,9 @@ type DIDRecord struct {
 	AccountType string
 	Created     time.Time
 	Updated     time.Time
+	// Deactivated is true when the issuer's DID registry reports the DID
+	// revoked (rpc.did_registries).
+	Deactivated bool
 }
 
 type BlockHeader struct {

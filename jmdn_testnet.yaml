@@ -522,3 +522,12 @@ rpc:
     # concurrency, so one HTTP request could put max_size CPU-heavy calls on
     # the scheduler together. Bounds fan-out, not throughput.
     max_concurrency: 8                 # JMDN_RPC_BATCH_MAX_CONCURRENCY
+  # On-chain DID registries that jmdt_getDID also asks, by issuer (the
+  # <issuer> of did:jmdt:<issuer>:<address>). A DID of a listed issuer
+  # resolves when its registry holds it, even if the account row holds
+  # another DID; issuers not listed cost no contract call. Local to this RPC
+  # node, not consensus: nodes can differ. A redeployed registry needs its new
+  # address here. Issuer: [a-z0-9]+, never metamask. Address: non-zero.
+  # Env: JMDN_RPC_DID_REGISTRIES="superj=0x...,other=0x..." replaces this map.
+  did_registries:
+    superj: "0x0435b75757dC36DD78125d7cFBB736a8A51ddd86"   # SuperJ DIDRegistry, testnet (chain_id 8000800)
