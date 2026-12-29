@@ -261,6 +261,30 @@ security:
 # the v3 bootstrap (Scripts/jmdn_v3base_node_bootstrap.sh, EXPECT_CONSENSUS)
 # carry the same values (checked by config/settings/shipped_heights_test.go).
 consensus:
+  # First block height that catch-up sync requires to carry a committee
+  # certificate (1 for a chain certified from genesis). Required under
+  # production posture. Mainnet: 22464.
+  sync_certificate_required_from: 22464
+  # REQUIRED — the seed authority dela/bls public key (hex), distributed out of
+  # band. Pins the committee snapshot signer; the sequencer peer ID is learned
+  # from the same signed snapshot once the seed signs it. Operator-supplied:
+  # not shipped in this file. jmdn refuses to start on mainnet unless this or
+  # sequencer_pinned_peer_id is set.
+  seed_authority_bls_pub: ""
+  # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
+  # Operator-supplied: not shipped in this file.
+  sequencer_pinned_peer_id: ""
+  # Wall-clock divisor (unix seconds) that selects which committee snapshot the
+  # seed serves. Must equal the seed's COMMITTEE_EPOCH_SECONDS: with another
+  # value every snapshot is rejected as stale. Mainnet: 300.
+  committee_epoch_seconds: 300
+  # From this height on, every committee_epoch_blocks-th block carries the
+  # seed's signed committee snapshot (bound by ConsensusHash), and each
+  # selection period draws its committee from the snapshot on the chain
+  # instead of asking the seed. Fleet-agreed: same value on every node, a
+  # height not yet reached; a multiple of committee_epoch_blocks (compiled
+  # default 20, leave it unset). Required under production posture. 0 = off.
+  committee_anchor_activation_height: 22480
   # Store each block's committee certificate as one aggregate signature plus a
   # signer bitmap (~150 B instead of the full vote list) from this height on.
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
@@ -277,15 +301,13 @@ consensus:
   # Fleet-agreed: same value on every node and in the orchestrator
   # (HEADER_BINDING_FROM_HEIGHT), a height not yet reached. 0 = off.
   header_binding_from_height: 24800
-  # REQUIRED — provided by JupiterMeta offline. The coinbase and zkvm
-  # addresses (the orchestrator's) every block must carry, by height. jmdn
-  # refuses to start until the first entry starts at or below
-  # header_binding_from_height. Format:
-  #   header_addresses:
-  #     - from_height: 24800
-  #       coinbase: "0x..."
-  #       zkvm: "0x..."
-  header_addresses: []
+  # The coinbase and zkvm addresses (the orchestrator's) every block must carry,
+  # by height. Required when header_binding_from_height is set: the first entry
+  # must start at or below it. Mainnet's addresses:
+  header_addresses:
+    - from_height: 24800
+      coinbase: "0x7B6D0f267e869355D46D3407102429e260C8f7dF"
+      zkvm: "0x7B6D0f267e869355D46D3407102429e260C8f7dF"
   # From this height on a block's period may go up to 2^20 instead of 1024, so
   # a high period recorded at a height is never a dead end for the next
   # proposer. Fleet-agreed: same value on every node, a height not yet

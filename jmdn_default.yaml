@@ -200,12 +200,15 @@ fastsync:
 consensus:
   # First block height that catch-up sync requires to carry a committee certificate
   # (1 for a chain certified from genesis). 0 = unset. Required under production posture.
-  sync_certificate_required_from: 0
+  # Mainnet: 22464.
+  sync_certificate_required_from: 22464
   # REQUIRED: the seed authority dela/bls public key (hex), distributed out of
   # band. Pins the committee snapshot signer; the sequencer peer ID is learned
-  # from the same signed snapshot once the seed signs it.
+  # from the same signed snapshot once the seed signs it. Operator-supplied:
+  # not shipped in this file.
   seed_authority_bls_pub: ""
   # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
+  # Operator-supplied: not shipped in this file.
   sequencer_pinned_peer_id: ""
   # The activation heights below are mainnet's (chain_id 7000700). Every node
   # on this chain must carry them unchanged: a node with other values computes
@@ -213,6 +216,17 @@ consensus:
   # the chain. The v3 bootstrap (Scripts/jmdn_v3base_node_bootstrap.sh,
   # EXPECT_CONSENSUS) and jmdn_exchange.yaml carry the same values, and
   # config/settings/shipped_heights_test.go checks that the three agree.
+  # Wall-clock divisor (unix seconds) that selects which committee snapshot the
+  # seed serves. Must equal the seed's COMMITTEE_EPOCH_SECONDS: with another
+  # value every snapshot is rejected as stale. Mainnet: 300.
+  committee_epoch_seconds: 300
+  # From this height on, every committee_epoch_blocks-th block carries the
+  # seed's signed committee snapshot (bound by ConsensusHash), and each
+  # selection period draws its committee from the snapshot on the chain
+  # instead of asking the seed. Fleet-agreed: same value on every node, a
+  # height not yet reached; a multiple of committee_epoch_blocks (compiled
+  # default 20, leave it unset). Required under production posture. 0 = off.
+  committee_anchor_activation_height: 22480
   # Store each block's committee certificate as one aggregate signature plus a
   # signer bitmap (~150 B instead of the full vote list) from this height on.
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
@@ -237,9 +251,11 @@ consensus:
   #     - from_height: 500000
   #       coinbase: "0x..."
   #       zkvm: "0x..."
-  # With header_binding_from_height set, jmdn refuses to start until this
-  # lists the chain's coinbase and zkvm addresses from a height at or below it.
-  header_addresses: []
+  # Mainnet's addresses, from header_binding_from_height on:
+  header_addresses:
+    - from_height: 24800
+      coinbase: "0x7B6D0f267e869355D46D3407102429e260C8f7dF"
+      zkvm: "0x7B6D0f267e869355D46D3407102429e260C8f7dF"
   # How far past this node's clock a block timestamp may be when it is proposed
   # or voted on, from that height on. 0 = not checked.
   block_timestamp_max_future_seconds: 15
