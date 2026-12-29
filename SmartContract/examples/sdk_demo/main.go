@@ -13,6 +13,8 @@ import (
 )
 
 const (
+	// serverAddr is the standalone SmartContract/cmd binary; a jmdn node runs
+	// the service in-process and opens no port for it.
 	serverAddr       = "localhost:15056"
 	helloWorldSource = `
 // SPDX-License-Identifier: MIT

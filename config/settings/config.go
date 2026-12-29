@@ -825,9 +825,11 @@ type PortSettings struct {
 	Facade     int `mapstructure:"facade"    yaml:"facade"`
 	ThebeDebug int `mapstructure:"thebe_debug" yaml:"thebe_debug"`
 	WS         int `mapstructure:"ws"        yaml:"ws"`
-	Smart      int `mapstructure:"smart"     yaml:"smart"`
-	Metrics    int `mapstructure:"metrics"   yaml:"metrics"`
-	Profiler   int `mapstructure:"profiler"  yaml:"profiler"`
+	// Smart is read only by the standalone SmartContract/cmd binary. The node
+	// runs the Smart Contract service in-process and opens no port for it.
+	Smart    int `mapstructure:"smart"     yaml:"smart"`
+	Metrics  int `mapstructure:"metrics"   yaml:"metrics"`
+	Profiler int `mapstructure:"profiler"  yaml:"profiler"`
 }
 
 // BindSettings groups all bind address configurations.
@@ -841,9 +843,10 @@ type BindSettings struct {
 	Facade     string `mapstructure:"facade"    yaml:"facade"`
 	ThebeDebug string `mapstructure:"thebe_debug" yaml:"thebe_debug"`
 	WS         string `mapstructure:"ws"        yaml:"ws"`
-	Smart      string `mapstructure:"smart"     yaml:"smart"`
-	Metrics    string `mapstructure:"metrics"   yaml:"metrics"`
-	Profiler   string `mapstructure:"profiler"  yaml:"profiler"`
+	// Smart: see PortSettings.Smart (standalone SmartContract/cmd only).
+	Smart    string `mapstructure:"smart"     yaml:"smart"`
+	Metrics  string `mapstructure:"metrics"   yaml:"metrics"`
+	Profiler string `mapstructure:"profiler"  yaml:"profiler"`
 }
 
 // RedisSettings controls the Redis connection used by the account sync worker.

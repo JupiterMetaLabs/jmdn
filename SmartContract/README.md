@@ -59,7 +59,10 @@ The module uses an **Ethereum-style StateDB** architecture:
 
 #### 4. RPC Server (`cmd/main.go`)
 
-- gRPC server on port `15056` (`ports.smart` in `jmdn.yaml`)
+- Standalone binary only: gRPC server on port `15056` (`ports.smart` in `jmdn.yaml`).
+  Inside a `jmdn` node the service runs in-process and opens no port; the node's
+  JSON-RPC service calls it through `pkg/client.NewInProcess` (`server_integration.go`,
+  `StartIntegrated`).
 - Protobuf-based API (see `proto/smartcontract.proto`)
 
 ## Implementation Flow
@@ -513,6 +516,10 @@ ProcessBlockTransactions(block, accountsClient, commitToDB=false)
 
 ### gRPC Service (Port 15056)
 
+The port belongs to the standalone `SmartContract/cmd` binary. A `jmdn` node
+opens no port for this service; use its JSON-RPC methods (`eth_call`,
+`eth_estimateGas`, `eth_getCode`, `eth_getStorageAt`, `solc_compile`) instead.
+
 #### Contract Management
 
 ```protobuf
@@ -667,13 +674,14 @@ SmartContract/
 
 ### Configuration Keys
 
-The server reads `jmdn.yaml` through `config/settings` (`SmartContract/cmd/main.go`).
+The standalone server (`SmartContract/cmd/main.go`) reads `jmdn.yaml` through
+`config/settings`. A `jmdn` node ignores `ports.smart` and `binds.smart`.
 Any key can be overridden with a `JMDN_` environment variable (for example
 `JMDN_PORTS_SMART=15056`).
 
 ```yaml
 ports:
-  smart: 15056      # Smart Contract gRPC server
+  smart: 15056      # standalone Smart Contract gRPC server only (ignored by jmdn)
   did: 15052        # DID service (balance/nonce queries), dialled at binds.did
 
 thebe:
@@ -806,7 +814,8 @@ zerolog.SetGlobalLevel(zerolog.DebugLevel)
 
 **Issue:** "Method not found" errors
 
-- **Solution**: Server not running or wrong port. Check `localhost:15056`
+- **Solution**: Standalone server not running or wrong port. Check `localhost:15056`
+  (the standalone `SmartContract/cmd` binary; a `jmdn` node opens no such port)
 
 **Issue:** State not persisting
 

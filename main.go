@@ -213,7 +213,11 @@ func stopEarly(ctx context.Context, name string) (context.Context, func()) {
 	return sctx, served
 }
 
-func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPort int, chainID int, smartRPC int, mon *syncmonitor.Monitor) {
+// contractsReadyTimeout bounds how long start-up waits for the in-process
+// Smart Contract service before starting the JSON-RPC servers anyway.
+const contractsReadyTimeout = 30 * time.Second
+
+func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPort int, chainID int, mon *syncmonitor.Monitor) {
 	if MainLM == nil {
 		if logger := mainLogger(); logger != nil {
 			logger.Error(context.Background(), "MainLM not initialized. Call initAppandLocalGRO() first", nil)
@@ -226,7 +230,7 @@ func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPor
 			logger.Info(ctx, "Starting facade server")
 		}
 
-		handler := rpc.NewHandlers(Service.NewService(chainID, smartRPC))
+		handler := rpc.NewHandlers(Service.NewService(chainID))
 		httpServer := rpc.NewHTTPServer(handler)
 		if cas != nil {
 			httpServer = httpServer.WithCassata(cas)
@@ -265,15 +269,15 @@ func StartFacadeServer(bindAddr string, port int, debugBindAddr string, debugPor
 	}
 }
 
-func StartWSServer(bindAddr string, port int, chainID int, smartRPC int) {
+func StartWSServer(bindAddr string, port int, chainID int) {
 	if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.WSServerThread, func(ctx context.Context) error {
 		if logger := mainLogger(); logger != nil {
 			logger.Info(ctx, "Starting WSServer")
 		}
 		// Get the Http Server
-		HTTPServer := rpc.NewHandlers(Service.NewService(chainID, smartRPC))
+		HTTPServer := rpc.NewHandlers(Service.NewService(chainID))
 
-		WSServer := rpc.NewWSServer(HTTPServer, Service.NewService(chainID, smartRPC))
+		WSServer := rpc.NewWSServer(HTTPServer, Service.NewService(chainID))
 		sctx, served := stopEarly(ctx, "ws rpc")
 		defer served()
 		if err := WSServer.ServeWithContext(sctx, fmt.Sprintf("%s:%d", bindAddr, port)); err != nil {
@@ -806,7 +810,7 @@ func main() {
 	_ = flag.Int("geth", 0, "Deprecated and ignored: the gETH gRPC server was removed")
 	gETHFacade := flag.Int("facade", 8545, "gETH Facade server address")
 	gETHWSServer := flag.Int("ws", 8546, "gETH WSServer address")
-	smartRPC := flag.Int("smart", 15056, "Smart Contract gRPC server address")
+	smartRPC := flag.Int("smart", 0, "Ignored: the Smart Contract service runs in-process and opens no port")
 	chainID := flag.Int("chainID", 7000700, "Chain ID for the blockchain network")
 	explorerAPIKey := flag.String("explorer-api-key", "", "Explorer API key")
 	jwtSecret := flag.String("jwt-secret", "", "JWT secret")
@@ -878,7 +882,12 @@ func main() {
 		case "ws":
 			cfg.Ports.WS = *gETHWSServer
 		case "smart":
-			cfg.Ports.Smart = *smartRPC
+			// The Smart Contract service no longer listens on a port; the flag
+			// is accepted so existing service units keep starting.
+			_ = *smartRPC
+			if l := mainLogger(); l != nil {
+				l.Warn(context.Background(), "-smart is ignored: the Smart Contract service runs in-process and opens no port")
+			}
 		case "chainID":
 			cfg.Network.ChainID = *chainID
 		case "explorer-api-key":
@@ -2727,18 +2736,23 @@ func main() {
 		}
 	}
 
-	// Start integrated Smart Contract server if port > 0
-	if cfg.Ports.Smart > 0 {
-		if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.SmartContractThread, func(ctx context.Context) error {
-			mainLogger().Info(context.Background(), "Starting integrated Smart Contract gRPC server", ion.Int("port", cfg.Ports.Smart))
-			didAddr := fmt.Sprintf("%s:%d", cfg.Binds.DID, cfg.Ports.DID)
-			if err := SmartContract.StartIntegratedServer(ctx, cfg.Ports.Smart, cfg.Network.ChainID, didAddr, cfg.Ports.BlockGen, cas); err != nil {
-				mainLogger().Error(context.Background(), "Failed to start Smart Contract integrated server", err)
-			}
-			return nil
-		}); err != nil {
-			mainLogger().Error(context.Background(), "Failed to start GRO goroutine", err, ion.String("thread", GRO.SmartContractThread))
+	// Start the integrated Smart Contract service. It runs in-process (no
+	// listener) and the JSON-RPC servers call it through client.Default, so
+	// they are started only after it has finished initialising (below).
+	contractsReady := make(chan struct{})
+	var contractsReadyOnce sync.Once
+	markContractsReady := func() { contractsReadyOnce.Do(func() { close(contractsReady) }) }
+	if err := goMaybeTracked(MainLM, GRO.MainAM, GRO.MainLM, GRO.SmartContractThread, func(ctx context.Context) error {
+		defer markContractsReady()
+		mainLogger().Info(context.Background(), "Starting integrated Smart Contract service (in-process)")
+		didAddr := fmt.Sprintf("%s:%d", cfg.Binds.DID, cfg.Ports.DID)
+		if err := SmartContract.StartIntegrated(ctx, cfg.Network.ChainID, didAddr, cfg.Ports.BlockGen, cas, markContractsReady); err != nil {
+			mainLogger().Error(context.Background(), "Failed to start Smart Contract integrated service", err)
 		}
+		return nil
+	}); err != nil {
+		mainLogger().Error(context.Background(), "Failed to start GRO goroutine", err, ion.String("thread", GRO.SmartContractThread))
+		markContractsReady()
 	}
 
 	// Register with seed node gRPC if URL is provided
@@ -2813,6 +2827,15 @@ func main() {
 		PullAllowed:     cfg.FastSync.EnablePulling,
 	}
 
+	// The JSON-RPC servers answer contract calls through the in-process
+	// Smart Contract client; wait (bounded) until it is registered.
+	select {
+	case <-contractsReady:
+	case <-time.After(contractsReadyTimeout):
+		mainLogger().Warn(context.Background(), "Smart Contract service not ready; JSON-RPC contract methods return an error until it is",
+			ion.String("waited", contractsReadyTimeout.String()))
+	}
+
 	if cfg.Ports.Facade > 0 {
 		fmt.Printf("Starting gETH Facade server on port %d\n", cfg.Ports.Facade)
 		StartFacadeServer(
@@ -2821,14 +2844,13 @@ func main() {
 			cfg.Binds.ThebeDebug,
 			cfg.Ports.ThebeDebug,
 			cfg.Network.ChainID,
-			cfg.Ports.Smart,
 			syncMonitor,
 		)
 	}
 
 	if cfg.Ports.WS > 0 {
 		fmt.Printf("Starting gETH WSServer on port %d\n", cfg.Ports.WS)
-		StartWSServer(cfg.Binds.WS, cfg.Ports.WS, cfg.Network.ChainID, cfg.Ports.Smart)
+		StartWSServer(cfg.Binds.WS, cfg.Ports.WS, cfg.Network.ChainID)
 	}
 
 	// Startup is complete and every long-lived resource is registered. From
