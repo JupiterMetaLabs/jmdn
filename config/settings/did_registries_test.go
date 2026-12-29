@@ -206,3 +206,44 @@ func TestDIDRegistries_InvalidEntryNamesItsSource(t *testing.T) {
 		}
 	})
 }
+
+// A registry entry written with no value (superj: with nothing after it) is
+// dropped by viper's Unmarshal. It must still reach the start-up check and be
+// refused there, naming rpc.did_registries.<issuer>, instead of starting with
+// that registry silently off. An empty did_registries: key is still no
+// registries, and the variable still replaces the file's entries.
+func TestDIDRegistries_EntryWithNoValue(t *testing.T) {
+	const superj = "0xfB8496d86F2bD5B950dBf3134C39c3B70F8877F8"
+	t.Setenv(didRegistriesEnv, "") // restored after the test
+	if err := os.Unsetenv(didRegistriesEnv); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"alone":       "rpc:\n  did_registries:\n    superj:\n",
+		"tilde":       "rpc:\n  did_registries:\n    superj: ~\n",
+		"beside good": "rpc:\n  did_registries:\n    other: \"" + superj + "\"\n    superj:\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := loadFromTempConfig(t, body).ValidateDIDRegistries()
+			if err == nil || !strings.Contains(err.Error(), "rpc.did_registries.superj") {
+				t.Fatalf("want a refusal naming rpc.did_registries.superj, got %v", err)
+			}
+		})
+	}
+	t.Run("empty key", func(t *testing.T) {
+		cfg := loadFromTempConfig(t, "rpc:\n  did_registries:\n")
+		if len(cfg.RPC.DIDRegistries) != 0 || cfg.ValidateDIDRegistries() != nil {
+			t.Fatalf("empty did_registries: got %v", cfg.RPC.DIDRegistries)
+		}
+	})
+	t.Run("variable set", func(t *testing.T) {
+		t.Setenv(didRegistriesEnv, "superj="+superj)
+		cfg := loadFromTempConfig(t, "rpc:\n  did_registries:\n    other:\n")
+		if got := cfg.RPC.DIDRegistries; len(got) != 1 || got["superj"] != superj {
+			t.Fatalf("did_registries %v, want only superj from the variable", got)
+		}
+		if err := cfg.ValidateDIDRegistries(); err != nil {
+			t.Fatalf("variable set: %v", err)
+		}
+	})
+}

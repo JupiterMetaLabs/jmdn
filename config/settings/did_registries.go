@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/spf13/viper"
 )
 
 // didIssuerRe is an issuer name usable in rpc.did_registries: the <issuer>
@@ -18,6 +20,29 @@ const didRegistriesEnv = "JMDN_RPC_DID_REGISTRIES"
 
 // zeroHexAddress is the 20-byte zero address in 0x form.
 const zeroHexAddress = "0x0000000000000000000000000000000000000000"
+
+// keepDIDRegistryEntriesWithNoValue puts back, with an empty address, every
+// rpc.did_registries entry the file writes with no value (issuer: and nothing
+// after it). viper's Unmarshal drops keys whose value is null, so without this
+// such an entry would never reach ValidateDIDRegistries and the node would
+// start with that registry silently off; with it the entry is refused there
+// like an empty address. Only for a map read from the file: the variable
+// replaces the file's entries.
+func keepDIDRegistryEntriesWithNoValue(v *viper.Viper, cfg *NodeConfig) {
+	raw, ok := v.Get("rpc.did_registries").(map[string]any)
+	if !ok {
+		return
+	}
+	for issuer, val := range raw {
+		if val != nil {
+			continue
+		}
+		if cfg.RPC.DIDRegistries == nil {
+			cfg.RPC.DIDRegistries = map[string]string{}
+		}
+		cfg.RPC.DIDRegistries[issuer] = ""
+	}
+}
 
 // normalizeDIDRegistries trims the spaces around each registry address, as
 // the variable's parser does, so that a quoted, padded address in the file is
