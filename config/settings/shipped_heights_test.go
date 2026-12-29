@@ -2,6 +2,7 @@ package settings
 
 import (
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,10 +23,13 @@ var mainnetHeight = map[string]func(ConsensusSettings) uint64{
 	"contract_value_rules_height":         func(c ConsensusSettings) uint64 { return c.ContractValueRulesHeight },
 	"tx_gas_rules_height":                 func(c ConsensusSettings) uint64 { return c.TxGasRulesHeight },
 	"reward_split_from_height":            func(c ConsensusSettings) uint64 { return c.RewardSplitFromHeight },
+	"sync_certificate_required_from":      func(c ConsensusSettings) uint64 { return c.SyncCertificateRequiredFrom },
+	"committee_anchor_activation_height":  func(c ConsensusSettings) uint64 { return c.CommitteeAnchorActivationHeight },
+	"committee_epoch_seconds":             func(c ConsensusSettings) uint64 { return uint64(c.CommitteeEpochSeconds) },
 }
 
-// The heights mainnet (chain_id 7000700) runs with. They are reached on the
-// chain, so they never change. tx_gas_rules_height is not pinned here: its
+// The heights and committee settings mainnet (chain_id 7000700) runs with.
+// The heights are reached on the chain, so they never change. tx_gas_rules_height is not pinned here: its
 // activation height is set when a release is tagged, and the test below only
 // requires the shipped files and the bootstrap to agree on it.
 var mainnetHeights = map[string]uint64{
@@ -37,7 +41,18 @@ var mainnetHeights = map[string]uint64{
 	"evm_unstamped_account_revert_height": 22464,
 	"contract_value_rules_height":         29050,
 	"reward_split_from_height":            0,
+	"sync_certificate_required_from":      22464,
+	"committee_anchor_activation_height":  22480,
+	"committee_epoch_seconds":             300,
 }
+
+// Mainnet's header addresses: the orchestrator's coinbase and zkvm address,
+// carried by every block from header_binding_from_height on.
+var mainnetHeaderAddresses = []HeaderAddressRange{{
+	FromHeight: 24800,
+	Coinbase:   "0x7B6D0f267e869355D46D3407102429e260C8f7dF",
+	ZKVM:       "0x7B6D0f267e869355D46D3407102429e260C8f7dF",
+}}
 
 // The mainnet profiles, as jmdn reads them.
 var mainnetProfiles = []string{"jmdn_default.yaml", "jmdn_exchange.yaml"}
@@ -112,6 +127,13 @@ func TestShippedMainnetHeights(t *testing.T) {
 			if want, ok := expect[key]; ok && strconv.FormatUint(got, 10) != want {
 				t.Errorf("%s: consensus.%s = %d, the bootstrap's EXPECT_CONSENSUS has %s", name, key, got, want)
 			}
+		}
+		if !reflect.DeepEqual(c.HeaderAddresses, mainnetHeaderAddresses) {
+			t.Errorf("%s: consensus.header_addresses = %+v, mainnet runs %+v", name, c.HeaderAddresses, mainnetHeaderAddresses)
+		}
+		// Operator-supplied: never shipped.
+		if c.SeedAuthorityBLSPub != "" || c.SequencerPinnedPeerID != "" {
+			t.Errorf("%s: seed_authority_bls_pub and sequencer_pinned_peer_id must ship empty", name)
 		}
 	}
 	// The bootstrap agrees with the pinned values too.
