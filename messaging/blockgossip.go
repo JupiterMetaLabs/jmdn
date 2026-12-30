@@ -1,8 +1,12 @@
 package messaging
 
 import (
+	"context"
+
 	"gossipnode/config"
 	"gossipnode/config/settings"
+
+	"github.com/JupiterMetaLabs/ion"
 )
 
 // Gossip fan-out of finalized blocks.
@@ -20,8 +24,8 @@ import (
 // (avoiding an import cycle).
 
 // EnableBlockGossip controls the gossip fan-out. Default ON; set
-// JMDN_BLOCK_GOSSIP=0 to disable (the existing direct-stream broadcast still
-// runs, so disabling is safe).
+// JMDN_BLOCK_GOSSIP=0 to disable: the sequencer then sends every block directly
+// to every peer and every node relays it, so disabling is safe.
 var EnableBlockGossip = envOn("JMDN_BLOCK_GOSSIP", true)
 
 // FinalizeCertOnly makes the sequencer send committee members a certificate-only
@@ -38,14 +42,15 @@ var FinalizeCertOnly = envOn("JMDN_FINALIZE_CERT_ONLY", true)
 // propagation, evaluated at init for tooling/tests that never Load() settings.
 var directBlockPropagationEnv = envOn("JMDN_DIRECT_BLOCK_PROPAGATION", false)
 
-// directBlockPropagationEnabled reports whether finalized blocks are ALSO sent
-// over direct per-peer libp2p streams IN ADDITION to the gossip mesh. Default is
-// DISABLED (consensus.p2p defaults to 0): gossip-only. consensus.p2p: 1 turns
-// direct + gossip on; dedup + the per-block-hash apply lock make the double
-// delivery safe. Also
-// forced on by the JMDN_DIRECT_BLOCK_PROPAGATION=1 env override (which cannot be
-// used to turn it off — use consensus.p2p: 0 for that). When gossip is disabled
-// the caller runs direct regardless, so a block is never left with no path.
+// directBlockPropagationEnabled reports whether the sequencer ALSO sends the full
+// block directly to peers outside the committee, in addition to the gossip mesh
+// and the committee's direct copy. Default DISABLED (consensus.p2p defaults to
+// 0); consensus.p2p: 1 turns it on, and dedup + the per-block-hash apply lock
+// make the double delivery safe. Also forced on by the
+// JMDN_DIRECT_BLOCK_PROPAGATION=1 env override (which cannot be used to turn it
+// off — use consensus.p2p: 0 for that). When gossip is disabled or the publish
+// fails, the caller sends to every peer regardless, so a block is never left
+// with no path.
 func directBlockPropagationEnabled() bool {
 	if settings.IsLoaded() && settings.Get().Consensus.P2P >= 1 {
 		return true
@@ -72,9 +77,14 @@ func PublishBlockGossip(msg config.BlockMessage) bool {
 	}
 	fn := blockGossipPublish
 	if fn == nil {
+		broadcastLogger().Warn(context.Background(), "Block gossip publisher is not wired on this node")
 		return false
 	}
-	return fn(msg) == nil
+	if err := fn(msg); err != nil {
+		broadcastLogger().Warn(context.Background(), "Block gossip publish failed", ion.Err(err))
+		return false
+	}
+	return true
 }
 
 // HandleGossipedBlockMessage runs a block received over the gossip topic through

@@ -685,16 +685,18 @@ type ConsensusSettings struct {
 	// disables the cap, but that is not the shipped behavior.
 	MaxValidators int `mapstructure:"max_validators" yaml:"max_validators"`
 
-	// P2P controls direct per-peer (one-to-one) block propagation over libp2p
-	// streams, IN ADDITION to the gossip mesh. Default 0 = gossip-only: the mesh
-	// + FloodPublish reach the whole fleet, and the sequencer does not wait for a
-	// second, direct copy to every peer before its next round. 1 = direct +
-	// gossip both active (dedup + the per-block-hash apply lock make the double
-	// delivery safe). With gossip off, blocks always go direct.
+	// P2P controls the sequencer's direct per-peer (one-to-one) block sends over
+	// libp2p streams to peers outside the committee, IN ADDITION to the gossip
+	// mesh. Default 0: the mesh + FloodPublish reach the whole fleet, and the
+	// sequencer sends a direct copy to the committee only (see
+	// consensus.flags.finalize_cert_only), so it does not wait for a full copy to
+	// every peer before its next round. 1 = also a full direct copy to every
+	// other peer (dedup + the per-block-hash apply lock make the double delivery
+	// safe). With gossip off, or when the gossip publish fails, blocks go direct
+	// to every peer whatever this is, and with gossip off every node relays them.
 	//
-	// Applies per node: at 1 the sequencer originates the direct fan-out AND every
-	// node hop-forwards, so direct only works fleet-wide when set on all nodes.
-	// Also overridable via JMDN_DIRECT_BLOCK_PROPAGATION=1 (env forces direct on).
+	// Read by the sequencer only. Also overridable via
+	// JMDN_DIRECT_BLOCK_PROPAGATION=1 (env forces direct on).
 	//
 	// YAML (opt back into direct + gossip):
 	//

@@ -446,8 +446,9 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 		// a bare peer id for a direct-stream copy. This is the dropped (second)
 		// copy of a block delivered over both transports.
 		//
-		// No timeoutPeer here: every block arrives twice by design (gossip +
-		// direct), so a duplicate is not misbehaviour. Timing out the sender
+		// No timeoutPeer here: a block can arrive more than once by design
+		// (gossip, the sequencer's direct finalize to the committee, a relay
+		// with gossip off), so a duplicate is not misbehaviour. Timing out the sender
 		// shut the sequencer's own direct channel for 20 s whenever the gossip
 		// copy won the race, and timed out honest relays the same way. A
 		// duplicate costs only this cache lookup; a bad block is still timed
