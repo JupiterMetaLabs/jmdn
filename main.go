@@ -1873,6 +1873,11 @@ func main() {
 	// CRDT sync). The fleet-agreed pool, without the local block_buddy filter
 	// the tally source above applies; see messaging/authorized_voters_tally.go.
 	Structs.SetIngestVotersForHeightFn(messaging.FleetVotersForIngestAtHeight)
+	// Quorum early exit: the stability check counts voters on the anchored
+	// pool (no local blocklist), so every member uses the same n and E.
+	Structs.SetAnchoredVotersForHeightFn(func(h uint64) (map[string]string, bool, error) {
+		return messaging.AnchoredPoolForHeight(h, false)
+	})
 	// Vote-ingest height window: a received vote may be at most
 	// Structs.MaxVoteHeightAhead past this node's committed tip.
 	Structs.SetCommittedTipFn(messaging.CommittedTip)

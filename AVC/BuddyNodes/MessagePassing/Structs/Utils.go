@@ -806,6 +806,12 @@ type VoteSetSummary struct {
 	Expected int
 	// Hash is hex(SHA-256) over the sorted "peer:vote" lines of that set.
 	Hash string
+	// Stable: the decision on exactly this set cannot change, whatever the
+	// votes not counted yet are (decisionStable). Local only.
+	Stable bool
+	// Margin is the E the stability check used (decisionStability). Local
+	// only, for the window log.
+	Margin int
 }
 
 // VerifiedVoteSummary returns this member's VoteSetSummary for a block, from
@@ -827,7 +833,10 @@ func VerifiedVoteSummary(listenerNode *PubSubMessages.BuddyNode, targetBlockHash
 			}
 		}
 	}
-	return summarizeVotes(single, expectedVoters(authorized, sequencerid.Get())), nil
+	exp := expectedVoters(authorized, sequencerid.Get())
+	s := summarizeVotes(single, exp)
+	s.Stable, s.Margin = decisionStability(single, exp, height, authorized)
+	return s, nil
 }
 
 // expectedVoters is the number of authorized voters that can vote on a block:

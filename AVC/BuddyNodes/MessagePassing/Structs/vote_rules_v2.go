@@ -23,6 +23,7 @@ package Structs
 import (
 	"context"
 	"errors"
+	"gossipnode/internal/sequencerid"
 	"strings"
 
 	"gossipnode/config/PubSubMessages"
@@ -93,6 +94,182 @@ func decidePool(counted map[string]int8, n int) (decision int8, yes, no, need in
 	default:
 		return poolNoAnswer, yes, no, need
 	}
+}
+
+// stableMajority reports whether the majority decision (accept iff yes >
+// no, a tie rejects; voteaggregation.MajorityDecision) is the same whatever
+// the unseen votes turn out to be, and even if up to margin counted votes are
+// removed later (equivocation found late). unseen is the number of voters
+// that may still add a vote: accept stays accept even if every unseen vote is
+// NO and margin YES votes are removed; reject stays reject even if every
+// unseen vote is YES and margin NO votes are removed.
+func stableMajority(yes, no, unseen, margin int) bool {
+	if unseen < 0 {
+		unseen = 0
+	}
+	if margin < 0 {
+		margin = 0
+	}
+	return yes-no > unseen+margin || no-yes >= unseen+margin
+}
+
+// stablePool reports whether the 2/3-of-pool decision (decidePool) is final:
+// once yes or no reaches need (> n/2), more votes cannot undo it, and margin
+// more keep it there if that many counted votes are removed later. "No
+// answer" is never stable, so such a round keeps today's window.
+func stablePool(yes, no, n, margin int) bool {
+	if n <= 0 {
+		return false
+	}
+	if margin < 0 {
+		margin = 0
+	}
+	need := (2*n + 2) / 3 // same as decidePool
+	return yes >= need+margin || no >= need+margin
+}
+
+// stableMargin is consensus.crdt_sync_stable_margin (E), default 1.
+func stableMargin() int {
+	if settings.IsLoaded() {
+		if m := settings.Get().Consensus.CRDTSyncStableMargin; m >= 0 {
+			return m
+		}
+		return 0
+	}
+	return 1
+}
+
+// stableMarginPercent is consensus.crdt_sync_stable_margin_percent (0 = off).
+func stableMarginPercent() int {
+	if settings.IsLoaded() {
+		return settings.Get().Consensus.CRDTSyncStableMarginPercent
+	}
+	return 0
+}
+
+// scaledMargin is E for n voters: max(base, ceil(percent*n/100)). percent
+// <= 0 (or n <= 0) keeps base; percent above 100 counts as 100; a negative
+// base counts as 0.
+func scaledMargin(base, percent, n int) int {
+	if base < 0 {
+		base = 0
+	}
+	if percent <= 0 || n <= 0 {
+		return base
+	}
+	if percent > 100 {
+		percent = 100
+	}
+	if e := (percent*n + 99) / 100; e > base {
+		return e
+	}
+	return base
+}
+
+// marginSettings returns the fixed E and the percent; a seam for tests.
+var marginSettings = func() (base, percent int) { return stableMargin(), stableMarginPercent() }
+
+// marginFor is the E the quorum early exit uses for n voters.
+func marginFor(n int) int {
+	base, pct := marginSettings()
+	return scaledMargin(base, pct, n)
+}
+
+// anchoredVotersForHeightFn returns the ANCHORED voter pool for a height
+// (messaging.AnchoredPoolForHeight without the node-local blocklist): the
+// chain-recorded pool every node derives the same way. handled is false when
+// the height's period is not anchored. Installed at startup
+// (SetAnchoredVotersForHeightFn); nil means unknown.
+var anchoredVotersForHeightFn func(height uint64) (pool map[string]string, handled bool, err error)
+
+// SetAnchoredVotersForHeightFn installs the anchored-pool source (main.go).
+func SetAnchoredVotersForHeightFn(fn func(height uint64) (map[string]string, bool, error)) {
+	anchoredVotersForHeightFn = fn
+}
+
+// sequencerForStability is the sequencer identity the stability check uses
+// (sequencerid.Get); a seam for tests.
+var sequencerForStability = sequencerid.Get
+
+// decisionStable applies the vote rule in force at height to the counted set:
+// true when this member's decision on single cannot change, whatever the
+// votes it has not counted yet are. See decisionStability.
+func decisionStable(single map[string]int8, expected int, height uint64, authorized map[string]string) bool {
+	stable, _ := decisionStability(single, expected, height, authorized)
+	return stable
+}
+
+// decisionStability is decisionStable plus the margin E it used (0 when it
+// failed closed before choosing one).
+//
+// The voter count n and E come from the ANCHORED voter pool for the height
+// (anchoredVotersForHeightFn = messaging.AnchoredPoolForHeight, no local
+// blocklist), never from this node's blocklist-filtered tally pool, so every
+// member uses the same denominator and the same E. expected (this node's own
+// count) is only a consistency check. It fails closed (never stable) when:
+//   - expected is unknown or smaller than the counted set;
+//   - the anchored pool is not wired, the height is not anchored, the lookup
+//     errors or the pool is empty;
+//   - the sequencer is sequencerid.Unknown (production, none known);
+//   - a counted vote is not from the fleet pool or the authorized set, or is
+//     the sequencer's;
+//   - a vote value is invalid.
+//
+// With no sequencer known outside production (""), the sequencer cannot be
+// told apart, so it is counted as a possible voter: n is one larger, which
+// only makes the check stricter.
+func decisionStability(single map[string]int8, expected int, height uint64, authorized map[string]string) (bool, int) {
+	if expected <= 0 || len(single) > expected {
+		return false, 0
+	}
+	fn := anchoredVotersForHeightFn
+	if fn == nil {
+		return false, 0
+	}
+	fleet, handled, err := fn(height)
+	if !handled || err != nil || len(fleet) == 0 {
+		return false, 0
+	}
+	seq := sequencerForStability()
+	if seq == sequencerid.Unknown {
+		return false, 0
+	}
+	n := len(fleet) // voters that may vote: the fleet minus the sequencer
+	if seq != "" {
+		if _, in := fleet[seq]; in {
+			n--
+		}
+	}
+	if n <= 0 || expected > n || len(single) > n {
+		return false, 0
+	}
+	yes, no := 0, 0
+	for peerID, v := range single {
+		if _, ok := fleet[peerID]; !ok {
+			return false, 0
+		}
+		if _, ok := authorized[peerID]; !ok {
+			return false, 0
+		}
+		if seq != "" && peerID == seq {
+			return false, 0
+		}
+		switch v {
+		case 1:
+			yes++
+		case -1:
+			no++
+		default:
+			return false, 0
+		}
+	}
+	if voteRulesV2Active(height) {
+		poolN := len(fleet) // the anchored pool: the 2/3-of-pool denominator
+		e := marginFor(poolN)
+		return stablePool(yes, no, poolN, e), e
+	}
+	e := marginFor(n)
+	return stableMajority(yes, no, n-len(single), e), e
 }
 
 // poolSizeFor is N, the fleet-agreed eligible pool at height: the same set

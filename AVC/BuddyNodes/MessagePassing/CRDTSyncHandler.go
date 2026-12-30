@@ -319,9 +319,12 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 	// combine: the two keyspaces cannot collide (votes.OwnsKey's own
 	// guarantee — see its doc comment).
 	syncData := buildLocalSyncData(listenerNode)
+	// One pinned round per window, shared by the local summary (its
+	// consensus hash) and the quorum rule (committee, threshold).
+	round := pinnedRound(target)
 	var localSum *CRDTSync.VoteSummary
 	if cfg.earlyExit {
-		localSum = localVoteSummary(listenerNode, target)
+		localSum = localVoteSummary(listenerNode, target, round)
 	}
 	logger().Info(context.Background(), "📤 Publishing local CRDT state (", ion.String("args", fmt.Sprintf("📤 Publishing local CRDT state (%d objects) to pubsub channel: %s", len(syncData), topicName)))
 
@@ -396,7 +399,7 @@ func TriggerCRDTSyncForBuddyNode(logger_ctx context.Context, listenerNode *AVCSt
 			pubSubNode:   pubSubNode,
 			topicName:    topicName,
 			target:       target,
-			rule:         earlyExitRule{members: members, start: windowStart, voterWait: cfg.voterWait, target: target, enough: cfg.enough, enoughGrace: cfg.enoughGrace, missingPct: cfg.missingPct},
+			rule:         earlyExitRule{members: members, start: windowStart, voterWait: cfg.voterWait, target: target, enough: cfg.enough, enoughGrace: cfg.enoughGrace, missingPct: cfg.missingPct, quorumExit: cfg.quorumExit, self: listenerNode.PeerID.String(), round: round},
 			peers:        syncPeerState{mu: &receivedMutex, reported: receivedFrom, summaries: summaries},
 			syncMessages: syncMessages,
 			tracker:      newDeltaTracker(syncData),
@@ -1003,4 +1006,45 @@ func mergeVoteCRDTElement(listenerNode *AVCStruct.BuddyNode, senderPeerID peer.I
 	}
 
 	return merged, nil
+}
+
+// pinnedRound pins a window to the first round context it resolves for the
+// target block. The committee (SelectCommittee) is resolved ONCE, when the
+// pin is taken; every later call only compares the consensus hash and period
+// of the block's current cached proposal with the pin. Once either differs
+// (the block was re-proposed in another period) the window is marked changed
+// for good and can no longer close by quorum.
+func pinnedRound(target syncTarget) func() (roundCtx, bool) {
+	return pinnedRoundWith(
+		func() (roundCtx, bool) { return resolveRoundCtx(target.BlockHash, target.Height) },
+		func() (string, uint64, bool) { return currentProposal(target.BlockHash, target.Height) },
+	)
+}
+
+// pinnedRoundWith is pinnedRound over any resolver and proposal reader (tests).
+func pinnedRoundWith(resolve func() (roundCtx, bool), current func() (string, uint64, bool)) func() (roundCtx, bool) {
+	var mu sync.Mutex
+	var pinned roundCtx
+	havePin, changed := false, false
+	return func() (roundCtx, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if changed {
+			return pinned, false
+		}
+		if !havePin {
+			cur, ok := resolve()
+			if !ok {
+				return roundCtx{}, false // retried on the next call
+			}
+			pinned, havePin = cur, true
+			return pinned, true
+		}
+		hash, period, ok := current()
+		if !ok || hash != pinned.ConsensusHash || period != pinned.Period {
+			changed = true
+			return pinned, false
+		}
+		return pinned, true
+	}
 }

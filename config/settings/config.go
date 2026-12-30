@@ -707,6 +707,28 @@ type ConsensusSettings struct {
 	// CRDTSyncVoterWait has passed), and every member's vote summary equals
 	// its own, then waits CRDTSyncGrace. Never on "all reported" alone.
 	CRDTSyncEarlyExit bool `mapstructure:"crdt_sync_early_exit" yaml:"crdt_sync_early_exit"`
+	// CRDTSyncEarlyExitQuorum: with CRDTSyncEarlyExit on, a member may also
+	// close its window once its voters are done, at least ceil(2k/3) of the
+	// k committee members (itself included) report a vote summary equal to
+	// its own, and its decision cannot change whatever the votes it has not
+	// seen are (stableMajority / stablePool). Silent or slow members then no
+	// longer hold every window to CRDTSyncMaxWait. Local timing only: no
+	// message, block or quorum changes. Off by default; ignored when
+	// CRDTSyncEarlyExit is off.
+	CRDTSyncEarlyExitQuorum bool `mapstructure:"crdt_sync_early_exit_quorum" yaml:"crdt_sync_early_exit_quorum"`
+	// CRDTSyncStableMargin (E, default 1): the quorum early exit treats a
+	// decision as stable only if it would survive E counted votes being
+	// removed later (a validator caught equivocating after its vote was
+	// counted) on top of every missing vote going the other way. Negative
+	// values count as 0.
+	CRDTSyncStableMargin int `mapstructure:"crdt_sync_stable_margin" yaml:"crdt_sync_stable_margin"`
+	// CRDTSyncStableMarginPercent (default 10; 0 = fixed E only): scale E with the number
+	// of voters n. E becomes max(CRDTSyncStableMargin, ceil(percent * n /
+	// 100)), so the margin grows when validators join and nobody has to
+	// re-tune it. n is the voter pool of the vote rule in force (the
+	// 2/3-of-pool size under vote rules v2, else the expected voters).
+	// Values above 100 count as 100; 0 or negative keeps the fixed E.
+	CRDTSyncStableMarginPercent int `mapstructure:"crdt_sync_stable_margin_percent" yaml:"crdt_sync_stable_margin_percent"`
 	// CRDTSyncMaxWait is the most a sync window stays open (default 20 s;
 	// before W3 it was a fixed 30 s).
 	CRDTSyncMaxWait time.Duration `mapstructure:"crdt_sync_max_wait" yaml:"crdt_sync_max_wait"`

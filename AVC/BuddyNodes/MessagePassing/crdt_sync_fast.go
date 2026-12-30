@@ -60,6 +60,7 @@ type syncSettings struct {
 	enough        bool          // consensus.vote_wait_enough
 	enoughGrace   time.Duration // consensus.vote_wait_enough_grace
 	missingPct    int           // consensus.vote_wait_missing_percent
+	quorumExit    bool          // consensus.crdt_sync_early_exit_quorum (only with earlyExit)
 }
 
 // fast reports whether the fast window replaces the original loop.
@@ -81,6 +82,7 @@ func loadSyncSettings() syncSettings {
 	}
 	s := settings.Get().Consensus
 	c.reshare, c.earlyExit = s.CRDTSyncVoteReshare, s.CRDTSyncEarlyExit
+	c.quorumExit = s.CRDTSyncEarlyExit && s.CRDTSyncEarlyExitQuorum
 	if s.CRDTSyncMaxWait > 0 {
 		c.maxWait = s.CRDTSyncMaxWait
 	}
@@ -115,6 +117,19 @@ type earlyExitRule struct {
 	enough      bool
 	enoughGrace time.Duration
 	missingPct  int
+	// quorumExit (consensus.crdt_sync_early_exit_quorum): the window may also
+	// close once (B) holds, at least ceil(2k/3) of the k members (this one
+	// included) report a summary equal to this member's own, and this
+	// member's own decision is stable (local.Stable). self is this member's
+	// peer ID, never counted twice.
+	quorumExit bool
+	self       string
+	// round returns the round context this window is pinned to and whether
+	// it is still current (pinnedRound). The 2/3 threshold is taken from its
+	// drawn committee (never from the possibly shorter or stale local list),
+	// only its members count, and a summary must carry its consensus hash.
+	// nil, unknown, or changed since the window opened -> no quorum exit.
+	round func() (roundCtx, bool)
 }
 
 // syncTarget is the block the window is for (from the result request).
@@ -137,9 +152,29 @@ type exitCheck struct {
 	voterWaitPassed bool // (B) by the voter wait, not by every vote
 	enoughIn        bool // (B) by vote_wait_enough, not by every vote
 	summariesMatch  bool // (C)
+	// Quorum rule (quorumExit only).
+	quorumMatch    int  // members, this one included, whose summary equals its own
+	quorumNeed     int  // ceil(2k/3), k = members including this one
+	decisionStable bool // this member's decision cannot change (local.Stable)
+	byQuorum       bool // (B) && quorumMatch >= quorumNeed && decisionStable
 }
 
-func (c exitCheck) holds() bool { return c.allReported && c.votersDone && c.summariesMatch }
+// holds is today's rule, or the quorum rule when it is on.
+func (c exitCheck) holds() bool {
+	return (c.allReported && c.votersDone && c.summariesMatch) || c.byQuorum
+}
+
+// exitBy names which rule closed (or would close) the window, for the log.
+func (c exitCheck) exitBy() string {
+	switch {
+	case c.allReported && c.votersDone && c.summariesMatch:
+		return "all"
+	case c.byQuorum:
+		return "quorum"
+	default:
+		return "none"
+	}
+}
 
 // check evaluates (A), (B) and (C). reported is the set of members whose first
 // share arrived; summaries the latest summary of each member; local this
@@ -167,6 +202,38 @@ func (r earlyExitRule) check(now time.Time, reported map[string]bool, summaries 
 			c.summariesMatch = false
 			break
 		}
+	}
+	if r.quorumExit {
+		// Count only (a) reported, authenticated members (the handler
+		// accepts signed messages from known buddies only), (b) seated in
+		// this window's pinned round (SelectCommittee), (c) once each, (d)
+		// whose summary is for this block and this round (same consensus
+		// hash) with the same counted vote set.
+		var rc roundCtx
+		roundOK := false
+		if r.round != nil {
+			rc, roundOK = r.round()
+		}
+		committee := rc.Members
+		roundBound := roundOK && local.ConsensusHash != "" && local.ConsensusHash == rc.ConsensusHash
+		match := 1 // this member
+		seen := make(map[string]bool, len(r.members))
+		for _, m := range r.members {
+			if m == r.self || seen[m] || !committee[m] {
+				continue // self, duplicates and non-members never count
+			}
+			seen[m] = true
+			s := summaries[m]
+			if reported[m] && r.target.matches(s) &&
+				s.ConsensusHash == rc.ConsensusHash && s.Hash == local.Hash && s.Votes == local.Votes {
+				match++
+			}
+		}
+		K := rc.size()
+		c.quorumMatch, c.quorumNeed = match, (2*K+2)/3
+		c.decisionStable = local.Stable
+		c.byQuorum = roundBound && K > 0 && committee[r.self] &&
+			c.votersDone && c.quorumMatch >= c.quorumNeed && c.decisionStable
 	}
 	return c
 }
@@ -223,7 +290,10 @@ func (p syncPeerState) snapshot() (map[string]bool, map[string]*CRDTSync.VoteSum
 
 // localVoteSummary is this member's summary of the target block's counted
 // votes, or nil while it cannot be computed yet (no local block, no voter set).
-func localVoteSummary(listenerNode *AVCStruct.BuddyNode, target syncTarget) *CRDTSync.VoteSummary {
+// Its ConsensusHash is the window's PINNED round (round), never a fresh cache
+// read; "" when there is no pin yet or the round changed, so the summary then
+// cannot count toward (or open) a quorum exit.
+func localVoteSummary(listenerNode *AVCStruct.BuddyNode, target syncTarget, round func() (roundCtx, bool)) *CRDTSync.VoteSummary {
 	if !target.known() {
 		return nil
 	}
@@ -231,7 +301,7 @@ func localVoteSummary(listenerNode *AVCStruct.BuddyNode, target syncTarget) *CRD
 	if err != nil {
 		return nil
 	}
-	return &CRDTSync.VoteSummary{Height: target.Height, BlockHash: target.BlockHash, Votes: s.Votes, Expected: s.Expected, Hash: s.Hash}
+	return &CRDTSync.VoteSummary{Height: target.Height, BlockHash: target.BlockHash, Votes: s.Votes, Expected: s.Expected, Hash: s.Hash, Stable: s.Stable, Margin: s.Margin, ConsensusHash: pinnedConsensusHash(round)}
 }
 
 // publishSyncMessage publishes one sync message on the window's topic.
@@ -278,6 +348,9 @@ type fastWindow struct {
 	onAllReported func()
 
 	deltasSent int
+
+	// refreshHook replaces refresh in tests (nil in production).
+	refreshHook func()
 }
 
 // windowResult is how a fast window ended, for its log line.
@@ -305,7 +378,7 @@ func (w *fastWindow) run() windowResult {
 		changed := w.tracker.delta(data)
 		prev := w.local
 		if len(changed) > 0 || w.local == nil {
-			w.local = localVoteSummary(w.listenerNode, w.target)
+			w.local = localVoteSummary(w.listenerNode, w.target, w.rule.round)
 		}
 		summaryChanged := w.local != nil && (prev == nil || prev.Hash != w.local.Hash || prev.Votes != w.local.Votes)
 		switch {
@@ -320,6 +393,11 @@ func (w *fastWindow) run() windowResult {
 				metrics.CRDTSyncResharesTotal.WithLabelValues(metrics.CRDTReshareSent).Inc()
 			}
 		}
+	}
+
+	doRefresh := refresh
+	if w.refreshHook != nil {
+		doRefresh = w.refreshHook // tests: no node behind the window
 	}
 
 	evaluate := func() {
@@ -342,9 +420,27 @@ func (w *fastWindow) run() windowResult {
 			w.merge(m)
 			evaluate()
 		case <-tick.C:
-			refresh()
+			doRefresh()
 			evaluate()
 		case <-grace:
+			// Quorum rule on: re-check before closing; a conflicting
+			// summary, a changed vote set or an unstable decision during the
+			// grace keeps the window open. Off: close exactly as before.
+			if w.cfg.quorumExit {
+				doRefresh()
+				if w.refreshHook == nil {
+					// Recompute unconditionally (refresh only does it when
+					// the vote data changed): the round or the voter set may
+					// have changed without a vote-data change.
+					w.local = localVoteSummary(w.listenerNode, w.target, w.rule.round)
+				}
+				reported, summaries := w.peers.snapshot()
+				last = w.rule.check(time.Now(), reported, summaries, w.local)
+				if !last.holds() {
+					grace = nil
+					continue
+				}
+			}
 			return windowResult{early: true, elapsed: time.Since(start), last: last}
 		case <-capTimer.C:
 			if w.cfg.reshare {
@@ -362,7 +458,7 @@ func (w *fastWindow) run() windowResult {
 func (w *fastWindow) finalExchange() {
 	data := buildLocalSyncData(w.listenerNode)
 	w.tracker.delta(data) // everything below is now published
-	w.local = localVoteSummary(w.listenerNode, w.target)
+	w.local = localVoteSummary(w.listenerNode, w.target, w.rule.round)
 	if len(data) > 0 {
 		if err := publishSyncMessage(w.ctx, w.pubSubNode, w.topicName, w.listenerNode, syncKeyFinal, data, w.local); err == nil {
 			w.deltasSent++
@@ -379,6 +475,14 @@ func (w *fastWindow) finalExchange() {
 			return
 		}
 	}
+}
+
+// exitByLabel is "all" / "quorum" for an early close, "cap" otherwise.
+func exitByLabel(res windowResult) string {
+	if !res.early {
+		return "cap"
+	}
+	return res.last.exitBy()
 }
 
 // logFastWindow writes the per-window line of a fast window.
@@ -398,6 +502,10 @@ func logFastWindow(listenerNode *AVCStruct.BuddyNode, target syncTarget, res win
 		ion.Bool("voter_wait_expired", res.last.voterWaitPassed),
 		ion.Bool("enough_votes", res.last.enoughIn),
 		ion.Bool("summaries_match", res.last.summariesMatch),
+		ion.String("exit_by", exitByLabel(res)),
+		ion.String("quorum_match", fmt.Sprintf("%d/%d", res.last.quorumMatch, res.last.quorumNeed)),
+		ion.Bool("decision_stable", res.last.decisionStable),
+		ion.Int("stable_margin", localMargin(local)),
 		ion.Int("deltas_sent", deltasSent),
 		ion.Int("deltas_received", deltasReceived),
 		ion.Int("deltas_dropped", deltasDropped),
@@ -408,4 +516,13 @@ func logFastWindow(listenerNode *AVCStruct.BuddyNode, target syncTarget, res win
 	}
 	metrics.CRDTSyncWindowSeconds.WithLabelValues(end).Observe(res.elapsed.Seconds())
 	logger().Debug(context.Background(), "CRDT sync window detail", ion.Bool("all_reported", res.last.allReported), ion.Bool("voters_done", res.last.votersDone))
+}
+
+// localMargin is the E behind this member's stability verdict, or -1 when
+// there is no local summary.
+func localMargin(local *CRDTSync.VoteSummary) int {
+	if local == nil {
+		return -1
+	}
+	return local.Margin
 }

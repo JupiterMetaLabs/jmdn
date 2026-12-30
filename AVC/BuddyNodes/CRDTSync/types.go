@@ -31,6 +31,18 @@ type VoteSummary struct {
 	Votes     int    `json:"votes"`
 	Expected  int    `json:"expected"`
 	Hash      string `json:"hash"`
+	// ConsensusHash binds the summary to the round (period, committee, fee
+	// recipients) of the block's current proposal. Additive: older nodes do
+	// not send it, and the quorum early exit then does not count their
+	// summary (fail closed).
+	ConsensusHash string `json:"consensus_hash,omitempty"`
+	// Stable is this member's own verdict that its decision on the set cannot
+	// change (Structs.VoteSetSummary.Stable). Local only: never published and
+	// never read from a peer, so a peer cannot claim it.
+	Stable bool `json:"-"`
+	// Margin is the E behind Stable (Structs.VoteSetSummary.Margin). Local
+	// only, never published, for the window log.
+	Margin int `json:"-"`
 }
 
 // Operation represents a CRDT operation
