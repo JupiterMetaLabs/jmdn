@@ -219,7 +219,13 @@ func (s *Server) GetStorage(ctx context.Context, req *proto.GetStorageRequest) (
 func (s *Server) EstimateGas(ctx context.Context, req *proto.EstimateGasRequest) (*proto.EstimateGasResponse, error) {
 	gasEstimate, err := s.router.EstimateGas(ctx, req)
 	if err != nil {
-		logger().Error(ctx, "Gas estimation failed", err)
+		if errors.Is(err, errEstimateRejected) {
+			// A revert or unreadable request: the normal eth_estimateGas
+			// answer, returned to the caller in Error.
+			logger().Debug(ctx, "Gas estimation failed", ion.Err(err))
+		} else {
+			logger().Error(ctx, "Gas estimation failed", err)
+		}
 		return &proto.EstimateGasResponse{
 			Error: err.Error(),
 		}, nil

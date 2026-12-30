@@ -10,6 +10,7 @@ import (
 
 	contractDB "gossipnode/DB_OPs/contractDB"
 	"gossipnode/SmartContract/internal/contract_registry"
+	"gossipnode/SmartContract/internal/evm"
 	"gossipnode/SmartContract/pkg/compiler"
 	"gossipnode/SmartContract/pkg/types"
 	"gossipnode/SmartContract/proto"
@@ -356,6 +357,22 @@ func (r *Router) ListContracts(ctx context.Context, fromBlock, toBlock uint64, l
 // Gas Estimation
 // ============================================================================
 
+// errEstimateRejected matches (errors.Is) an estimation that failed because
+// of the request itself: a value or input it cannot read, or an execution
+// outcome such as a revert, out-of-gas or a transfer the caller cannot pay.
+// That is an ordinary answer to eth_estimateGas, not a fault of this node.
+// State that cannot be opened, or the EVM wrapper's own gas accounting
+// failing (evm.ErrGasOverflow), never matches it. The error text is unchanged.
+var errEstimateRejected = errors.New("gas estimation rejected by the request")
+
+type estimateRejection struct{ err error }
+
+func (e *estimateRejection) Error() string   { return e.err.Error() }
+func (e *estimateRejection) Unwrap() error   { return e.err }
+func (e *estimateRejection) Is(t error) bool { return t == errEstimateRejected }
+
+func rejectEstimate(err error) error { return &estimateRejection{err: err} }
+
 // EstimateGas estimates gas for a transaction
 func (r *Router) EstimateGas(ctx context.Context, req *proto.EstimateGasRequest) (uint64, error) {
 	logger().Debug(ctx, "Estimating gas")
@@ -368,7 +385,7 @@ func (r *Router) EstimateGas(ctx context.Context, req *proto.EstimateGasRequest)
 		if req.Value == "" {
 			value = big.NewInt(0)
 		} else {
-			return 0, fmt.Errorf("invalid value: %s", req.Value)
+			return 0, rejectEstimate(fmt.Errorf("invalid value: %s", req.Value))
 		}
 	}
 
@@ -376,7 +393,7 @@ func (r *Router) EstimateGas(ctx context.Context, req *proto.EstimateGasRequest)
 	input, err := hexutil.Decode(req.Input)
 	if err != nil {
 		if req.Input != "" {
-			return 0, fmt.Errorf("invalid input: %w", err)
+			return 0, rejectEstimate(fmt.Errorf("invalid input: %w", err))
 		}
 		input = []byte{}
 	}
@@ -393,7 +410,7 @@ func (r *Router) EstimateGas(ctx context.Context, req *proto.EstimateGasRequest)
 		// Contract deployment estimation
 		result, err := r.executor.DeployContract(estimateDB, caller, input, value, 10_000_000)
 		if err != nil {
-			return 0, fmt.Errorf("gas estimation failed: %w", err)
+			return 0, classifyEstimateErr(fmt.Errorf("gas estimation failed: %w", err))
 		}
 		gasUsed = result.GasUsed
 	} else {
@@ -401,7 +418,7 @@ func (r *Router) EstimateGas(ctx context.Context, req *proto.EstimateGasRequest)
 		contractAddr := common.HexToAddress(req.ContractAddress)
 		result, err := r.executor.ExecuteContract(estimateDB, caller, contractAddr, input, value, 10_000_000)
 		if err != nil {
-			return 0, fmt.Errorf("gas estimation failed: %w", err)
+			return 0, classifyEstimateErr(fmt.Errorf("gas estimation failed: %w", err))
 		}
 		gasUsed = result.GasUsed
 	}
@@ -414,6 +431,15 @@ func (r *Router) EstimateGas(ctx context.Context, req *proto.EstimateGasRequest)
 		ion.Uint64("estimated_gas", estimatedGas))
 
 	return estimatedGas, nil
+}
+
+// classifyEstimateErr marks an executor error as a rejection by the request
+// unless it is the EVM wrapper's own gas accounting failure.
+func classifyEstimateErr(err error) error {
+	if errors.Is(err, evm.ErrGasOverflow) {
+		return err
+	}
+	return rejectEstimate(err)
 }
 
 // ============================================================================

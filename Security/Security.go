@@ -268,7 +268,7 @@ func CheckZKBlockValidation(zkBlock *config.ZKBlock) (bool, error) {
 // For batch validation (e.g., ZKBlock), use allChecksWithConn for better performance.
 func AllChecks(tx *config.Transaction) (bool, error) {
 	if err := CheckTransactionShape(tx); err != nil {
-		return false, err
+		return false, NewRejection(RejectMalformed, err)
 	}
 	loggerCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -304,7 +304,7 @@ func AllChecks(tx *config.Transaction) (bool, error) {
 	if ok, err := CheckTransactionValues(tx); !ok {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "negative_value_rejected"))
-		return false, err
+		return false, NewRejection(RejectInvalidValue, err)
 	}
 
 	ctx, cancelConn := context.WithTimeout(traceCtx, 30*time.Second)
@@ -361,12 +361,12 @@ func AllChecks(tx *config.Transaction) (bool, error) {
 	if err := checkSubmissionPolicy(tx, security_cache); err != nil {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "submission_policy_rejected"))
-		return false, err
+		return false, NewRejection(RejectSubmissionPolicy, err)
 	}
 	if err := checkSubmissionNewRecipientGas(ctx, tx, security_cache); err != nil {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "new_recipient_gas"))
-		return false, err
+		return false, NewRejection(RejectNewRecipientGas, err)
 	}
 
 	result, err := allChecksWithConn(tx, security_cache, mainDBConn, traceCtx)
@@ -394,7 +394,7 @@ func AllChecks(tx *config.Transaction) (bool, error) {
 // Connection lifecycle is managed by the caller.
 func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ *config.PooledConnection, traceCtx context.Context) (bool, error) {
 	if err := CheckTransactionShape(tx); err != nil {
-		return false, err
+		return false, NewRejection(RejectMalformed, err)
 	}
 	loggerCtx, cancel := context.WithCancel(traceCtx)
 	defer cancel()
@@ -454,9 +454,9 @@ func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ 
 		chainIDSpan.End()
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "validation_failed"))
-		logger().Error(spanCtx, "Transaction or ChainID is missing", err,
+		logger().Debug(spanCtx, "Transaction or ChainID is missing", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectChainID, err)
 	}
 
 	// 1.3. Transaction ChainID must match expected ChainID
@@ -474,13 +474,13 @@ func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ 
 		chainIDSpan.End()
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "validation_failed"))
-		logger().Error(spanCtx, "Chain ID mismatch", err,
+		logger().Debug(spanCtx, "Chain ID mismatch", ion.Err(err),
 			ion.String("tx_chain_id", tx.ChainID.String()),
 			ion.Int64("tx_chain_id_uint64", int64(tx.ChainID.Uint64())),
 			ion.String("expected_chain_id", localExpectedChainID.String()),
 			ion.Int64("expected_chain_id_uint64", int64(localExpectedChainID.Uint64())),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectChainID, err)
 	}
 	chainIDSpan.SetAttributes(attribute.String("status", "success"))
 	chainIDSpan.End()
@@ -493,18 +493,18 @@ func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ 
 		hashSpan.RecordError(err)
 		hashSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Failed to verify transaction hash", err,
+		logger().Debug(spanCtx, "Failed to verify transaction hash", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, fmt.Errorf("transaction hash validation failed: %w", err)
+		return false, NewRejection(RejectTxHash, fmt.Errorf("transaction hash validation failed: %w", err))
 	}
 	if !status {
 		err := errors.New("transaction hash mismatch")
 		hashSpan.RecordError(err)
 		hashSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Transaction hash mismatch", err,
+		logger().Debug(spanCtx, "Transaction hash mismatch", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectTxHash, err)
 	}
 	hashSpan.End()
 
@@ -516,18 +516,18 @@ func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ 
 		sigSpan.RecordError(err)
 		sigSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Failed to check Signature", err,
+		logger().Debug(spanCtx, "Failed to check Signature", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, fmt.Errorf("signature recovery failed: %w", err)
+		return false, NewRejection(RejectSignature, fmt.Errorf("signature recovery failed: %w", err))
 	}
 	if !status {
 		err := errors.New("invalid signature")
 		sigSpan.RecordError(err)
 		sigSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Invalid Signature", err,
+		logger().Debug(spanCtx, "Invalid Signature", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectSignature, err)
 	}
 	sigSpan.End()
 
@@ -541,18 +541,21 @@ func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ 
 		addrSpan.RecordError(err)
 		addrSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Failed to check Address Exist with Cache", err,
+		// Accounts were loaded fail-closed above, so a missing sender (or a
+		// missing receiver where new receivers are not allowed) is an unknown
+		// account in the transaction, not a read failure.
+		logger().Debug(spanCtx, "Failed to check Address Exist with Cache", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectUnknownAccount, err)
 	}
 	if !status {
 		err := errors.New("sender or receiver DID not found")
 		addrSpan.RecordError(err)
 		addrSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Sender or receiver DID not found in cache", err,
+		logger().Debug(spanCtx, "Sender or receiver DID not found in cache", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectUnknownAccount, err)
 	}
 	addrSpan.End()
 
@@ -575,9 +578,9 @@ func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ 
 		balanceSpan.RecordError(err)
 		balanceSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Insufficient Funds", err,
+		logger().Debug(spanCtx, "Insufficient Funds", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectInsufficientFund, err)
 	}
 	balanceSpan.End()
 
@@ -611,9 +614,9 @@ func allChecksWithConn(tx *config.Transaction, security_cache *SecurityCache, _ 
 		nonceSpan.RecordError(err)
 		nonceSpan.End()
 		span.RecordError(err)
-		logger().Error(spanCtx, "Nonce is too low or duplicate", err,
+		logger().Debug(spanCtx, "Nonce is too low or duplicate", ion.Err(err),
 			ion.String("function", "Security.allChecksWithCache"))
-		return false, err
+		return false, NewRejection(RejectNonceTooLow, err)
 	}
 
 	// Update cache so subsequent transactions from same sender see incremented nonce
@@ -664,7 +667,7 @@ func CheckSignature(tx *config.Transaction, traceCtx context.Context) (bool, err
 		err := errors.New("transaction missing required signature fields (From, V, R, or S)")
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "validation_failed"))
-		logger().Error(spanCtx, "Transaction missing required signature fields", err,
+		logger().Debug(spanCtx, "Transaction missing required signature fields", ion.Err(err),
 			ion.String("function", "Security.CheckSignature"))
 		return false, err
 	}
@@ -811,7 +814,7 @@ func CheckSignature(tx *config.Transaction, traceCtx context.Context) (bool, err
 			attribute.String("status", "validation_failed"),
 			attribute.Float64("duration", duration),
 		)
-		logger().Error(spanCtx, "Signature recovery failed with all signers", err,
+		logger().Debug(spanCtx, "Signature recovery failed with all signers", ion.Err(err),
 			ion.Float64("duration", duration),
 			ion.String("function", "Security.CheckSignature"))
 		return false, fmt.Errorf("failed to recover sender address from signature -> %w", err)
@@ -827,7 +830,7 @@ func CheckSignature(tx *config.Transaction, traceCtx context.Context) (bool, err
 		attribute.String("expected_address", tx.From.Hex()),
 		attribute.Float64("duration", duration),
 	)
-	logger().Error(spanCtx, "Signature recovered but address mismatch", err,
+	logger().Debug(spanCtx, "Signature recovered but address mismatch", ion.Err(err),
 		ion.String("recovered_address", from.Hex()),
 		ion.String("expected_address", tx.From.Hex()),
 		ion.Float64("duration", duration),
@@ -1091,7 +1094,7 @@ func checkTransactionHash(tx *config.Transaction, traceCtx context.Context) (boo
 			attribute.String("status", "validation_failed"),
 			attribute.Float64("duration", duration),
 		)
-		logger().Error(spanCtx, "Transaction hash mismatch", err,
+		logger().Debug(spanCtx, "Transaction hash mismatch", ion.Err(err),
 			ion.String("computed_hash", computedHash.Hex()),
 			ion.String("provided_hash", tx.Hash.Hex()),
 			ion.Float64("duration", duration),
