@@ -29,3 +29,15 @@ func TestPropagationDefaults(t *testing.T) {
 		}
 	}
 }
+
+// A jmdn.yaml made from a template before v3.0.0-rc.3 lists
+// finalize_cert_only: false and no p2p key. With this build it loads as p2p 0
+// with finalize_cert_only off: gossip plus the full block sent directly to the
+// committee (messaging.TestFinalize_CommitteeAlwaysGetsDirectCopy).
+func TestPropagationFromEarlierTemplate(t *testing.T) {
+	cfg := loadFromTempConfig(t, "consensus:\n  flags:\n    block_gossip: true\n    finalize_cert_only: false\n")
+	if cfg.Consensus.P2P != 0 || cfg.Consensus.Flags.FinalizeCertOnly || !cfg.Consensus.Flags.BlockGossip {
+		t.Fatalf("earlier template: p2p=%d finalize_cert_only=%v block_gossip=%v, want 0, false, true",
+			cfg.Consensus.P2P, cfg.Consensus.Flags.FinalizeCertOnly, cfg.Consensus.Flags.BlockGossip)
+	}
+}

@@ -514,12 +514,13 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 		}
 
 		// Block validated and marked processed → forwarding is now safe. The direct
-		// re-flood runs ONLY when gossip is off: with gossip on (the default) the
-		// pubsub mesh already re-propagates with its own dedup, and every validator
-		// also received the block directly from the sequencer, so a direct re-flood
-		// to all peers was pure duplication (testnet: 15 validators × 14 peers ×
-		// 2.66 MB ≈ 560 MB per block, every copy dropped by dedup on arrival).
-		if forward && !EnableBlockGossip && directBlockPropagationEnabled() && msg.Hops < config.MaxHops {
+		// relay runs whenever gossip is off: the sequencer then sends only to its
+		// own connections, and this hop is how every other node gets the block
+		// live. With gossip on (the default) the mesh re-propagates with its own
+		// dedup, so a direct relay to all peers would be pure duplication
+		// (testnet: 15 validators × 14 peers × 2.66 MB ≈ 560 MB per block).
+		// consensus.p2p does not affect the relay.
+		if forward && !EnableBlockGossip && msg.Hops < config.MaxHops {
 			msg.Hops++
 			if globalHost != nil {
 				broadcastLogger().Info(context.Background(), "Forwarding validated ZK block to peers",

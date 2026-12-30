@@ -53,24 +53,28 @@ func directBlockPropagationEnabled() bool {
 	return directBlockPropagationEnv
 }
 
-// blockGossipPublish is the injected publisher (wired in package main). nil => a
-// no-op, so a node that never wires it simply does not gossip.
-var blockGossipPublish func(config.BlockMessage)
+// blockGossipPublish is the injected publisher (wired in package main). nil
+// means this node has no gossip publisher, and PublishBlockGossip reports false.
+var blockGossipPublish func(config.BlockMessage) error
 
 // SetBlockGossipPublish wires the finalized-block gossip publisher. Call once at
-// startup. Passing nil disables publishing.
-func SetBlockGossipPublish(fn func(config.BlockMessage)) { blockGossipPublish = fn }
+// startup. Passing nil removes it.
+func SetBlockGossipPublish(fn func(config.BlockMessage) error) { blockGossipPublish = fn }
 
-// PublishBlockGossip fans a finalized block message out over the gossip mesh, in
-// addition to the direct-stream broadcast. No-op when disabled or unwired. Called
-// from the sequencer's BroadcastBlockToEveryNodeWithExtraData path only.
-func PublishBlockGossip(msg config.BlockMessage) {
+// PublishBlockGossip publishes a finalized block message on the gossip topic and
+// reports whether it was handed to the mesh: false when gossip is off, no
+// publisher is wired, or the publish failed. Called from the sequencer's
+// BroadcastBlockToEveryNodeWithExtraData path only, which sends the block
+// directly to every peer when this returns false.
+func PublishBlockGossip(msg config.BlockMessage) bool {
 	if !EnableBlockGossip {
-		return
+		return false
 	}
-	if fn := blockGossipPublish; fn != nil {
-		fn(msg)
+	fn := blockGossipPublish
+	if fn == nil {
+		return false
 	}
+	return fn(msg) == nil
 }
 
 // HandleGossipedBlockMessage runs a block received over the gossip topic through
