@@ -1,6 +1,6 @@
 # Metrics
 
-jmdn serves Prometheus metrics on its metrics port. This page covers the endpoint, the node-status metrics, which give a node's state without asking the node anything, and the sequencer's proposal-refusal counter.
+jmdn serves Prometheus metrics on its metrics port. This page covers the endpoint, the node-status metrics, which give a node's state without asking the node anything, the sequencer's proposal-refusal counter, and the public JSON-RPC request metrics.
 
 ## Endpoint
 
@@ -110,4 +110,26 @@ Both `kind` series exist from start (2 series), so `rate()` reads `0` before the
 ```
 # Transactions held back / refused per minute on the sequencer
 sum by (kind) (rate(jmdn_sequencer_txs_refused_total[5m])) * 60
+```
+
+## JSON-RPC request metrics
+
+| Metric | Type | Labels | Meaning | Updated |
+|---|---|---|---|---|
+| `jmdn_rpc_requests_total` | counter | `method`, `outcome` | Public JSON-RPC calls answered by the facade (`ports.facade` HTTP and `ports.ws` WebSocket). Each member of a batch is one call. `method` is one of the methods the facade dispatches (the `case` list of `Handlers.handle` in `gETH/Facade/rpc/handlers.go`, the same list as `knownRPCMethods` in `gETH/Facade/rpc/request_metrics.go`); any other name, unknown or misspelled, is `other`. `outcome` comes from the JSON-RPC error code of the answer: `ok` (no error), `reverted` (code `3`, an EVM revert), `client_error` (`-32700`, `-32600`, `-32601`, `-32602`, `-32001`, `-32005`), `server_error` (`-32603`), `error` (`-32000` and any other code: a service error such as a rejected transaction). | Once per call, in `Handlers.Handle`, next to the access log line; a call whose handler panicked is counted as `server_error` (the HTTP server answers it `-32603`). Not counted, as they never reach the dispatcher and write no access line: a request refused before dispatch (an unparsable body, an empty or too large batch, the rate limit), batch members left unrun at the batch deadline, and WebSocket `eth_subscribe` / `eth_unsubscribe`. In memory only. |
+| `jmdn_rpc_request_duration_seconds` | histogram | `method` | Time the facade spent answering one call, same `method` values. | Once per call, beside the counter. |
+
+Buckets (seconds): `0.001, 0.005, 0.01, 0.025, 0.1, 0.5, 1, 5`.
+
+Series appear on first use, so a node that serves no RPC has none. At most 31 `method` values (30 methods and `other`): the counter has at most 31 × 5 = 155 series, the histogram 31 × 11 (8 buckets, `+Inf`, `_sum`, `_count`) = 341; in practice only the methods clients call appear.
+
+```
+# Calls per minute by method
+sum by (method) (rate(jmdn_rpc_requests_total[5m])) * 60
+
+# Share of calls that did not answer ok, by method
+sum by (method) (rate(jmdn_rpc_requests_total{outcome!="ok"}[5m])) / sum by (method) (rate(jmdn_rpc_requests_total[5m]))
+
+# p90 answer time by method
+histogram_quantile(0.9, sum by (method, le) (rate(jmdn_rpc_request_duration_seconds_bucket[5m])))
 ```
