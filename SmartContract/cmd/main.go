@@ -36,11 +36,13 @@ import (
 func main() {
 	ctx := context.Background()
 
+	// A missing jmdn.yaml is not an error (Load uses the defaults then); any
+	// other error means the operator's file was refused, so stop as jmdn does
+	// instead of serving on the compiled defaults (wrong database, chain id).
 	cfg, err := settings.Load()
 	if err != nil {
-		logger().Warn(ctx, "Failed to load jmdn.yaml — using defaults", ion.Err(err))
-		defaultCfg := settings.DefaultConfig()
-		cfg = &defaultCfg
+		fmt.Fprintf(os.Stderr, "Failed to load configuration: %v\n", err)
+		os.Exit(1)
 	}
 	if l := logger(); l != nil {
 		for _, w := range settings.LoadWarnings() {
