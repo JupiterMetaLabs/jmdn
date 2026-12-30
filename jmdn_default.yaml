@@ -200,18 +200,42 @@ fastsync:
 consensus:
   # First block height that catch-up sync requires to carry a committee certificate
   # (1 for a chain certified from genesis). 0 = unset. Required under production posture.
-  sync_certificate_required_from: 0
+  # Mainnet: 22464.
+  sync_certificate_required_from: 22464
   # REQUIRED: the seed authority dela/bls public key (hex), distributed out of
   # band. Pins the committee snapshot signer; the sequencer peer ID is learned
-  # from the same signed snapshot once the seed signs it.
+  # from the same signed snapshot once the seed signs it. jmdn refuses to start
+  # until it is set: committee v2 (flags.committee_v2, on) and committee
+  # anchoring (committee_anchor_activation_height) both need it.
+  # Operator-supplied: not shipped in this file.
   seed_authority_bls_pub: ""
-  # Optional: pin the sequencer peer ID explicitly (wins over the seed value).
+  # Optional: pin the sequencer peer ID explicitly (wins over the value the
+  # seed signs into the committee snapshot). With seed_authority_bls_pub set,
+  # the node learns the sequencer from that snapshot, and the mainnet posture
+  # check accepts an empty pin. Operator-supplied: not shipped in this file.
   sequencer_pinned_peer_id: ""
+  # The activation heights below are mainnet's (chain_id 7000700). Every node
+  # on this chain must carry them unchanged: a node with other values computes
+  # different block hashes or applies blocks differently and stops following
+  # the chain. The v3 bootstrap (Scripts/jmdn_v3base_node_bootstrap.sh,
+  # EXPECT_CONSENSUS) and jmdn_exchange.yaml carry the same values, and
+  # config/settings/shipped_heights_test.go checks that the three agree.
+  # Wall-clock divisor (unix seconds) that selects which committee snapshot the
+  # seed serves. Must equal the seed's COMMITTEE_EPOCH_SECONDS: with another
+  # value every snapshot is rejected as stale. Mainnet: 300.
+  committee_epoch_seconds: 300
+  # From this height on, every committee_epoch_blocks-th block carries the
+  # seed's signed committee snapshot (bound by ConsensusHash), and each
+  # selection period draws its committee from the snapshot on the chain
+  # instead of asking the seed. Fleet-agreed: same value on every node, a
+  # height not yet reached; a multiple of committee_epoch_blocks (compiled
+  # default 20, leave it unset). Required under production posture. 0 = off.
+  committee_anchor_activation_height: 22480
   # Store each block's committee certificate as one aggregate signature plus a
   # signer bitmap (~150 B instead of the full vote list) from this height on.
   # Fleet-agreed: same value on every node, a height not yet reached. Applies
   # only once committee_anchor_activation_height is set. 0 = off.
-  compact_certificate_from_height: 0
+  compact_certificate_from_height: 22500
   # Certify blocks under the committee locking rule (PREPARE, COMMIT, and a
   # timeout certificate before each new period) from this height on, so a
   # deviating sequencer cannot get two blocks certified at one height
@@ -222,7 +246,7 @@ consensus:
   # timestamp, and ConsensusHash also covers them and fee recipients.
   # Fleet-agreed: same value on every node and in the orchestrator
   # (HEADER_BINDING_FROM_HEIGHT), a height not yet reached. 0 = off.
-  header_binding_from_height: 0
+  header_binding_from_height: 24800
   # The coinbase and zkvm addresses (the orchestrator's) every block must carry,
   # by height. Required when header_binding_from_height is set: the first entry
   # must start at or below it. Add an entry with a future from_height to change
@@ -231,7 +255,11 @@ consensus:
   #     - from_height: 500000
   #       coinbase: "0x..."
   #       zkvm: "0x..."
-  header_addresses: []
+  # Mainnet's addresses, from header_binding_from_height on:
+  header_addresses:
+    - from_height: 24800
+      coinbase: "0x7B6D0f267e869355D46D3407102429e260C8f7dF"
+      zkvm: "0x7B6D0f267e869355D46D3407102429e260C8f7dF"
   # How far past this node's clock a block timestamp may be when it is proposed
   # or voted on, from that height on. 0 = not checked.
   block_timestamp_max_future_seconds: 15
@@ -245,7 +273,7 @@ consensus:
   # a high period recorded at a height is never a dead end for the next
   # proposer. Fleet-agreed: same value on every node, a height not yet
   # reached. 0 = off (cap stays 1024).
-  period_cap_raise_from_height: 0
+  period_cap_raise_from_height: 22464
   # From this height on, this node's RPC rejects a plain transfer to a
   # new recipient whose gas limit is below 46,000, and eth_estimateGas returns
   # 46,000 (+5%) for it. New = no account, or one that has never held value
@@ -262,7 +290,7 @@ consensus:
   # (docs/block-apply-halt.md). Fleet-agreed: the same value on every node that
   # applies blocks (sequencer, validators, RPC and exchange nodes), a height
   # not yet reached, set in one coordinated restart. 0 = off.
-  evm_unstamped_account_revert_height: 0
+  evm_unstamped_account_revert_height: 22464
   # From this height on, a contract transaction settles its native value under
   # the newer rules: value a contract removes with a SELFDESTRUCT naming itself
   # as beneficiary is accounted for, and any other failure to settle the value
@@ -276,13 +304,13 @@ consensus:
   # later transaction of its sender (tx_refused with retry; counted in
   # jmdn_sequencer_txs_refused_total; a WARN at sequencer start while 0).
   # Set the height fleet-wide to end it (CHANGELOG upgrade notes).
-  contract_value_rules_height: 0
+  contract_value_rules_height: 29050
   # From this height on, transactions must follow the gas rules: gas limit at
   # least the intrinsic gas, creation code at most 49152 bytes, effective gas
   # price at least 1 gwei; the EVM runs with the gas left after the intrinsic
   # gas. A block with a transaction that breaks a rule is invalid.
   # Fleet-agreed, like contract_value_rules_height. 0 = off.
-  tx_gas_rules_height: 0
+  tx_gas_rules_height: 34900
   # From this height on, each block pays its gas-fee share to the reward
   # addresses of the validators that certified the previous block (weighted by
   # balance, read from the chain-anchored committee snapshot), and every node

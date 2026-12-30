@@ -1,11 +1,13 @@
 # JMDN Node Configuration — TESTNET profile
 # Place at ./jmdn.yaml or /etc/jmdn/jmdn.yaml
 #
-# Identical to jmdn_default.yaml (mainnet) except chain_id 8000800 and
-# network.environment: testnet. With testnet the production safety locks are
-# OFF: fail-open consensus flags and unauthenticated public services are only
-# warned about at boot. Set security.strict_posture: true to enforce them here
-# too.
+# Derived from jmdn_default.yaml (mainnet). The main differences: chain_id
+# 8000800, network.environment: testnet, and the consensus activation
+# heights, committee settings and header addresses (jmdn_default.yaml
+# carries mainnet's, which do not apply here). With testnet the production
+# safety locks are OFF: fail-open consensus flags and unauthenticated public
+# services are only warned about at boot. Set security.strict_posture: true to
+# enforce them here too.
 # Env vars override with JMDN_ prefix (e.g. JMDN_NETWORK_CHAIN_ID=8000800)
 
 # ── Node Identity ────────────────────────────────────────
