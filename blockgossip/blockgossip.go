@@ -11,6 +11,7 @@ package blockgossip
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"gossipnode/Pubsub"
@@ -57,20 +58,19 @@ func Start(ctx context.Context, gps *PubSubMessages.GossipPubSub) {
 
 	// Publisher — invoked from messaging.BroadcastBlockToEveryNodeWithExtraData,
 	// which only the sequencer reaches on finalize.
-	messaging.SetBlockGossipPublish(func(bm config.BlockMessage) {
+	messaging.SetBlockGossipPublish(func(bm config.BlockMessage) error {
 		payload, err := json.Marshal(bm)
 		if err != nil {
-			log.Warn().Err(err).Msg("[BlockGossip] marshal finalized block failed; direct broadcast still applies")
-			return
+			return fmt.Errorf("marshal finalized block: %w", err)
 		}
 		pm := &PubSubMessages.Message{
 			Sender:  gps.Host.ID(),
 			Message: string(payload),
 			ACK:     PubSubMessages.NewACKBuilder().True_ACK_Message(gps.Host.ID(), config.Type_BlockPropagation),
 		}
-		if err := Publisher.Publish(ctx, gps, config.PubSub_BlockPropagation, pm, nil); err != nil {
-			log.Warn().Err(err).Msg("[BlockGossip] publish failed (non-fatal; direct broadcast still applies)")
-		}
+		// The caller (messaging.PublishBlockGossip) logs a failure and sends the
+		// block directly to every peer instead.
+		return Publisher.Publish(ctx, gps, config.PubSub_BlockPropagation, pm, nil)
 	})
 
 	// Subscriber — every node applies gossiped blocks via the shared, fail-closed

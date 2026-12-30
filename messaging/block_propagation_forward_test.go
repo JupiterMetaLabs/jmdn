@@ -229,8 +229,8 @@ func TestBlockMessageForForward_ApplyWritesDoNotReachTheForwardedCopy(t *testing
 	}
 }
 
-// TestHandleReceivedBlockMessage_DuplicateDoesNotTimeOutSender: every block
-// arrives twice by design (gossip + direct), so the second copy must not time
+// TestHandleReceivedBlockMessage_DuplicateDoesNotTimeOutSender: a block can
+// arrive more than once by design (gossip and a direct copy), so a later copy must not time
 // its sender out. It used to (20 s), which shut the sequencer's own direct
 // channel whenever the gossip copy won the race.
 func TestHandleReceivedBlockMessage_DuplicateDoesNotTimeOutSender(t *testing.T) {

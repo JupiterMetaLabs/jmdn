@@ -190,6 +190,15 @@ var (
 		[]string{"reason", "peer_id"},
 	)
 
+	// BlockGossipFallbackCounter counts finalized blocks the sequencer sent
+	// directly to every connected peer because the gossip publish did not reach
+	// the mesh (publisher not wired, or the publish failed). Any increase means
+	// gossip is not carrying blocks on this node.
+	BlockGossipFallbackCounter = factory.NewCounter(prometheus.CounterOpts{
+		Name: "jmdn_block_gossip_fallback_total",
+		Help: "Finalized blocks sent directly to every peer because the gossip publish failed or was not wired",
+	})
+
 	// RPCQueryRefusedCounter counts public JSON-RPC requests refused by a
 	// configured cost bound or submission policy rather than by a client error.
 	// This is the signal for tuning them: without it an operator cannot tell

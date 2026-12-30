@@ -1095,46 +1095,65 @@ func BroadcastBlockToEveryNodeWithExtraData(h host.Host, block *config.ZKBlock, 
 		return sendBlockMessageDirect(h, msg, peers, "rejected-notice")
 	}
 
-	// Additively fan the finalized, certified block out over the gossip mesh so it
-	// reaches the whole fleet, not only directly-connected peers. Receivers run the
-	// same fail-closed admitZKBlock gate. No-op when disabled/unwired; the
-	// direct-stream broadcast below is unchanged. The sender already marked this
-	// message processed above, so it will not re-ingest its own gossiped copy.
-	PublishBlockGossip(msg)
-
-	// Certificate-only finalize (JMDN_FINALIZE_CERT_ONLY / consensus.flags.
-	// finalize_cert_only): committee members already hold the full proposal from
-	// the vote trigger, so they only need the certificate to apply it. Send them a
-	// small zkblock_cert message instead of the 2+ MB block; everyone else gets
-	// the full block over gossip. Requires gossip, otherwise non-committee peers
-	// would have no path to the block. A receiver on an older binary ignores the
-	// unknown type and still applies the gossiped copy, so this is safe to enable
-	// on a mixed fleet; it is OFF by default until the fleet runs this code.
-	if FinalizeCertOnly && EnableBlockGossip {
-		certMsg := msg
-		certMsg.Type = blockCertMessageType
-		certMsg.Block = stripProof(block)
-		targets := finalizeCommitteeTargets(h, block, bls)
-		if len(targets) > 0 {
-			if err := sendBlockMessageDirect(h, certMsg, targets, "cert-only"); err != nil {
-				broadcastLogger().Warn(context.Background(), "cert-only finalize direct send failed; gossip still carries the block",
-					ion.Err(err))
-			}
+	// Finalized, certified block. Receivers run the same fail-closed
+	// admitZKBlock gate on every copy, however it arrives.
+	//
+	//   - Gossip carries the block to the whole fleet. The sender already marked
+	//     this message processed above, so it does not re-ingest its own copy.
+	//   - If gossip is off, or the publish did not reach the mesh, the block goes
+	//     directly to every connected peer, so a block is never left with no path.
+	//   - Otherwise the committee always gets a direct copy, whatever the
+	//     settings: the header and certificate (zkblock_cert) when
+	//     finalize_cert_only is on, since it already holds the proposal from the
+	//     vote trigger, or the full block when it is off.
+	//   - consensus.p2p >= 1 adds a full direct copy to every other peer.
+	if !PublishBlockGossip(msg) {
+		if EnableBlockGossip {
+			metrics.BlockGossipFallbackCounter.Inc()
+			broadcastLogger().Warn(context.Background(), "Gossip publish did not reach the mesh; sending the block directly to every peer",
+				ion.Uint64("block_number", block.BlockNumber),
+				ion.String("block_hash", block.BlockHash.Hex()))
 		}
-		return nil
+		return sendBlockMessageDirect(h, msg, peers, "full")
 	}
 
-	// Direct + gossip both run by default (consensus.p2p defaults to 1); dedup and
-	// the per-block-hash apply lock make the double delivery safe. Skip the direct
-	// per-peer fan-out below ONLY when the operator has opted into gossip-only
-	// (consensus.p2p: 0) AND gossip is on — the gossip mesh + FloodPublish then
-	// reach the whole fleet. If gossip is OFF, keep direct as the only path so a
-	// block is never un-propagated.
-	if EnableBlockGossip && !directBlockPropagationEnabled() {
-		return nil
+	committee := finalizeCommitteeTargets(h, block, bls)
+	if len(committee) > 0 {
+		committeeMsg, scope := msg, "committee-full"
+		if FinalizeCertOnly {
+			committeeMsg.Type = blockCertMessageType
+			committeeMsg.Block = stripProof(block)
+			scope = "cert-only"
+		}
+		if err := sendBlockMessageDirect(h, committeeMsg, committee, scope); err != nil {
+			broadcastLogger().Warn(context.Background(), "direct finalize to the committee failed; gossip still carries the block",
+				ion.Err(err), ion.String("scope", scope))
+		}
 	}
 
-	return sendBlockMessageDirect(h, msg, peers, "full")
+	if !directBlockPropagationEnabled() {
+		return nil
+	}
+	others := nonCommitteePeers(peers, committee)
+	if len(others) == 0 {
+		return nil
+	}
+	return sendBlockMessageDirect(h, msg, others, "full")
+}
+
+// nonCommitteePeers returns the peers not in committee, in their original order.
+func nonCommitteePeers(peers, committee []peer.ID) []peer.ID {
+	in := make(map[peer.ID]struct{}, len(committee))
+	for _, p := range committee {
+		in[p] = struct{}{}
+	}
+	out := make([]peer.ID, 0, len(peers))
+	for _, p := range peers {
+		if _, ok := in[p]; !ok {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ProcessBlockLocally processes a block locally after consensus is verified.

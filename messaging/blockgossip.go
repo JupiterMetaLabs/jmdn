@@ -1,8 +1,12 @@
 package messaging
 
 import (
+	"context"
+
 	"gossipnode/config"
 	"gossipnode/config/settings"
+
+	"github.com/JupiterMetaLabs/ion"
 )
 
 // Gossip fan-out of finalized blocks.
@@ -20,32 +24,33 @@ import (
 // (avoiding an import cycle).
 
 // EnableBlockGossip controls the gossip fan-out. Default ON; set
-// JMDN_BLOCK_GOSSIP=0 to disable (the existing direct-stream broadcast still
-// runs, so disabling is safe).
+// JMDN_BLOCK_GOSSIP=0 to disable: the sequencer then sends every block directly
+// to every peer and every node relays it, so disabling is safe.
 var EnableBlockGossip = envOn("JMDN_BLOCK_GOSSIP", true)
 
 // FinalizeCertOnly makes the sequencer send committee members a certificate-only
 // finalize envelope (zkblock_cert: header + committee certificate, no proof)
 // instead of the full block, since they already hold the proposal from the vote
 // trigger; non-committee peers still receive the full block over gossip. Default
-// OFF; set JMDN_FINALIZE_CERT_ONLY=1 or consensus.flags.finalize_cert_only: true.
+// ON; set JMDN_FINALIZE_CERT_ONLY=0 or consensus.flags.finalize_cert_only: false
+// to send the committee the full block again.
 // Safe on a mixed fleet (an older receiver ignores the unknown type and applies
 // the gossiped copy) but only effective once the committee runs this code.
-var FinalizeCertOnly = envOn("JMDN_FINALIZE_CERT_ONLY", false)
+var FinalizeCertOnly = envOn("JMDN_FINALIZE_CERT_ONLY", true)
 
 // directBlockPropagationEnv is the env override for direct (p2p) block
 // propagation, evaluated at init for tooling/tests that never Load() settings.
 var directBlockPropagationEnv = envOn("JMDN_DIRECT_BLOCK_PROPAGATION", false)
 
-// directBlockPropagationEnabled reports whether finalized blocks are ALSO sent
-// over direct per-peer libp2p streams IN ADDITION to the gossip mesh. Default is
-// ENABLED (consensus.p2p defaults to 1) — direct + gossip both run, which is the
-// resilient choice since it does not depend solely on gossip-mesh reachability;
-// dedup + the per-block-hash apply lock make the double delivery safe. It is
-// disabled (gossip-only) only when consensus.p2p is explicitly set to 0. Also
-// forced on by the JMDN_DIRECT_BLOCK_PROPAGATION=1 env override (which cannot be
-// used to turn it off — use consensus.p2p: 0 for that). When gossip is disabled
-// the caller runs direct regardless, so a block is never left with no path.
+// directBlockPropagationEnabled reports whether the sequencer ALSO sends the full
+// block directly to peers outside the committee, in addition to the gossip mesh
+// and the committee's direct copy. Default DISABLED (consensus.p2p defaults to
+// 0); consensus.p2p: 1 turns it on, and dedup + the per-block-hash apply lock
+// make the double delivery safe. Also forced on by the
+// JMDN_DIRECT_BLOCK_PROPAGATION=1 env override (which cannot be used to turn it
+// off — use consensus.p2p: 0 for that). When gossip is disabled or the publish
+// fails, the caller sends to every peer regardless, so a block is never left
+// with no path.
 func directBlockPropagationEnabled() bool {
 	if settings.IsLoaded() && settings.Get().Consensus.P2P >= 1 {
 		return true
@@ -53,24 +58,33 @@ func directBlockPropagationEnabled() bool {
 	return directBlockPropagationEnv
 }
 
-// blockGossipPublish is the injected publisher (wired in package main). nil => a
-// no-op, so a node that never wires it simply does not gossip.
-var blockGossipPublish func(config.BlockMessage)
+// blockGossipPublish is the injected publisher (wired in package main). nil
+// means this node has no gossip publisher, and PublishBlockGossip reports false.
+var blockGossipPublish func(config.BlockMessage) error
 
 // SetBlockGossipPublish wires the finalized-block gossip publisher. Call once at
-// startup. Passing nil disables publishing.
-func SetBlockGossipPublish(fn func(config.BlockMessage)) { blockGossipPublish = fn }
+// startup. Passing nil removes it.
+func SetBlockGossipPublish(fn func(config.BlockMessage) error) { blockGossipPublish = fn }
 
-// PublishBlockGossip fans a finalized block message out over the gossip mesh, in
-// addition to the direct-stream broadcast. No-op when disabled or unwired. Called
-// from the sequencer's BroadcastBlockToEveryNodeWithExtraData path only.
-func PublishBlockGossip(msg config.BlockMessage) {
+// PublishBlockGossip publishes a finalized block message on the gossip topic and
+// reports whether it was handed to the mesh: false when gossip is off, no
+// publisher is wired, or the publish failed. Called from the sequencer's
+// BroadcastBlockToEveryNodeWithExtraData path only, which sends the block
+// directly to every peer when this returns false.
+func PublishBlockGossip(msg config.BlockMessage) bool {
 	if !EnableBlockGossip {
-		return
+		return false
 	}
-	if fn := blockGossipPublish; fn != nil {
-		fn(msg)
+	fn := blockGossipPublish
+	if fn == nil {
+		broadcastLogger().Warn(context.Background(), "Block gossip publisher is not wired on this node")
+		return false
 	}
+	if err := fn(msg); err != nil {
+		broadcastLogger().Warn(context.Background(), "Block gossip publish failed", ion.Err(err))
+		return false
+	}
+	return true
 }
 
 // HandleGossipedBlockMessage runs a block received over the gossip topic through

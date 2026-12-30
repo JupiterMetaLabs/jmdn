@@ -407,6 +407,9 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 	// a cert-only envelope is never forwarded.
 	if msg.Type == blockCertMessageType {
 		if msg.Block == nil {
+			metrics.BlocksRejectedCounter.WithLabelValues("unsupported_message", "local").Inc()
+			broadcastLogger().Debug(context.Background(), "Dropping certificate-only message with no block",
+				ion.String("from", remotePeer))
 			return
 		}
 		cm := PubSubMessages.LookupConsensusMessageByBlockHash(msg.Block.BlockHash.Hex())
@@ -443,8 +446,9 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 		// a bare peer id for a direct-stream copy. This is the dropped (second)
 		// copy of a block delivered over both transports.
 		//
-		// No timeoutPeer here: every block arrives twice by design (gossip +
-		// direct), so a duplicate is not misbehaviour. Timing out the sender
+		// No timeoutPeer here: a block can arrive more than once by design
+		// (gossip, the sequencer's direct finalize to the committee, a relay
+		// with gossip off), so a duplicate is not misbehaviour. Timing out the sender
 		// shut the sequencer's own direct channel for 20 s whenever the gossip
 		// copy won the race, and timed out honest relays the same way. A
 		// duplicate costs only this cache lookup; a bad block is still timed
@@ -511,12 +515,13 @@ func HandleReceivedBlockMessage(msg config.BlockMessage, remotePeer string, forw
 		}
 
 		// Block validated and marked processed → forwarding is now safe. The direct
-		// re-flood runs ONLY when gossip is off: with gossip on (the default) the
-		// pubsub mesh already re-propagates with its own dedup, and every validator
-		// also received the block directly from the sequencer, so a direct re-flood
-		// to all peers was pure duplication (testnet: 15 validators × 14 peers ×
-		// 2.66 MB ≈ 560 MB per block, every copy dropped by dedup on arrival).
-		if forward && !EnableBlockGossip && directBlockPropagationEnabled() && msg.Hops < config.MaxHops {
+		// relay runs whenever gossip is off: the sequencer then sends only to its
+		// own connections, and this hop is how every other node gets the block
+		// live. With gossip on (the default) the mesh re-propagates with its own
+		// dedup, so a direct relay to all peers would be pure duplication
+		// (testnet: 15 validators × 14 peers × 2.66 MB ≈ 560 MB per block).
+		// consensus.p2p does not affect the relay.
+		if forward && !EnableBlockGossip && msg.Hops < config.MaxHops {
 			msg.Hops++
 			if globalHost != nil {
 				broadcastLogger().Info(context.Background(), "Forwarding validated ZK block to peers",
