@@ -30,7 +30,7 @@ func TestMainRefusesInvalidLoggingSettings(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainRefusesInvalidLoggingSettings$")
 			cmd.Dir = t.TempDir()
-			cmd.Env = append(os.Environ(), mainChild+"="+tc.args, tc.env)
+			cmd.Env = childMainEnv(t, mainChild+"="+tc.args, tc.env)
 			raw, err := cmd.CombinedOutput()
 			out := string(raw)
 			var exit *exec.ExitError

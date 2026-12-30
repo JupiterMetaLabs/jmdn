@@ -4,15 +4,20 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/viper"
+	"go.yaml.in/yaml/v3"
 )
 
 // globalCfg holds the loaded configuration for package-level access.
 var globalCfg *NodeConfig
+
+// loadWarnings holds the warnings of the last successful Load; see LoadWarnings.
+var loadWarnings []string
 
 // Load reads configuration from file, environment, and returns a populated NodeConfig.
 // It also stores the config for package-level access via Get().
@@ -21,6 +26,7 @@ var globalCfg *NodeConfig
 // Config file search paths: ./jmdn.yaml, /etc/jmdn/jmdn.yaml
 // Environment prefix: JMDN_ (e.g. JMDN_NODE_CHAIN_ID, JMDN_LOGGING_OTEL_ENDPOINT)
 func Load() (*NodeConfig, error) {
+	loadWarnings = nil
 	v := viper.New()
 
 	// 1. Set defaults from our DefaultConfig
@@ -134,13 +140,25 @@ func Load() (*NodeConfig, error) {
 		}
 	}
 
-	// A removed key must stop the node rather than be ignored: viper drops
-	// unknown keys silently, so without this a stale setting would quietly
-	// mean "off" on this node while the rest of the fleet runs it.
-	if err := refuseRemovedKeys(v); err != nil {
-		return nil, err
+	// The file as written, read once for the checks below and the
+	// rpc.did_registries issuers (nil without a config file).
+	raw, err := readConfigFile(v.ConfigFileUsed())
+	if err != nil {
+		return nil, fmt.Errorf("reading config file %s: %w", v.ConfigFileUsed(), err)
 	}
-	if err := refuseLegacyFollow(v); err != nil {
+	// One setting written twice (in two letter cases, or nested and dotted):
+	// viper keeps one of them and drops the other without a word, for letter
+	// case a whole section included, so settings in the dropped one (consensus
+	// heights among them) would run at another value or their defaults.
+	if err := checkDuplicateSettings(raw); err != nil {
+		return nil, fmt.Errorf("config file %s: %w", v.ConfigFileUsed(), err)
+	}
+	// A removed key must not be ignored silently: viper drops unknown keys, so
+	// without this a stale setting would quietly mean "off" on this node while
+	// the rest of the fleet runs it. Set to anything but its old off value, it
+	// stops the node; at that off value it is ignored with a warning.
+	warnings, err := checkRemovedKeys(v.ConfigFileUsed(), raw)
+	if err != nil {
 		return nil, err
 	}
 
@@ -158,9 +176,7 @@ func Load() (*NodeConfig, error) {
 		v.Set("rpc.did_registries", map[string]any{})
 	} else {
 		// From the file: every issuer it names must load as an address.
-		if fileDIDRegistryIssuers, err = didRegistryIssuersInFile(v); err != nil {
-			return nil, fmt.Errorf("reading rpc.did_registries from %s: %w", v.ConfigFileUsed(), err)
-		}
+		fileDIDRegistryIssuers = didRegistryIssuersInFile(raw)
 		if err := refuseDIDRegistryValuesNotLoadable(v, fileDIDRegistryIssuers); err != nil {
 			return nil, err
 		}
@@ -202,7 +218,14 @@ func Load() (*NodeConfig, error) {
 	cfg.Security.ResolveTokens()
 
 	globalCfg = &cfg
+	loadWarnings = warnings
 	return &cfg, nil
+}
+
+// LoadWarnings returns the warnings of the last successful Load, for the caller
+// to log once its logger is up (Load runs before it).
+func LoadWarnings() []string {
+	return append([]string(nil), loadWarnings...)
 }
 
 // IsLoaded reports whether Load() has populated the global config. Lets hot
@@ -243,36 +266,23 @@ func RewardSplitFromHeight() uint64 {
 }
 
 // removedKey is a configuration key this release no longer accepts, with the
-// environment variable that used to set it and what replaces it.
+// environment variable that used to set it and what the operator should do:
+// refuse when the node refuses to start, ignore in the warning for an ignored
+// off value.
 type removedKey struct {
-	key, env, use string
+	key, env, refuse, ignore string
+	// offIgnored marks a former boolean switch whose off value (false, 0 or
+	// empty, as the old release read it) behaves exactly like this release:
+	// that value is ignored with a warning, and any other value stops the node.
+	// Without it, any value stops the node.
+	offIgnored bool
+	// envOff reports whether a value of env is the old off value; nil means
+	// switchOff, as for a value in the file.
+	envOff func(string) bool
 }
 
-// removedKeys lists keys whose presence must stop the node. Each is a
-// consensus setting whose meaning changed: honouring it, or ignoring it, could
-// put this node on a different rule from the rest of the fleet.
-var removedKeys = []removedKey{
-	{
-		key: "consensus.reward_split_enabled",
-		env: "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
-		use: "consensus.reward_split_from_height: 0 (off; the only value this release accepts)",
-	},
-}
-
-// refuseRemovedKeys returns an error naming the replacement when a removed key
-// is set in the config file or its environment variable is present (even
-// empty). IsSet is not used for the file: it also reports defaults.
-func refuseRemovedKeys(v *viper.Viper) error {
-	for _, r := range removedKeys {
-		if v.InConfig(r.key) {
-			return fmt.Errorf("%s in %s is no longer supported: remove it and set %s", r.key, v.ConfigFileUsed(), r.use)
-		}
-		if _, ok := os.LookupEnv(r.env); ok {
-			return fmt.Errorf("environment variable %s (%s) is no longer supported: remove it and set %s", r.env, r.key, r.use)
-		}
-	}
-	return nil
-}
+// rewardSplitUse is what replaces consensus.reward_split_enabled.
+const rewardSplitUse = "consensus.reward_split_from_height: 0 (off; the only value this release accepts)"
 
 // legacyFollowEnabledKey and legacyFollowEnabledEnv turned on legacy follow
 // mode, which this release no longer has.
@@ -281,21 +291,309 @@ const (
 	legacyFollowEnabledEnv = "JMDN_CONSENSUS_LEGACY_FOLLOW_ENABLED"
 )
 
-// refuseLegacyFollow stops the node when legacy follow mode is still switched
-// on, in the config file or the environment. Such a node would otherwise run
-// without it and stop applying the blocks it was following. The rest of the
-// consensus.legacy_follow block, and enabled: false, are ignored, so configs
-// copied from earlier shipped files keep working.
-func refuseLegacyFollow(v *viper.Viper) error {
-	if v.InConfig(legacyFollowEnabledKey) && v.GetBool(legacyFollowEnabledKey) {
-		return fmt.Errorf("%s: true in %s is no longer supported: legacy follow mode was removed; set it to false or delete the consensus.legacy_follow block", legacyFollowEnabledKey, v.ConfigFileUsed())
+// removedKeys lists keys this release no longer accepts. Each is a consensus
+// setting whose meaning changed: honouring it, or ignoring a value that asks
+// for something this release does not do, could put this node on a different
+// rule from the rest of the fleet.
+var removedKeys = []removedKey{
+	{
+		key:        "consensus.reward_split_enabled",
+		env:        "JMDN_CONSENSUS_REWARD_SPLIT_ENABLED",
+		refuse:     "remove it and set " + rewardSplitUse,
+		ignore:     "remove it; use " + rewardSplitUse,
+		offIgnored: true,
+	},
+	// Legacy follow mode let a node follow a sequencer running the previous
+	// release; a node that still asks for it would run without it and stop
+	// applying the blocks it was following. The rest of the
+	// consensus.legacy_follow block is ignored like any unknown key. The
+	// variable is off only when it reads as false (an empty value is not off),
+	// as the release that removed the mode documented.
+	{
+		key:        legacyFollowEnabledKey,
+		env:        legacyFollowEnabledEnv,
+		refuse:     "legacy follow mode was removed; delete the consensus.legacy_follow block and unset the variable",
+		ignore:     "legacy follow mode was removed; delete the consensus.legacy_follow block and unset the variable",
+		offIgnored: true,
+		envOff: func(val string) bool {
+			on, err := strconv.ParseBool(strings.TrimSpace(val))
+			return err == nil && !on
+		},
+	},
+}
+
+// checkRemovedKeys returns an error naming the replacement when a removed key
+// is set in the config file (file, read as raw) or its environment variable is
+// present (even empty), unless the key is offIgnored and every place that sets
+// it holds its off value; then it returns one warning per key instead. Neither
+// IsSet nor InConfig is used for the file: IsSet also reports defaults, and
+// InConfig misses a key written with no value and sees only one of several
+// forms of the key in one file (see readConfigFile).
+func checkRemovedKeys(file string, raw map[string]any) ([]string, error) {
+	var warnings []string
+	for _, r := range removedKeys {
+		var where []string
+		vals := appendKeyValues(nil, raw, strings.ToLower(r.key))
+		for _, val := range vals {
+			if !r.offIgnored || !switchOff(val) {
+				return nil, fmt.Errorf("%s in %s is no longer supported: %s", r.key, file, r.refuse)
+			}
+		}
+		if len(vals) > 0 {
+			where = append(where, file)
+		}
+		if val, ok := os.LookupEnv(r.env); ok {
+			envOff := func(val string) bool { return switchOff(val) }
+			if r.envOff != nil {
+				envOff = r.envOff
+			}
+			if !r.offIgnored || !envOff(val) {
+				return nil, fmt.Errorf("environment variable %s (%s) is no longer supported: %s", r.env, r.key, r.refuse)
+			}
+			where = append(where, "environment variable "+r.env)
+		}
+		if len(where) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s is removed and ignored (set in %s): %s", r.key, strings.Join(where, " and "), r.ignore))
+		}
 	}
-	if raw, ok := os.LookupEnv(legacyFollowEnabledEnv); ok {
-		if on, err := strconv.ParseBool(strings.TrimSpace(raw)); err != nil || on {
-			return fmt.Errorf("environment variable %s=%q is no longer supported: legacy follow mode was removed; unset it", legacyFollowEnabledEnv, raw)
+	return warnings, nil
+}
+
+// readConfigFile returns the config file at path as written, or nil for no
+// file (path ""). It decodes the file with the yaml package and call viper's
+// own yaml codec uses, but keeps what viper's view loses: viper lower-cases
+// keys in place, so of two keys that differ only in letter case one silently
+// replaces the other, and its longest-prefix Get returns one form of a key
+// written both nested (consensus: {k: v}) and dotted (consensus.k: v)
+// (checkDuplicateSettings refuses both). A check that must see every occurrence of a key
+// (appendKeyValues) therefore cannot use v.Get or v.InConfig; v.Get also
+// returns a non-empty environment variable first.
+func readConfigFile(path string) (map[string]any, error) {
+	if path == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // the file viper itself just read
+	if err != nil {
+		return nil, err
+	}
+	raw := make(map[string]any)
+	if err := yaml.Unmarshal(b, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// checkDuplicateSettings returns an error naming the first two keys of raw,
+// the config file as written, that set the same setting: two keys that differ
+// only in letter case in one mapping (consensus: next to Consensus:), or a
+// setting written both nested and dotted (consensus: {x: 1} next to
+// consensus.x: 2), at any depth, equal values included. viper keeps one of
+// them and ignores the other, so jmdn would silently run one of two values.
+// Two sections of one setting held by different mappings (consensus.flags:
+// {a: 1} next to consensus: {flags: {b: 2}}) are not a duplicate: viper reads
+// both, so only a setting below them written in both is refused, as is a
+// section next to a value of the same setting.
+func checkDuplicateSettings(raw map[string]any) error {
+	w := settingsWalk{seen: make(map[string]seenKey), held: make(map[heldKey]writtenKey)}
+	return w.walk(raw, "", "")
+}
+
+// settingsWalk is the state of one checkDuplicateSettings walk: the first key
+// found for each setting, which mappings already hold a key for it, and the
+// number of mappings walked so far.
+type settingsWalk struct {
+	seen     map[string]seenKey
+	held     map[heldKey]writtenKey
+	mappings int
+}
+
+// heldKey is a setting in one mapping of the file.
+type heldKey struct {
+	setting string
+	mapping int
+}
+
+// writtenKey is a key as written in the config file and where it is.
+type writtenKey struct{ name, at string }
+
+func (k writtenKey) String() string {
+	if k.at == "" {
+		return fmt.Sprintf("%q (at the top level)", k.name)
+	}
+	return fmt.Sprintf("%q (under %s)", k.name, k.at)
+}
+
+// seenKey is the first key found for a setting: where it is written and
+// whether its value is a section (a mapping).
+type seenKey struct {
+	writtenKey
+	section bool
+}
+
+// walk records, by setting path (lower-case, dot-separated), every key node
+// holds: canon is node's setting path and at its path as written ("" for the
+// top level). It walks maps and lists as viper's key lower-casing does; a
+// non-string key is named with %v, as viper names it (through cast) for every
+// key that can spell a setting.
+func (w *settingsWalk) walk(node any, canon, at string) error {
+	type entry struct {
+		name string
+		val  any
+	}
+	var entries []entry
+	switch n := node.(type) {
+	case map[string]any:
+		for k, v := range n {
+			entries = append(entries, entry{k, v})
+		}
+	case map[any]any:
+		for k, v := range n {
+			entries = append(entries, entry{fmt.Sprintf("%v", k), v})
+		}
+	case []any:
+		for i, v := range n {
+			idx := fmt.Sprintf("[%d]", i)
+			if err := w.walk(v, canon+idx, at+idx); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+	mapping := w.mappings
+	w.mappings++
+	// Sorted, so the error names the same pair on every run.
+	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	for _, e := range entries {
+		setting := strings.ToLower(e.name)
+		if canon != "" {
+			setting = canon + "." + setting
+		}
+		key := writtenKey{e.name, at}
+		section := isMapping(e.val)
+		// Each leading part of a dotted key is a section of that setting
+		// (consensus.x: 1 makes consensus a section). A null or scalar key for
+		// it (a consensus: with every line commented out) is refused: viper
+		// then reads that key over the dotted one on some starts. The part is
+		// not held by this mapping, so two dotted siblings still load.
+		for i := strings.Index(e.name, "."); i >= 0; i = nextDot(e.name, i) {
+			prefix := strings.ToLower(e.name[:i])
+			if canon != "" {
+				prefix = canon + "." + prefix
+			}
+			if other, ok := w.seen[prefix]; !ok {
+				w.seen[prefix] = seenKey{key, true}
+			} else if !other.section {
+				return duplicateSettingError(other.writtenKey, key, prefix)
+			}
+		}
+		// A second key for a setting is refused when its own mapping already
+		// holds one (viper keeps one of the two), or when either is a value
+		// rather than a section. Sections held by different mappings are read
+		// in full, so the walk goes on into each.
+		if other, ok := w.seen[setting]; !ok {
+			w.seen[setting] = seenKey{key, section}
+		} else if prev, same := w.held[heldKey{setting, mapping}]; same {
+			return duplicateSettingError(prev, key, setting)
+		} else if !other.section || !section {
+			return duplicateSettingError(other.writtenKey, key, setting)
+		}
+		w.held[heldKey{setting, mapping}] = key
+		// A dotted key is quoted in the written path, so the two spellings of
+		// one section read apart: under consensus.flags vs "consensus.flags".
+		path := e.name
+		if strings.Contains(path, ".") {
+			path = strconv.Quote(path)
+		}
+		if at != "" {
+			path = at + "." + path
+		}
+		if err := w.walk(e.val, setting, path); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func duplicateSettingError(first, second writtenKey, setting string) error {
+	return fmt.Errorf("keys %s and %s both set %s; jmdn reads keys regardless of letter case and of nested or dotted form, and would keep only one of them, ignoring the other: merge them into one", first, second, setting)
+}
+
+// nextDot returns the index of the next "." in s after index i, or -1.
+func nextDot(s string, i int) int {
+	if j := strings.Index(s[i+1:], "."); j >= 0 {
+		return i + 1 + j
+	}
+	return -1
+}
+
+// isMapping reports whether v is a yaml mapping as decoded.
+func isMapping(v any) bool {
+	switch v.(type) {
+	case map[string]any, map[any]any:
+		return true
+	}
+	return false
+}
+
+// appendKeyValues appends to out every value node holds for the lower-case,
+// dot-separated key: a map entry whose lower-cased name is the whole key, or
+// one whose name is a leading part of it, searched for the rest. This mirrors
+// viper's path-prefix lookup, without stopping at the first match.
+func appendKeyValues(out []any, node any, key string) []any {
+	visit := func(name string, val any) {
+		name = strings.ToLower(name)
+		switch {
+		case name == key:
+			out = append(out, val)
+		case strings.HasPrefix(key, name+"."):
+			out = appendKeyValues(out, val, key[len(name)+1:])
+		}
+	}
+	switch m := node.(type) {
+	case map[string]any:
+		for name, val := range m {
+			visit(name, val)
+		}
+	case map[any]any:
+		// A nested map that also has a non-string key (yaml decodes such a
+		// map this way). Only its string keys can spell a part of key.
+		for name, val := range m {
+			if s, ok := name.(string); ok {
+				visit(s, val)
+			}
+		}
+	}
+	return out
+}
+
+// switchOff reports whether val is a boolean switch's off value as viper's
+// weakly typed decoding read it in the old release: null, false, an empty
+// string, a string strconv.ParseBool reads as false, or a zero number. Any
+// other value, including one that does not parse, is not off.
+func switchOff(val any) bool {
+	switch x := val.(type) {
+	case nil:
+		return true
+	case bool:
+		return !x
+	case string:
+		if x == "" {
+			return true
+		}
+		b, err := strconv.ParseBool(x)
+		return err == nil && !b
+	case int:
+		return x == 0
+	case int64:
+		return x == 0
+	case uint64:
+		return x == 0
+	case float64:
+		return x == 0
+	}
+	return false
 }
 
 // setDefaults maps DefaultConfig values into viper keys so that

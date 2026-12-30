@@ -188,6 +188,11 @@ apt_wait() {
   done
 }
 
+# The per-node keys this script writes into $JMDN_YAML (step 3: database.redis.password;
+# step 7: yaml_set). The step-1 template check refuses them written dotted or in
+# another letter case, since the edits below would add a second spelling.
+BOOTSTRAP_SET_KEYS="node.alias thebe.sql_dsn consensus.reward_address security.admin_token checkpoint.signer_bls_pub checkpoint.boot_fail_closed database.redis.password"
+
 # Set "  key: value" inside a top-level "section:" of a yaml file, keeping any
 # trailing comment. The value comes from the environment, never from argv.
 yaml_set() {
@@ -256,23 +261,180 @@ if ! done_phase 03-deps || ! done_phase 07-config; then
     ok "downloaded to $CANARY_YAML (0600; removed after step 7)"
   fi
   python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' "$CANARY_YAML" || die "$CANARY_YAML does not parse"
-  heights=$(EXPECT="$EXPECT_CONSENSUS" python3 - "$CANARY_YAML" <<'PY'
-import os, sys, yaml
-c = (yaml.safe_load(open(sys.argv[1])) or {}).get("consensus") or {}
-bad = []
+  findings=$(EXPECT="$EXPECT_CONSENSUS" SET_KEYS="$BOOTSTRAP_SET_KEYS" python3 - "$CANARY_YAML" <<'PY'
+import os, re, sys, yaml
+
+def repeated_key(path):
+    # A key repeated exactly in one mapping: jmdn's yaml parser refuses the
+    # file, while PyYAML would keep the last value. Checked on the composed
+    # node graph, before construction (which rewrites merged mappings in
+    # place), each node once; a merge key's override is not a repeat (both
+    # parsers resolve it). Returns (key, line) or None.
+    with open(path) as f:
+        root = yaml.compose(f, Loader=yaml.SafeLoader)
+    build = yaml.SafeLoader("")
+    stack, done = ([root] if root is not None else []), set()
+    while stack:
+        node = stack.pop()
+        if id(node) in done:
+            continue
+        done.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            keys = []
+            for key_node, val_node in node.value:
+                stack.append(val_node)
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    continue
+                key = build.construct_object(key_node, deep=True)
+                if key in keys:
+                    return key, key_node.start_mark.line + 1
+                keys.append(key)
+        elif isinstance(node, yaml.SequenceNode):
+            stack.extend(node.value)
+    return None
+
+def values(node, key):
+    # Every value the template gives key, in each form jmdn reads as that key
+    # (config/settings/loader.go appendKeyValues): nested (consensus: {k: v}),
+    # dotted at a higher level (consensus.k: v), and any letter case of either.
+    out = []
+    if isinstance(node, dict):
+        for name, val in node.items():
+            if not isinstance(name, str):
+                continue
+            name = name.lower()
+            if name == key:
+                out.append(val)
+            elif key.startswith(name + "."):
+                out += values(val, key[len(name) + 1:])
+    return out
+
+def dup_settings(node, canon="", at="", seen=None, counter=None, held=None):
+    # Keys that set the same setting: two letter cases in one mapping
+    # (consensus: next to Consensus:) or nested and dotted (consensus: {x: 1}
+    # next to consensus.x: 2), at any depth, equal values included. jmdn's
+    # loader would keep only one of them (for letter case a whole section, so
+    # its heights would run at 0), and jmdn refuses such a file
+    # (config/settings/loader.go checkDuplicateSettings). Two sections of one
+    # setting in different mappings (consensus.flags: {a: 1} next to
+    # consensus: {flags: {b: 2}}) are read in full; only a setting below them
+    # written in both counts.
+    seen = {} if seen is None else seen
+    held = {} if held is None else held
+    counter = [0] if counter is None else counter
+    out = []
+    def spelled(name, where):
+        return f"{name!r} ({'under ' + where if where else 'at the top level'})"
+    if isinstance(node, dict):
+        mapping = counter[0]
+        counter[0] += 1
+        # str() for a non-string key, as jmdn names it; sorted like jmdn.
+        for name, val in sorted(((str(k), v) for k, v in node.items()), key=lambda kv: kv[0]):
+            setting = f"{canon}.{name.lower()}" if canon else name.lower()
+            section = isinstance(val, dict)
+            first = None
+            # Each leading part of a dotted key is a section of that setting
+            # (consensus.x: 1 makes consensus a section). A null or scalar key
+            # for it (a consensus: with every line commented out) counts: jmdn
+            # would read that key over the dotted one on some starts. The part
+            # is not held by this mapping, so two dotted siblings still pass.
+            parts = name.split(".")
+            for i in range(1, len(parts)):
+                prefix = ".".join(parts[:i]).lower()
+                prefix = f"{canon}.{prefix}" if canon else prefix
+                if prefix not in seen:
+                    seen[prefix] = (name, at, True)
+                elif not seen[prefix][2]:
+                    out.append(f"keys {spelled(*seen[prefix][:2])} and {spelled(name, at)} both set {prefix}; jmdn refuses such a config (it would keep only one of them): merge them into one")
+            # A second key for a setting counts when its own mapping already
+            # holds one, or when either is a value rather than a section.
+            if setting not in seen:
+                seen[setting] = (name, at, section)
+            elif (setting, mapping) in held:
+                first = held[(setting, mapping)]
+            elif not (seen[setting][2] and section):
+                first = seen[setting][:2]
+            if first:
+                out.append(f"keys {spelled(*first)} and {spelled(name, at)} both set {setting}; jmdn refuses such a config (it would keep only one of them): merge them into one")
+            held[(setting, mapping)] = (name, at)
+            seg = f'"{name}"' if "." in name else name
+            out += dup_settings(val, setting, f"{at}.{seg}" if at else seg, seen, counter, held)
+    elif isinstance(node, list):
+        for i, val in enumerate(node):
+            out += dup_settings(val, f"{canon}[{i}]", f"{at}[{i}]", seen, counter, held)
+    return out
+
+def nested(node, key):
+    # Whether key is written nested, in lower case: the one spelling the
+    # bootstrap's yaml_set edits.
+    for part in key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    return True
+
+rep = repeated_key(sys.argv[1])
+if rep:
+    print(f"key {rep[0]!r} repeated in one mapping (jmdn refuses such a config): keep one (line {rep[1]})")
+    sys.exit(0)
+doc = yaml.safe_load(open(sys.argv[1])) or {}
+if not isinstance(doc, dict):
+    sys.exit("the template is not a yaml mapping")
+
+class Yaml12Loader(yaml.SafeLoader):
+    # Booleans as jmdn's yaml parser reads them: only true/false (any of
+    # true, True, TRUE), not YAML 1.1's yes/no/on/off, which jmdn reads as
+    # strings. Used where a value's off-ness decides (the removed keys).
+    pass
+Yaml12Loader.yaml_implicit_resolvers = {
+    k: [(tag, rx) for tag, rx in v if tag != "tag:yaml.org,2002:bool"]
+    for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+Yaml12Loader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+doc12 = yaml.load(open(sys.argv[1]), Loader=Yaml12Loader) or {}
+
+def switch_off(v):
+    # A former boolean switch's off value as jmdn reads it
+    # (config/settings/loader.go switchOff): null, false, an empty string, a
+    # string strconv.ParseBool reads as false, or a zero number.
+    if v is None or v is False:
+        return True
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v == 0
+    return isinstance(v, str) and v in ("", "0", "f", "F", "false", "False", "FALSE")
+bad = dup_settings(doc)
 for pair in os.environ["EXPECT"].split():
     key, want = pair.split("=", 1)
-    got = c.get(key, 0)
-    if str(got) != want:
-        bad.append(f"consensus.{key}: template has {got!r}, this release needs {want}")
-# Keys jmdn refuses to start with (config/settings/loader.go removedKeys).
+    # Absent means the code default, 0. Every occurrence must match: with
+    # several, jmdn keeps only one of them.
+    for got in values(doc, "consensus." + key.lower()) or [0]:
+        if str(got) != want:
+            bad.append(f"consensus.{key}: template has {got!r}, this release needs {want}")
+# Removed keys (config/settings/loader.go removedKeys): jmdn refuses to start
+# with them set to true and warns on every start when they are false, so the
+# template must not carry them at all, in any form.
 for key, use in (("reward_split_enabled", "reward_split_from_height"),):
-    if key in c:
-        bad.append(f"consensus.{key}: removed, jmdn refuses to start with it; remove it and use consensus.{use}")
+    if values(doc, "consensus." + key):
+        bad.append(f"consensus.{key}: removed (jmdn refuses to start when it is true, and warns when it is false); remove it and use consensus.{use}")
+# consensus.legacy_follow.enabled follows jmdn's rule exactly, since earlier
+# shipped files (and so fleet templates) carry it at false: any value that is
+# not off stops here; at its off value the bootstrap goes on and says that
+# jmdn will warn on every start.
+legacy = values(doc12, "consensus.legacy_follow.enabled")
+if any(not switch_off(v) for v in legacy):
+    bad.append("consensus.legacy_follow.enabled: removed (jmdn refuses to start unless it is false); delete the consensus.legacy_follow block")
+elif legacy:
+    print("warning: consensus.legacy_follow.enabled is false in the template; jmdn ignores it with a warning on every start: delete the consensus.legacy_follow block", file=sys.stderr)
+# The per-node keys this script writes (steps 3 and 7) are edited as nested,
+# lower-case lines: written dotted or in another letter case in the template,
+# they would get a second, nested spelling, and jmdn refuses the file.
+for key in os.environ["SET_KEYS"].split():
+    if len(values(doc, key)) > (1 if nested(doc, key) else 0):
+        sec, _, leaf = key.rpartition(".")
+        bad.append(f"{key}: written dotted or in another letter case; this script sets it as a nested line ({sec}: / {leaf}:) and would add a second spelling that jmdn refuses: write it nested, in lower case")
 print("\n".join(bad))
 PY
-) || die "could not read consensus heights from $CANARY_YAML"
-  [ -z "$heights" ] || { printf '%s\n' "$heights"; die "the config template's consensus heights differ from this release's (above); update $CONFIG_S3 first, a node with other values diverges from the chain"; }
+) || die "could not check $CANARY_YAML"
+  [ -z "$findings" ] || { printf '%s\n' "$findings"; die "the config template does not match what this release accepts (above); update $CONFIG_S3 first: a node with other consensus values diverges from the chain, and jmdn refuses a duplicate or removed setting"; }
 fi
 
 # ---- 2. source: jmdn + private sister repos (HTTPS) -----------------------------

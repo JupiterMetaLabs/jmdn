@@ -830,6 +830,13 @@ func main() {
 		fmt.Printf("Refusing to start: %v\n", err) //nolint:forbidigo // CLI output: boot refusal printed before the logger is up, like the posture refusals below.
 		os.Exit(1)
 	}
+	// Settings that Load accepted but warns about (for example a removed key
+	// left at its old off value), logged now that the logger is up.
+	if l := mainLogger(); l != nil {
+		for _, w := range settings.LoadWarnings() {
+			l.Warn(context.Background(), w)
+		}
+	}
 	// consensus.flags.* / reputation.* from YAML. Must run before any consensus
 	// component (and before ValidateProductionConsensusPosture) reads the
 	// package-level flag variables. A SET legacy env var still wins.
@@ -865,7 +872,9 @@ func main() {
 		case "did":
 			cfg.Ports.DID = *DIDPort
 		case "geth":
-			fmt.Fprintln(os.Stderr, "WARNING: -geth is deprecated and ignored: the gETH gRPC server was removed; drop the flag from the command line") //nolint:forbidigo // CLI output: flag warning printed while flags are parsed, before the logger is up.
+			if l := mainLogger(); l != nil {
+				l.Warn(context.Background(), "-geth is ignored: the gETH gRPC server was removed; drop the flag from the command line")
+			}
 		case "facade":
 			cfg.Ports.Facade = *gETHFacade
 		case "ws":

@@ -17,7 +17,7 @@ import (
 //
 // The check is BIND-DRIVEN, not a hardcoded list: a gatekeeper-mediated service
 // is a risk only when it is auth_type=none AND bound to a non-loopback address.
-// Loopback-only services (CLI, smart, thebe-debug) with no auth are fine —
+// Loopback-only services (CLI, thebe-debug) with no auth are fine —
 // they are not remotely reachable. P2P/BFT/mempool paths are out of scope here:
 // they authenticate out-of-band (libp2p transport, committee BLS), not via the
 // gatekeeper, so they have no gatekeeper bind entry.
