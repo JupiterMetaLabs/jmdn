@@ -352,9 +352,7 @@ consensus:
   # price at least 1 gwei; the EVM runs with the gas left after the intrinsic
   # gas. A block with a transaction that breaks a rule is invalid.
   # Fleet-agreed, like contract_value_rules_height. 0 = off.
-  # TAG-TIME (v3.0.0-rc.2): set to the mainnet activation height, the same
-  # value in jmdn_default.yaml and EXPECT_CONSENSUS, and drop these two lines.
-  tx_gas_rules_height: 0
+  tx_gas_rules_height: 34900
   # From this height on, each block pays its gas-fee share to the reward
   # addresses of the validators that certified the previous block (weighted by
   # balance, read from the chain-anchored committee snapshot), and every node
