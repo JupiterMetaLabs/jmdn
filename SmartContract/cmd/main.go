@@ -41,7 +41,7 @@ func main() {
 	// instead of serving on the compiled defaults (wrong database, chain id).
 	cfg, err := settings.Load()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to load configuration: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Failed to load configuration: %v\n", err) //nolint:forbidigo // CLI output: start-up refusal written to stderr before the server starts, as jmdn's main does
 		os.Exit(1)
 	}
 	if l := logger(); l != nil {
