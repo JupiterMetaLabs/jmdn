@@ -27,7 +27,8 @@
 // and the marker at boot — an idempotent roll-forward — instead of letting the
 // tx be re-staged from a partially updated base (which would apply it twice).
 // A present record is always rolled forward; block rollbacks drop it before
-// they revoke markers (see DiscardPendingTxApply).
+// they revoke markers (see DiscardPendingTxApply). A contract transaction also
+// writes contract state; its record and rules are in contract_apply_record.go.
 
 package DB_OPs
 
@@ -237,6 +238,28 @@ var ErrPartialRevoke = errors.New("marker revocation stopped part-way")
 // rest, or a replay would skip them over restored balances.
 var ErrApplyRedoNotCleared = errors.New("applied and marked, but the apply record could not be cleared")
 
+// refuseIfApplyPending fails when an earlier apply's record is still present: a
+// contract transaction whose writes failed (CompletePendingContractApply
+// finishes it), or a boot recovery that did not run. Never stack a second apply
+// on top of an unresolved one.
+func refuseIfApplyPending(h redoStore) error {
+	contract, err := pendingContractTx(h)
+	if err != nil {
+		return err
+	}
+	if contract != nil {
+		return fmt.Errorf("an earlier apply is unresolved, %s: %w", contract.label(), ErrContractApplyPending)
+	}
+	pending, err := readTxApplyRedo(h)
+	if err != nil {
+		return err
+	}
+	if pending != nil {
+		return fmt.Errorf("unresolved apply of tx %s is pending; run RecoverPendingTxApply first", applyLabel(pending.hashes()))
+	}
+	return nil
+}
+
 // ApplyTxAtomic commits one transaction's complete effect: every touched
 // account document, then the tx_processed marker LAST, bracketed by a redo
 // record so a crash between the commits is rolled forward at boot
@@ -281,14 +304,8 @@ func ApplyTxGroupAtomic(_ *config.PooledConnection, docs []*Account, txHashes []
 		return fmt.Errorf("ApplyTxAtomic %s: %w", label, err)
 	}
 
-	// A record left over here means boot recovery did not run or failed.
-	// Never stack a second apply on top of an unresolved one.
-	pending, err := readTxApplyRedo(h)
-	if err != nil {
+	if err := refuseIfApplyPending(h); err != nil {
 		return fmt.Errorf("ApplyTxAtomic %s: %w", label, err)
-	}
-	if pending != nil {
-		return fmt.Errorf("ApplyTxAtomic %s: unresolved apply of tx %s is pending; run RecoverPendingTxApply first", label, applyLabel(pending.hashes()))
 	}
 
 	rec := &txApplyRedo{AppliedAt: appliedAt, Docs: docs}
@@ -322,8 +339,10 @@ func ApplyTxGroupAtomic(_ *config.PooledConnection, docs []*Account, txHashes []
 }
 
 // RecoverPendingTxApply rolls forward a live apply that was interrupted
-// between its account writes and its marker. Call once at startup, after the
-// ThebeDB handle is wired and before any block processing.
+// between its account writes and its marker, or a contract transaction
+// interrupted anywhere after its record was saved (ApplyContractTx). Call once at
+// startup, after the ThebeDB handle and the contract-state writer are wired and
+// before anything else that writes accounts or processes blocks.
 //
 // Returns the recovered tx hash, or the comma-separated hashes of a group
 // ("" when nothing was pending). An error means state could not be made
@@ -339,6 +358,16 @@ func RecoverPendingTxApply() (string, error) {
 }
 
 func recoverPendingTxApply(h redoStore) (string, error) {
+	contract, err := pendingContractTx(h)
+	if err != nil {
+		return "", fmt.Errorf("recover apply: %w", err)
+	}
+	if contract != nil {
+		if _, err := completeContractRecord(h); err != nil {
+			return "", fmt.Errorf("recover apply of %s: %w", contract.label(), err)
+		}
+		return contract.Contract, nil
+	}
 	pending, err := readTxApplyRedo(h)
 	if err != nil {
 		return "", fmt.Errorf("recover apply: %w", err)
@@ -368,6 +397,10 @@ func recoverPendingTxApply(h redoStore) (string, error) {
 // restoring balances: boot recovery rolls every present record forward, so a
 // record must not survive into a rollback. If it fails, the caller must skip
 // the rollback and leave the apply for boot recovery to complete.
+//
+// The record of a contract transaction is never dropped: some of its contract
+// state may be written, and only completing it makes the state consistent. That
+// is reported as ErrContractApplyPending.
 // Caller must hold LockStateApply.
 func DiscardPendingTxApply() error {
 	h, err := getHandle(nil)
@@ -380,6 +413,11 @@ func DiscardPendingTxApply() error {
 	}
 	if len(raw) == 0 {
 		return nil
+	}
+	if contract, perr := pendingContractTx(h); perr != nil {
+		return fmt.Errorf("discard apply: %w", perr)
+	} else if contract != nil {
+		return fmt.Errorf("discard apply: %s: %w", contract.label(), ErrContractApplyPending)
 	}
 	if err := clearTxApplyRedo(h); err != nil {
 		return fmt.Errorf("discard apply: %w", err)

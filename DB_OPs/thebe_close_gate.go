@@ -28,12 +28,12 @@ var ErrThebeCloseSkipped = errors.New("thebedb close skipped: a write is still i
 //  1. the block-apply gate (EnterBlockApply), which every block apply holds
 //     for its whole duration, including its rollback and any apply-halt
 //     record it writes;
-//  2. the state-apply lock (LockStateApply), which reconciliation and each
-//     block-apply commit hold; and
+//  2. the state-apply lock (LockStateApply), which reconciliation, each
+//     block-apply commit and each account-sync write hold; and
 //  3. ThebeDB's append slot (KVPool, width 1), which every 2PC append holds.
 //
 // All three are kept for the rest of the process, so no block apply, rollback,
-// reconciliation or append can start after the close. If any of them cannot
+// reconciliation, account-sync write or append can start after the close. If any of them cannot
 // be taken in time, it does NOT close and returns ErrThebeCloseSkipped: the
 // database is left open, which is how every stop ended before (SIGKILL), and
 // Badger recovers on the next start.

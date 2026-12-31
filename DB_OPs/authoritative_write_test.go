@@ -138,3 +138,6 @@ func TestAuthoritativeAndRollbackWritesBypassTheOutbox(t *testing.T) {
 		t.Fatalf("outbox allowed per write = %v, want %v", h.outboxAllowed, want)
 	}
 }
+
+// GetSyncKV: no sync-state keys, so no apply is pending.
+func (m *memAccountsHandle) GetSyncKV(string) ([]byte, error) { return nil, nil }

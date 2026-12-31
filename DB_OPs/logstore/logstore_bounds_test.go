@@ -373,3 +373,21 @@ func TestBlockPrefixMatchesPrimaryKey(t *testing.T) {
 		t.Fatalf("log json round-trip broken: %v", err)
 	}
 }
+
+// The node's own reads (the block-wide log index after a restart or a failed
+// write) must see every log of a block, whatever rpc.logs.max_results is.
+func TestGetLogs_UncappedIgnoresResultCap(t *testing.T) {
+	t.Cleanup(func() { SetLimits(maxLogBlockSpan, maxLogResults, maxLogScanBlocks) })
+	SetLimits(0, 1, 0)
+	s := New(newRecordKV())
+	for i := uint(0); i < 3; i++ {
+		seedLog(t, s, 5, i, i, common.HexToAddress("0x01"))
+	}
+	if _, err := s.GetLogs(context.Background(), store.LogFilter{FromBlock: 5, ToBlock: 5}); !errors.Is(err, ErrTooManyResults) {
+		t.Fatalf("client query: err=%v, want ErrTooManyResults", err)
+	}
+	logs, err := s.GetLogs(context.Background(), store.LogFilter{FromBlock: 5, ToBlock: 5, Uncapped: true})
+	if err != nil || len(logs) != 3 {
+		t.Fatalf("uncapped: %d logs, err=%v; want 3", len(logs), err)
+	}
+}

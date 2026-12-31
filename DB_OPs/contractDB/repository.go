@@ -10,7 +10,7 @@ import (
 // to store smart contract state (code, storage, nonce, metadata, receipts).
 // The design supports future "Dual-Write" migrations to SQL without touching callers.
 type StateRepository interface {
-	// NewBatch starts a new atomic write batch.
+	// NewBatch starts a new write batch.
 	NewBatch() StateBatch
 
 	// GetCode returns the bytecode stored for addr.
@@ -32,8 +32,8 @@ type StateRepository interface {
 	GetReceipt(ctx context.Context, txHash common.Hash) ([]byte, error)
 }
 
-// StateBatch represents an atomic set of writes to the StateRepository.
-// For KV stores this wraps a WriteBatch; for SQL this wraps a DB transaction.
+// StateBatch stages an ordered set of writes to the StateRepository. Whether
+// Commit is all-or-nothing depends on the implementation: KVStateBatch's is not.
 type StateBatch interface {
 	SaveCode(addr common.Address, code []byte) error
 	DeleteCode(addr common.Address) error
@@ -50,7 +50,7 @@ type StateBatch interface {
 	SaveContractMetadata(addr common.Address, data []byte) error
 	SaveReceipt(txHash common.Hash, data []byte) error
 
-	// Commit applies all staged writes atomically.
+	// Commit applies all staged writes, in order.
 	Commit() error
 	// Close discards the batch if Commit has not been called.
 	Close() error

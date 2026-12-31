@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/JupiterMetaLabs/ion"
 	"github.com/ethereum/go-ethereum/common"
@@ -354,3 +355,58 @@ func refuseIncompleteRollback(ctx context.Context, blockHash common.Hash, blockN
 	haltApply(ctx, reason)
 	return fmt.Errorf("%w: %s — rollback refused, resync required", ErrApplyHalted, reason)
 }
+
+// completePendingContractTx finishes a contract transaction this process recorded
+// but could not fully write (DB_OPs.ErrContractApplyPending). An error means its
+// state is still partial and nothing may be applied yet; the next call tries
+// again.
+//
+// When it keeps failing for pendingHaltAfter, block apply halts, so the node
+// shows up as halted (status endpoint, metric, alerts) instead of only falling
+// behind.
+func completePendingContractTx(ctx context.Context) error {
+	hash, err := func() (string, error) {
+		DB_OPs.LockStateApply()
+		defer DB_OPs.UnlockStateApply()
+		return DB_OPs.CompletePendingContractApply()
+	}()
+
+	pendingFailures.Lock()
+	defer pendingFailures.Unlock()
+	if !errors.Is(err, DB_OPs.ErrContractApplyPending) {
+		if err == nil {
+			pendingFailures.count = 0
+		}
+		if hash != "" {
+			logger().Warn(ctx, "Completed a contract transaction from its record; its earlier writes had failed part-way",
+				ion.String("tx_hash", hash),
+				ion.String("function", "BlockProcessing.completePendingContractTx"))
+		}
+		return err
+	}
+	if pendingFailures.count == 0 {
+		pendingFailures.since = time.Now()
+	}
+	pendingFailures.count++
+	if pendingFailures.count < pendingHaltAttempts || time.Since(pendingFailures.since) < pendingHaltAfter {
+		return err
+	}
+	reason := fmt.Sprintf("a recorded contract transaction could not be completed in %d attempts; once the store is healthy, restart the node to complete it, then clear this halt (on the sequencer, rebuild instead): %v", pendingFailures.count, err)
+	haltApply(ctx, reason)
+	return fmt.Errorf("%w: %s", ErrApplyHalted, reason)
+}
+
+// pendingFailures counts consecutive failed completions of the pending record.
+var pendingFailures struct {
+	sync.Mutex
+	count int
+	since time.Time
+}
+
+// pendingHaltAttempts and pendingHaltAfter: block apply halts after at least this
+// many failed completions over at least this long, so a short store outage heals
+// by itself.
+const pendingHaltAttempts = 3
+
+// A variable for tests.
+var pendingHaltAfter = 2 * time.Minute

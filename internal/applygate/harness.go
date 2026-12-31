@@ -35,6 +35,7 @@ import (
 	"gossipnode/DB_OPs/backend"
 	"gossipnode/DB_OPs/cassata"
 	"gossipnode/DB_OPs/contractDB"
+	"gossipnode/DB_OPs/logstore"
 	"gossipnode/DB_OPs/thebegateway"
 	"gossipnode/DB_OPs/thebeprofile"
 	"gossipnode/SmartContract/evmexec"
@@ -56,6 +57,22 @@ var (
 // it. Returns a cleanup. Mirrors main.go's ThebeDB init (contracts-enabled path).
 func BuildHandle(t testing.TB, dir string) func() {
 	t.Helper()
+	// ThebeDB's SQL engine is Postgres-only (lib/pq). Each store gets its OWN fresh
+	// database so the two "validators" in a test share nothing but the blocks.
+	//   export APPLYGATE_PG_DSN="host=127.0.0.1 user=postgres sslmode=disable"
+	cleanup, err := OpenHandle(t, dir, FreshPGDatabase(t), nil)
+	if err != nil {
+		t.Fatalf("OpenHandle: %v", err)
+	}
+	return cleanup
+}
+
+// OpenHandle is BuildHandle on a given KV directory and Postgres database, so a
+// test can close a store and open it again as a restarted node. wrapKV, when
+// not nil, wraps the KV store before anything uses it (fault injection). The
+// error is ThebeDB's refusal to open the store, for example as diverged.
+func OpenHandle(t testing.TB, dir, dsn string, wrapKV func(kv.Store) kv.Store) (func(), error) {
+	t.Helper()
 
 	reg := profile.NewRegistry()
 	reg.Register(thebeprofile.NewJMDNProfile())
@@ -65,17 +82,20 @@ func BuildHandle(t testing.TB, dir string) func() {
 		t.Fatalf("kv.NewStore: %v", err)
 	}
 
-	// ThebeDB's SQL engine is Postgres-only (lib/pq). Each store gets its OWN fresh
-	// database so the two "validators" in a test share nothing but the blocks.
-	//   export APPLYGATE_PG_DSN="host=127.0.0.1 user=postgres sslmode=disable"
-	sqlEngine, err := thebeSql.NewSQLEngine(FreshPGDatabase(t))
+	if wrapKV != nil {
+		kvStore = wrapKV(kvStore)
+	}
+
+	sqlEngine, err := thebeSql.NewSQLEngine(dsn)
 	if err != nil {
 		t.Fatalf("thebeSql.NewSQLEngine: %v", err)
 	}
 
 	db, err := thebedb.New(kvStore, sqlEngine, thebedb.WithProfileRegistry(reg))
 	if err != nil {
-		t.Fatalf("thebedb.New: %v", err)
+		_ = sqlEngine.Close()
+		_ = kvStore.Close()
+		return nil, fmt.Errorf("thebedb.New: %w", err)
 	}
 
 	cas := cassata.New(db, zap.NewNop())
@@ -109,7 +129,9 @@ func BuildHandle(t testing.TB, dir string) func() {
 	}
 	gw := thebegateway.NewThebeGateway(builder.New(db), db.KV, nil, outbox)
 	reader := thebegateway.NewThebeReader(db.SQL.GetDB(), db.KV, nil)
-	handle := backend.NewComposite(backend.New(gw, reader, nil), nil)
+	handle := backend.NewComposite(backend.New(gw, reader, logstore.New(db.KV)), nil)
+	DB_OPs.SetStoreDivergedCheck(db.Diverged)
+	DB_OPs.SetContractStateWriter(DB_OPs.ContractStateWriterFor(db.KV.PutDerived))
 
 	DB_OPs.SetGlobalHandle(handle)
 
@@ -118,8 +140,9 @@ func BuildHandle(t testing.TB, dir string) func() {
 
 	return func() {
 		DB_OPs.SetGlobalHandle(nil)
+		DB_OPs.SetStoreDivergedCheck(nil)
 		_ = db.Close()
-	}
+	}, nil
 }
 
 // FreshPGDatabase creates a uniquely-named, empty Postgres database and returns
