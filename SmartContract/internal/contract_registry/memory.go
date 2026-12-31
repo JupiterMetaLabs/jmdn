@@ -48,7 +48,7 @@ func (db *InMemoryRegistryDB) GetContract(ctx context.Context, address common.Ad
 
 	metadata, exists := db.contracts[address]
 	if !exists {
-		return nil, fmt.Errorf("contract not found: %s", address.Hex())
+		return nil, fmt.Errorf("%w: %s", ErrContractNotFound, address.Hex())
 	}
 
 	// Return a copy

@@ -2,11 +2,20 @@ package contract_registry
 
 import (
 	"context"
+	"errors"
 
 	"github.com/ethereum/go-ethereum/common"
 
 	"gossipnode/SmartContract/pkg/types"
 )
+
+// ErrContractNotFound means the registry holds no metadata for the address.
+// The registry is filled only for contracts whose metadata reached this node
+// (a deploy that carried an ABI); a contract deployed by an ordinary raw
+// transaction has code in state but no registry entry, so a miss is a normal
+// answer, not a failure. GetContract wraps it (errors.Is); the text stays
+// "contract not found: <address>".
+var ErrContractNotFound = errors.New("contract not found")
 
 // RegistryDB defines the interface for contract registry operations
 // This stores and queries contract metadata in contractsdb

@@ -220,7 +220,7 @@ var errContractNotFound = errors.New("contract not found")
 func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (string, string, *proto.ContractMetadata, error) {
 	addr := common.HexToAddress(contractAddress)
 
-	logger().Info(ctx, "🔍 [ABI FLOW] GetContractCode called",
+	logger().Debug(ctx, "🔍 [ABI FLOW] GetContractCode called",
 		ion.String("address", addr.Hex()))
 
 	// Get contract code from the current committed state (a fresh StateDB:
@@ -230,7 +230,7 @@ func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (s
 		return "", "", nil, fmt.Errorf("failed to initialize state: %w", err)
 	}
 	code := st.GetCode(addr)
-	logger().Info(ctx, "🔍 [ABI FLOW] Checked StateDB for Code",
+	logger().Debug(ctx, "🔍 [ABI FLOW] Checked StateDB for Code",
 		ion.String("address", addr.Hex()),
 		ion.Int("code_len", len(code)))
 	if len(code) == 0 {
@@ -249,14 +249,21 @@ func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (s
 	var metadata *types.ContractMetadata
 
 	if r.contract_registry != nil {
-		logger().Info(ctx, "📖 [ABI FLOW] Fetching from registry",
+		logger().Debug(ctx, "📖 [ABI FLOW] Fetching from registry",
 			ion.String("address", addr.Hex()))
 		metadata, err = r.contract_registry.GetContract(ctx, addr)
-		if err != nil {
+		switch {
+		case errors.Is(err, contract_registry.ErrContractNotFound):
+			// Normal: the registry only holds contracts whose metadata reached
+			// this node; code without metadata is answered with empty metadata.
+			logger().Debug(ctx, "[ABI FLOW] Contract has no metadata in the registry",
+				ion.String("address", addr.Hex()))
+		case err != nil:
+			// A failed registry read: the answer still carries the code, without metadata.
 			logger().Warn(ctx, "⚠️  [ABI FLOW] Failed to get contract metadata from registry", ion.Err(err),
 				ion.String("address", addr.Hex()))
-		} else {
-			logger().Info(ctx, "📦 [ABI FLOW] Retrieved metadata from registry",
+		default:
+			logger().Debug(ctx, "📦 [ABI FLOW] Retrieved metadata from registry",
 				ion.String("address", addr.Hex()),
 				ion.Int("abi_length", len(metadata.ABI)),
 				ion.Bool("abi_exists", len(metadata.ABI) > 0))
@@ -277,12 +284,11 @@ func (r *Router) GetContractCode(ctx context.Context, contractAddress string) (s
 		protoMeta.BlockNumber = metadata.DeployBlock
 		protoMeta.Timestamp = metadata.DeployTime
 
-		logger().Info(ctx, "✅ [ABI FLOW] Returning metadata with ABI",
+		logger().Debug(ctx, "✅ [ABI FLOW] Returning metadata with ABI",
 			ion.String("address", addr.Hex()),
 			ion.Int("proto_abi_length", len(protoMeta.Abi)))
 	} else {
-		logger().Warn(ctx, "⚠️  [ABI FLOW] No metadata found, returning empty",
-			ion.Err(fmt.Errorf("no metadata found")),
+		logger().Debug(ctx, "[ABI FLOW] No metadata found, returning empty",
 			ion.String("address", addr.Hex()))
 	}
 
