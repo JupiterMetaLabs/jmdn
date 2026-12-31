@@ -3,8 +3,8 @@ package contract_registry
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -56,7 +56,7 @@ func (db *ThebeRegistryDB) GetContract(ctx context.Context, address common.Addre
 	r, err := db.cas.GetContractFromRegistry(ctx, address.Hex())
 	if err != nil {
 		if isRegistryNotFound(err) {
-			return nil, fmt.Errorf("contract not found: %s", address.Hex())
+			return nil, fmt.Errorf("%w: %s", ErrContractNotFound, address.Hex())
 		}
 		return nil, fmt.Errorf("ThebeRegistryDB.GetContract: %w", err)
 	}
@@ -128,12 +128,7 @@ func toContractMetadata(r *cassata.ContractRegistryResult) *types.ContractMetada
 }
 
 func isRegistryNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	if err == sql.ErrNoRows {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no rows") || strings.Contains(msg, "not found")
+	// cassata wraps the row scan error with %w, so a missing row is
+	// sql.ErrNoRows by type; any other error is a failed read.
+	return errors.Is(err, sql.ErrNoRows)
 }
