@@ -2,6 +2,7 @@ package evm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"time"
@@ -15,6 +16,12 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
+
+// ErrGasOverflow marks a gas accounting failure in this node's EVM wrapper
+// (more gas left over than the call was given). It is a fault of this node,
+// never of the caller's transaction; errors.Is tells it apart from an
+// execution outcome such as a revert or out-of-gas.
+var ErrGasOverflow = errors.New("gas uint64 overflow")
 
 // EVMExecutor manages EVM execution
 type EVMExecutor struct {
@@ -103,9 +110,9 @@ func (e *EVMExecutor) DeployContract(state vm.StateDB, caller common.Address, co
 		return &ExecutionResult{
 			ReturnData:   ret,
 			GasUsed:      0,
-			Error:        fmt.Errorf("gas uint64 overflow: leftOverGas=%d exceeds gasLimit=%d", leftOverGas, gasLimit),
+			Error:        fmt.Errorf("%w: leftOverGas=%d exceeds gasLimit=%d", ErrGasOverflow, leftOverGas, gasLimit),
 			ContractAddr: contractAddr,
-		}, fmt.Errorf("gas uint64 overflow: leftOverGas=%d exceeds gasLimit=%d", leftOverGas, gasLimit)
+		}, fmt.Errorf("%w: leftOverGas=%d exceeds gasLimit=%d", ErrGasOverflow, leftOverGas, gasLimit)
 	}
 
 	result := &ExecutionResult{

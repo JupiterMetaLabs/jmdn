@@ -12,6 +12,7 @@ import (
 
 	block "gossipnode/Block"
 	"gossipnode/DB_OPs"
+	"gossipnode/Security"
 	"gossipnode/config"
 	"gossipnode/config/version"
 	"gossipnode/gETH/Facade/Service/Types"
@@ -541,6 +542,19 @@ func (s *ServiceImpl) Balance(ctx context.Context, addr string, block *big.Int, 
 	return balance, nil
 }
 
+// logRawTxRejected logs, once and at WARN, a raw transaction refused before
+// it reaches the submission path because the client sent bytes that are not a
+// valid signed transaction. No raw bytes are logged.
+func logRawTxRejected(ctx context.Context, reason string, err error) {
+	if l := logger(); l != nil {
+		l.Warn(ctx, "Transaction rejected",
+			ion.String("reason", reason),
+			ion.String("error", err.Error()),
+			ion.String("function", "SendRawTx"),
+			ion.String("topic", TOPIC))
+	}
+}
+
 func (s *ServiceImpl) SendRawTx(ctx context.Context, rawHex string) (string, error) {
 	// Debugging
 	// fmt.Println(">>>>>> SendRawTx received: ", rawHex)
@@ -554,9 +568,8 @@ func (s *ServiceImpl) SendRawTx(ctx context.Context, rawHex string) (string, err
 	// Decode hex string to bytes
 	rawBytes, err := hex.DecodeString(rawHex)
 	if err != nil {
-		if logErr := Logger.LogData(opCtx, fmt.Sprintf("SendRawTx failed to decode hex: %v", err), "SendRawTx", -1); logErr != nil {
-			logger().Error(opCtx, "Failed to log SendRawTx hex decode error", logErr)
-		}
+		// Client input, logged once here; the RPC access line has the caller.
+		logRawTxRejected(opCtx, Security.RejectMalformed, err)
 		return "", fmt.Errorf("failed to decode hex string: %w", err)
 	}
 
@@ -568,14 +581,13 @@ func (s *ServiceImpl) SendRawTx(ctx context.Context, rawHex string) (string, err
 	// (0x02); rlp.DecodeBytes cannot handle the typed envelopes.
 	var ethTx ethtypes.Transaction
 	if err := ethTx.UnmarshalBinary(rawBytes); err != nil {
-		if logErr := Logger.LogData(opCtx, fmt.Sprintf("SendRawTx failed to parse RLP transaction: %v", err), "SendRawTx", -1); logErr != nil {
-			logger().Error(opCtx, "Failed to log SendRawTx RLP parse error", logErr)
-		}
+		logRawTxRejected(opCtx, Security.RejectMalformed, err)
 		return "", fmt.Errorf("failed to parse RLP transaction: %w", err)
 	}
 	// convertEthTxToConfigTx ignores a sender-recovery error (it would fill
 	// From with the zero address), so recover the sender here and reject.
 	if _, err := ethtypes.Sender(ethtypes.LatestSignerForChainID(ethTx.ChainId()), &ethTx); err != nil {
+		logRawTxRejected(opCtx, Security.RejectSignature, err)
 		return "", fmt.Errorf("invalid transaction signature: %w", err)
 	}
 	tx := convertEthTxToConfigTx(&ethTx)
@@ -584,11 +596,8 @@ func (s *ServiceImpl) SendRawTx(ctx context.Context, rawHex string) (string, err
 	// Security.AllChecks (signature and hash) in SubmitRawTransaction.
 	hash, err := block.SubmitRawTransaction(context.Background(), &tx, block.OriginUntrusted("grpc"))
 	if err != nil {
-		if logErr := Logger.LogData(opCtx, fmt.Sprintf("SendRawTx failed: %v", err), "SendRawTx", -1); logErr != nil {
-			logger().Error(opCtx, "Failed to log SendRawTx error", logErr)
-		}
-		// Debugging
-		logger().Error(opCtx, "SubmitRawTransaction failed", err)
+		// SubmitRawTransaction logged this failure once (WARN for a rejected
+		// transaction, ERROR for a fault of this node).
 		return "", err
 	}
 

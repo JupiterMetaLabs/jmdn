@@ -101,7 +101,7 @@ func (e *EVMExecutor) DeployContractWithContext(state vm.StateDB, bctx DetBlockC
 	leftOverGas := gasResult.RegularGas
 
 	if leftOverGas > gasLimit {
-		gerr := fmt.Errorf("gas uint64 overflow: leftOverGas=%d exceeds gasLimit=%d", leftOverGas, gasLimit)
+		gerr := fmt.Errorf("%w: leftOverGas=%d exceeds gasLimit=%d", ErrGasOverflow, leftOverGas, gasLimit)
 		return &ExecutionResult{ReturnData: ret, GasUsed: 0, Error: gerr, ContractAddr: contractAddr}, gerr
 	}
 	return &ExecutionResult{
@@ -143,7 +143,7 @@ func (e *EVMExecutor) ExecuteContractWithContext(state vm.StateDB, bctx DetBlock
 
 	// Overflow guard (the HTTP-based ExecuteContract omits this — EVM-30 note).
 	if leftOverGas > gasLimit {
-		gerr := fmt.Errorf("gas uint64 overflow: leftOverGas=%d exceeds gasLimit=%d", leftOverGas, gasLimit)
+		gerr := fmt.Errorf("%w: leftOverGas=%d exceeds gasLimit=%d", ErrGasOverflow, leftOverGas, gasLimit)
 		return &ExecutionResult{ReturnData: ret, GasUsed: 0, Error: gerr}, gerr
 	}
 	return &ExecutionResult{

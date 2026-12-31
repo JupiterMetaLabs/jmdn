@@ -99,8 +99,9 @@ func submitRawTransaction(c *gin.Context) {
 		span.SetAttributes(attribute.String("status", "bind_failed"))
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration))
-		logger().Error(spanCtx, "Invalid transaction format",
-			err,
+		// A body that is not a transaction is the client's input, not a fault.
+		logger().Warn(spanCtx, "Invalid transaction format",
+			ion.String("error", err.Error()),
 			ion.String("client_ip", c.ClientIP()),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", FILENAME),
@@ -116,8 +117,10 @@ func submitRawTransaction(c *gin.Context) {
 		span.SetAttributes(attribute.String("status", "validation_failed"))
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration))
-		logger().Error(spanCtx, "Transaction validation failed",
-			err,
+		// SubmitRawTransaction already logged this failure once (WARN for a
+		// rejected transaction, ERROR for a fault).
+		logger().Debug(spanCtx, "Transaction validation failed",
+			ion.Err(err),
 			ion.String("client_ip", c.ClientIP()),
 			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
 			ion.String("log_file", FILENAME),
@@ -200,15 +203,61 @@ func checkTransferBasics(tx *config.Transaction) error {
 // submitted transaction, contract creation included, goes through it.
 var allChecksFn = Security.AllChecks
 
-// SubmitRawTransaction handles pre-signed raw transactions with security validations
+// SubmitRawTransaction handles pre-signed raw transactions with security validations.
+//
+// It is the one place a failed submission is logged: a transaction refused for
+// its own content (Security.ErrTxRejected) once at WARN, with the reason and
+// the origin; anything else (a fault of this node) at ERROR. Callers return
+// the error to their client without logging it again.
 func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, origin TxOrigin) (string, error) {
-	// Reject a transaction with no sender before anything dereferences tx.From.
-	if err := Security.CheckTransactionShape(tx); err != nil {
-		return "", fmt.Errorf("invalid transaction: %w", err)
-	}
-	// Record trace span and close it
+	// Record trace span and close it; the failure line below is logged inside
+	// it so it carries the submission's trace.
 	spanCtx, span := logger().Tracer("BlockServer").Start(logger_ctx, "BlockServer.SubmitRawTransaction")
 	defer span.End()
+
+	hash, err := validateAndSubmitRawTransaction(spanCtx, span, tx, origin)
+	if err != nil {
+		logSubmitFailure(spanCtx, tx, origin, err)
+	}
+	return hash, err
+}
+
+// logSubmitFailure writes the single log line for a failed submission.
+func logSubmitFailure(ctx context.Context, tx *config.Transaction, origin TxOrigin, err error) {
+	var (
+		txHash = "<none>"
+		from   = "<nil>"
+		nonce  uint64
+	)
+	if tx != nil {
+		txHash = tx.Hash.Hex()
+		from = addrHex(tx.From, "<nil>")
+		nonce = tx.Nonce
+	}
+	fields := []ion.Field{
+		ion.String("tx_hash", txHash),
+		ion.String("from", from),
+		ion.Uint64("nonce", nonce),
+		ion.String("origin_transport", origin.Transport),
+		ion.String("origin_peer", origin.RemoteAddr),
+		ion.String("topic", TOPIC),
+		ion.String("function", "BlockServer.SubmitRawTransaction"),
+	}
+	if reason, ok := Security.RejectionReason(err); ok {
+		logger().Warn(ctx, "Transaction rejected",
+			append([]ion.Field{ion.String("reason", reason), ion.String("error", err.Error())}, fields...)...)
+		return
+	}
+	logger().Error(ctx, "Transaction submission failed", err, fields...)
+}
+
+// validateAndSubmitRawTransaction is SubmitRawTransaction without its span and
+// failure log.
+func validateAndSubmitRawTransaction(spanCtx context.Context, span ion.Span, tx *config.Transaction, origin TxOrigin) (string, error) {
+	// Reject a transaction with no sender before anything dereferences tx.From.
+	if err := Security.CheckTransactionShape(tx); err != nil {
+		return "", Security.NewRejection(Security.RejectMalformed, fmt.Errorf("invalid transaction: %w", err))
+	}
 
 	startTime := time.Now().UTC()
 
@@ -238,7 +287,7 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 		span.SetAttributes(attribute.String("status", "hash_missing"))
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration))
-		return "", errors.New("invalid transaction: hash is required and must be provided by the client")
+		return "", Security.NewRejection(Security.RejectMalformed, errors.New("invalid transaction: hash is required and must be provided by the client"))
 	}
 
 	// Every transaction, contract creation included, must pass the full
@@ -252,15 +301,11 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 		span.SetAttributes(attribute.String("status", "security_check_failed"), attribute.Bool("security_status", status))
 		duration := time.Since(startTime).Seconds()
 		span.SetAttributes(attribute.Float64("duration", duration))
-		logger().Error(spanCtx, "Security checks failed",
-			err,
-			ion.Bool("security_status", status),
-			ion.String("origin_transport", origin.Transport),
-			ion.String("origin_peer", origin.RemoteAddr),
-			ion.String("created_at", time.Now().UTC().Format(time.RFC3339)),
-			ion.String("log_file", FILENAME),
-			ion.String("topic", TOPIC),
-			ion.String("function", "BlockServer.SubmitRawTransaction"))
+		if err == nil {
+			// AllChecks reports failure with an error; a bare false is a
+			// contract break in this node, not the client's doing.
+			err = errors.New("security checks failed")
+		}
 		return "", err
 	}
 
@@ -274,12 +319,12 @@ func SubmitRawTransaction(logger_ctx context.Context, tx *config.Transaction, or
 	if err := checkTransferBasics(tx); err != nil {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "validation_failed"))
-		return "", err
+		return "", Security.NewRejection(Security.RejectMalformed, err)
 	}
 	if err := checkTxGasRulesAtIngress(tx); err != nil {
 		span.RecordError(err)
 		span.SetAttributes(attribute.String("status", "gas_rules_failed"))
-		return "", err
+		return "", Security.NewRejection(Security.RejectGasRules, err)
 	}
 
 	txHash := tx.Hash.Hex()

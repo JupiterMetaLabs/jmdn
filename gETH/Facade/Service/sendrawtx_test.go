@@ -17,3 +17,17 @@ func TestSendRawTx_RejectsJSONPayload(t *testing.T) {
 		t.Fatalf("want an RLP parse error, got %v", err)
 	}
 }
+
+// Bytes that are not a signed transaction keep their client-facing texts; the
+// refusal is logged once at WARN (logRawTxRejected), not at ERROR.
+func TestSendRawTx_MalformedInputTextsUnchanged(t *testing.T) {
+	s := &ServiceImpl{}
+	_, err := s.SendRawTx(context.Background(), "0xzz")
+	if err == nil || !strings.HasPrefix(err.Error(), "failed to decode hex string: ") {
+		t.Fatalf("hex: %v", err)
+	}
+	_, err = s.SendRawTx(context.Background(), "0x01")
+	if err == nil || !strings.HasPrefix(err.Error(), "failed to parse RLP transaction: ") {
+		t.Fatalf("rlp: %v", err)
+	}
+}
