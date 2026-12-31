@@ -215,6 +215,7 @@ func lockingCommit(pqc *locking.PQC) (resp BLS_Signer.BLSresponse, err error) {
 	if err != nil {
 		return resp, refusedFor(metrics.RefusalSignFailed, err)
 	}
+	holdCommitReplyForTest()
 	return resp, nil
 }
 

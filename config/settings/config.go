@@ -697,6 +697,13 @@ type ConsensusSettings struct {
 	// rest, then cancels the reads still open. 0 = wait for every member's
 	// answer or its 45 s timeout (today).
 	ResultQuorumGrace time.Duration `mapstructure:"result_quorum_grace" yaml:"result_quorum_grace"`
+	// LockingCommitGrace > 0: at a locked height the sequencer stops collecting
+	// COMMITs once the COMMITs so far already form the block certificate (the
+	// same check VerifyConsensusWithBLS applies afterwards), waits this grace
+	// for the rest, then cancels the requests still open. Each COMMIT request
+	// is then also held to lockingRequestTimeout (20 s) instead of the 45 s
+	// result-read timer. Sequencer only. 0 = wait for every member (today).
+	LockingCommitGrace time.Duration `mapstructure:"locking_commit_grace" yaml:"locking_commit_grace"`
 	// CRDTSyncVoteReshare: a committee member re-publishes, every 200 ms, the
 	// vote CRDT keys that changed since it last published, and merges the
 	// other members' re-shares, so a vote that reached only one member reaches

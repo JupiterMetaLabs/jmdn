@@ -361,6 +361,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("consensus.vote_collection_wait", d.Consensus.VoteCollectionWait)
 	v.SetDefault("consensus.vote_collection_early", d.Consensus.VoteCollectionEarly)
 	v.SetDefault("consensus.result_quorum_grace", d.Consensus.ResultQuorumGrace)
+	v.SetDefault("consensus.locking_commit_grace", d.Consensus.LockingCommitGrace)
 	v.SetDefault("consensus.crdt_sync_vote_reshare", d.Consensus.CRDTSyncVoteReshare)
 	v.SetDefault("consensus.crdt_sync_early_exit", d.Consensus.CRDTSyncEarlyExit)
 	v.SetDefault("consensus.crdt_sync_early_exit_quorum", d.Consensus.CRDTSyncEarlyExitQuorum)

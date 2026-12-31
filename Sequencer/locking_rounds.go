@@ -176,12 +176,21 @@ func lockingJustification(block *config.ZKBlock) (*locking.TC, error) {
 }
 
 // lockingRequestTimeout bounds one locking request. COMMIT and TIMEOUT answers
-// need no tally, so they come back quickly.
-const lockingRequestTimeout = 20 * time.Second
+// need no tally, so they come back quickly. A var only so tests can shorten it.
+var lockingRequestTimeout = 20 * time.Second
 
 // requestLockingPhase sends one phased request to peerID and returns the
 // decoded result payload. An answer without the usual envelope is a refusal.
+// The reply is read with the shared result reader (its own 45 s timer), as
+// before; requestLockingPhaseRead with bounded=true holds the read to ctx.
 func (consensus *Consensus) requestLockingPhase(ctx context.Context, peerID peer.ID, payload map[string]interface{}) (map[string]json.RawMessage, error) {
+	return consensus.requestLockingPhaseRead(ctx, peerID, payload, false)
+}
+
+// requestLockingPhaseRead is requestLockingPhase; with bounded the reply read
+// also ends when ctx does (lockingRequestTimeout, or the caller cancelling),
+// instead of only on the reader's 45 s timer.
+func (consensus *Consensus) requestLockingPhaseRead(ctx context.Context, peerID peer.ID, payload map[string]interface{}, bounded bool) (map[string]json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, lockingRequestTimeout)
 	defer cancel()
 	stream, err := consensus.Host.NewStream(ctx, peerID, config.SubmitMessageProtocol)
@@ -207,7 +216,12 @@ func (consensus *Consensus) requestLockingPhase(ctx context.Context, peerID peer
 	if _, err := stream.Write(append(raw, config.Delimiter)); err != nil {
 		return nil, fmt.Errorf("write request: %w", err)
 	}
-	resp := consensus.readVoteResultResponse(stream, peerID)
+	var resp string
+	if bounded {
+		resp, _ = consensus.readVoteResultResponseOutcomeCtx(ctx, stream, peerID)
+	} else {
+		resp = consensus.readVoteResultResponse(stream, peerID)
+	}
 	if resp == "" {
 		return nil, errors.New("no answer")
 	}
@@ -359,31 +373,37 @@ func (consensus *Consensus) lockingCommitRound(ctx context.Context, prepares []B
 			ion.String("function", "Consensus.lockingCommitRound"))
 		return nil
 	}
-	answers := consensus.lockingFanOut(ctx, consensus.lockingRoundPeers(), map[string]interface{}{
+	payload := map[string]interface{}{
 		"phase":          "commit",
 		"block_hash":     block.BlockHash.Hex(),
 		"block_number":   block.BlockNumber,
 		"consensus_hash": block.ConsensusHashHex(),
 		"pqc":            pqc,
-	})
+	}
+	start := time.Now()
 	var commits []BLS_Signer.BLSresponse
-	for pid, ans := range answers {
-		var r BLS_Signer.BLSresponse
-		if err := json.Unmarshal(ans["bls"], &r); err != nil || !r.Agree || r.Signature == "" {
-			continue
+	var cutShort []peer.ID
+	grace := lockingCommitGrace()
+	if grace > 0 {
+		// Stop once the COMMITs certify, plus grace (consensus.locking_commit_grace).
+		commits, cutShort = consensus.collectCommitsUntilCertified(ctx, consensus.lockingRoundPeers(), payload, grace)
+	} else {
+		// Today: wait for every member's answer.
+		for pid, ans := range consensus.lockingFanOut(ctx, consensus.lockingRoundPeers(), payload) {
+			if r := commitFromAnswer(pid, ans); r != nil {
+				commits = append(commits, *r)
+			}
 		}
-		// The response's PeerID becomes the certificate entry and the reward
-		// recipient: keep only answers that name the peer asked.
-		if r.PeerID != pid.String() {
-			continue
-		}
-		commits = append(commits, r)
 	}
 	logger().Info(ctx, "Locking: commit round finished",
 		ion.Uint64("block_number", block.BlockNumber),
 		ion.Uint64("period", block.Period),
 		ion.Int("prepares", len(pqc.Votes)),
 		ion.Int("commits", len(commits)),
+		ion.Bool("stopped_at_quorum", len(cutShort) > 0),
+		ion.Int("cut_short", len(cutShort)),
+		ion.Int64("elapsed_ms", time.Since(start).Milliseconds()),
+		ion.Int64("grace_ms", grace.Milliseconds()),
 		ion.String("function", "Consensus.lockingCommitRound"))
 	return commits
 }

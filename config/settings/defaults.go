@@ -282,6 +282,7 @@ func DefaultConfig() NodeConfig {
 			VoteCollectionWait:              15 * time.Second,
 			VoteCollectionEarly:             true,
 			ResultQuorumGrace:               0,
+			LockingCommitGrace:              0,
 			CRDTSyncVoteReshare:             false,
 			CRDTSyncEarlyExit:               false,
 			CRDTSyncEarlyExitQuorum:         false,
