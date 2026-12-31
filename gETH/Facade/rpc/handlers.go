@@ -85,11 +85,24 @@ func logRPCAccess(ctx context.Context, method string, resp Response, took time.D
 // accessLog is the access-line writer; a seam for tests.
 var accessLog = logRPCAccess
 
-// Handle serves one JSON-RPC request and writes its access line.
+// Handle serves one JSON-RPC request, writes its access line and records its
+// request metrics.
 func (handler *Handlers) Handle(ctx context.Context, req Request) (Response, error) {
 	start := time.Now()
+	// A handler panic is counted as the -32603 internal error the HTTP
+	// server answers for it (saferun.RecoverInto), then re-raised, so every
+	// caller sees the panic exactly as before. The access line is not
+	// written for it, as before.
+	defer func() {
+		if r := recover(); r != nil {
+			observeRPC(req.Method, RespErr(req.ID, -32603, "Internal error"), time.Since(start))
+			panic(r)
+		}
+	}()
 	resp, err := handler.handle(ctx, req)
-	accessLog(ctx, req.Method, resp, time.Since(start))
+	took := time.Since(start)
+	accessLog(ctx, req.Method, resp, took)
+	observeRPC(req.Method, resp, took)
 	return resp, err
 }
 
