@@ -88,36 +88,23 @@ func NewChainStoreAdapter() txstatus.ChainStore { return ChainStoreAdapter{} }
 // resolvable block is not something we should report as mined. This mirrors
 // what TxByHash already does before it will return block fields.
 //
-// A "not found" error is translated to (false, nil); every other error is
-// returned, because the resolver must be able to tell "definitely not in a
-// block" from "the database could not answer". Guessing `false` on a database
-// failure would let the resolver go on to report `queued` or `unknown` for a
-// transaction that is actually mined.
+// Only DB_OPs.ErrTxNotFound (the store has no transaction with the hash) is
+// (false, nil). Every other error is returned, because the resolver must be
+// able to tell "definitely not in a block" from "the database could not
+// answer": a failed read, or a transaction whose block cannot be read. The
+// decision is by error type, never by the words in an error: a failed read's
+// text also reads "tx not found" (GetTransactionBlock keeps that wording for
+// the Block API's 404 body), so matching text would report a database failure
+// as "not mined".
 func (ChainStoreAdapter) IsMined(ctx context.Context, hash string) (bool, error) {
 	block, err := DB_OPs.GetTransactionBlock(ctx, nil, hash)
 	if err != nil {
-		if isNotFoundErr(err) {
+		if errors.Is(err, DB_OPs.ErrTxNotFound) {
 			return false, nil
 		}
 		return false, err
 	}
 	return block != nil, nil
-}
-
-// isNotFoundErr recognises the store's "absent" signals.
-//
-// String matching is unpleasant, but DB_OPs returns errors built with
-// fmt.Errorf rather than sentinel values, so there is nothing to compare
-// against. Kept deliberately narrow: matching too broadly here would turn a
-// real database failure into a confident "not mined".
-func isNotFoundErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") ||
-		strings.Contains(msg, "no rows") ||
-		strings.Contains(msg, "does not exist")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

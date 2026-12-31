@@ -1,7 +1,6 @@
 package Service
 
 import (
-	"errors"
 	"math/big"
 	"testing"
 
@@ -201,36 +200,6 @@ func TestPendingTxToFacadeTx_MapsAccessList(t *testing.T) {
 	}
 	if len(al[0].StorageKeys) != 2 {
 		t.Errorf("storage keys = %d, want 2", len(al[0].StorageKeys))
-	}
-}
-
-// isNotFoundErr decides whether a chain-store error means "absent" or "the
-// database could not answer". Matching too broadly would turn a real failure
-// into a confident "not mined", so the recognised set is deliberately narrow.
-func TestIsNotFoundErr(t *testing.T) {
-	notFound := []error{
-		errors.New("transaction not found"),
-		errors.New("Transaction Not Found"),
-		errors.New("sql: no rows in result set"),
-		errors.New("relation does not exist"),
-	}
-	for _, err := range notFound {
-		if !isNotFoundErr(err) {
-			t.Errorf("isNotFoundErr(%q) = false, want true", err)
-		}
-	}
-
-	realFailures := []error{
-		nil,
-		errors.New("connection refused"),
-		errors.New("context deadline exceeded"),
-		errors.New("permission denied for table transactions"),
-		errors.New("TLS handshake failure"),
-	}
-	for _, err := range realFailures {
-		if isNotFoundErr(err) {
-			t.Errorf("isNotFoundErr(%v) = true, want false — a real failure would be read as 'not mined'", err)
-		}
 	}
 }
 
